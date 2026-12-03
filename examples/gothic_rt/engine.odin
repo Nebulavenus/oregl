@@ -5,9 +5,21 @@ import "core:slice"
 import "core:time"
 import "../../oregl"
 
-MAX_BATCH_BOXES   :: STATIC_COUNT + MAX_BODIES * 3 + GUARD_BONES
-MAX_BATCH_SPHERES :: MAX_BODIES
+MAX_BATCH_BOXES    :: STATIC_COUNT + MAX_BODIES * 3 + GUARD_BONES
+MAX_BATCH_SPHERES  :: MAX_BODIES
 MAX_BATCH_BRAZIERS :: MAX_TLAS_INSTS
+BODY_TEX_W         :: MAX_BODIES + GUARD_BONES
+TLAS_TEX_W         :: MAX_TLAS_NODES + MAX_TLAS_INSTS
+
+GBuf_Instance :: struct {
+	pos_mat:    [4]f32,
+	quat:       [4]f32,
+	scale:      [4]f32,
+	local_off:  [4]f32,
+	prev_pos:   [4]f32,
+	prev_quat:  [4]f32,
+	prev_scale: [4]f32,
+}
 
 Spark_Instance :: struct {
 	pos_size:    [4]f32,
@@ -35,10 +47,10 @@ Engine :: struct {
 	tlas:     Scene_TLAS,
 	timings:  Pass_Timings,
 
-	canvas_w:   i32,
-	canvas_h:   i32,
-	internal_w: i32,
-	internal_h: i32,
+	canvas_w:    i32,
+	canvas_h:    i32,
+	internal_w:  i32,
+	internal_h:  i32,
 	frame_count: int,
 
 	has_prev_vp:    bool,
@@ -47,21 +59,24 @@ Engine :: struct {
 	static_grp_min: [4][3]f32,
 	static_grp_max: [4][3]f32,
 
-	box_vbo:      oregl.Buffer_Handle,
-	box_ebo:      oregl.Elements_Handle,
-	box_vao:      oregl.VAO_Handle,
-	sphere_vbo:   oregl.Buffer_Handle,
-	sphere_ebo:   oregl.Elements_Handle,
-	sphere_vao:   oregl.VAO_Handle,
-	brazier_vbo:  oregl.Buffer_Handle,
-	brazier_ebo:  oregl.Elements_Handle,
-	brazier_vao:  oregl.VAO_Handle,
-	cloth_vbo:    oregl.Buffer_Handle,
-	cloth_ebo:    oregl.Elements_Handle,
-	cloth_vao:    oregl.VAO_Handle,
-	spark_q_vbo:  oregl.Buffer_Handle,
-	spark_ring:   oregl.Transient_Buffer,
-	cam_ubo:      oregl.Buffer_Handle,
+	box_vbo:       oregl.Buffer_Handle,
+	box_ebo:       oregl.Elements_Handle,
+	box_inst_vbo:  oregl.Buffer_Handle,
+	box_vao:       oregl.VAO_Handle,
+	sphere_vbo:    oregl.Buffer_Handle,
+	sphere_ebo:    oregl.Elements_Handle,
+	sph_inst_vbo:  oregl.Buffer_Handle,
+	sphere_vao:    oregl.VAO_Handle,
+	brazier_vbo:   oregl.Buffer_Handle,
+	brazier_ebo:   oregl.Elements_Handle,
+	braz_inst_vbo: oregl.Buffer_Handle,
+	brazier_vao:   oregl.VAO_Handle,
+	cloth_vbo:     oregl.Buffer_Handle,
+	cloth_ebo:     oregl.Elements_Handle,
+	cloth_vao:     oregl.VAO_Handle,
+	spark_q_vbo:   oregl.Buffer_Handle,
+	spark_ring:    oregl.Transient_Buffer,
+	cam_ubo:       oregl.Buffer_Handle,
 
 	nearest_clamp:  oregl.Sampler_Handle,
 	nearest_repeat: oregl.Sampler_Handle,
@@ -70,51 +85,69 @@ Engine :: struct {
 	blue_noise_tex: oregl.Texture_Handle,
 	blas_nodes_tex: oregl.Texture_Handle,
 	blas_tris_tex:  oregl.Texture_Handle,
-	tlas_nodes_tex: oregl.Texture_Handle,
-	tlas_insts_tex: oregl.Texture_Handle,
+	tlas_tex:       oregl.Texture_Handle,
 	body_tex:       oregl.Texture_Handle,
 	cloth_tex:      oregl.Texture_Handle,
-	guard_tex:      oregl.Texture_Handle,
 	light_tex:      oregl.Texture_Handle,
 	light_grid_tex: oregl.Texture_Handle,
 
-	gbuf_fbo:     oregl.Framebuffer_Handle,
-	rt_fbo:       oregl.Framebuffer_Handle,
-	accum_pp:     oregl.Ping_Pong,
-	atrous_fbo_0: oregl.Framebuffer_Handle,
-	atrous_fbo_1: oregl.Framebuffer_Handle,
+	gbuf_fbo:        oregl.Framebuffer_Handle,
+	restir_temp_fbo: oregl.Framebuffer_Handle,
+	restir_pp:       oregl.Ping_Pong,
+	rt_fbo:          oregl.Framebuffer_Handle,
+	accum_pp:        oregl.Ping_Pong,
+	vfx_fbo:         oregl.Framebuffer_Handle,
 
-	gbuf_scope:       oregl.Command_Handle,
-	gbuf_box_cmd:     oregl.Command_Handle,
-	gbuf_sphere_cmd:  oregl.Command_Handle,
-	gbuf_brazier_cmd: oregl.Command_Handle,
-	gbuf_cloth_cmd:   oregl.Command_Handle,
-	rt_cmd:           oregl.Command_Handle,
-	accum_cmd:        oregl.Command_Handle,
-	atrous_cmd:       oregl.Command_Handle,
-	spark_cmd:        oregl.Command_Handle,
-	display_cmd:      oregl.Command_Handle,
+	gbuf_scope:          oregl.Command_Handle,
+	gbuf_box_cmd:        oregl.Command_Handle,
+	gbuf_sphere_cmd:     oregl.Command_Handle,
+	gbuf_brazier_cmd:    oregl.Command_Handle,
+	gbuf_cloth_cmd:      oregl.Command_Handle,
+	restir_temp_cmd:     oregl.Command_Handle,
+	restir_spatial_cmd:  oregl.Command_Handle,
+	rt_cmd:              oregl.Command_Handle,
+	accum_cmd:           oregl.Command_Handle,
+	spark_cmd:           oregl.Command_Handle,
+	display_cmd:         oregl.Command_Handle,
 
-	cloth_verts:    [NUM_BANNERS * CLOTH_NODES]Cloth_Vertex,
-	body_data:      [MAX_BODIES * 3][4]f32,
-	cloth_data:     [NUM_BANNERS * CLOTH_NODES][4]f32,
-	guard_data:     [GUARD_BONES * 3][4]f32,
-	light_entries:  [MAX_LIGHTS]Light_Entry,
-	light_data:     [MAX_LIGHTS * 2][4]f32,
-	light_grid:     [LIGHT_GRID_X * LIGHT_GRID_Y * LIGHT_GRID_Z][4]u8,
-	spark_insts:    [MAX_SPARKS]Spark_Instance,
-
-	box_batch_u:     [MAX_BATCH_BOXES][8]oregl.Uniform_Binding,
-	box_batch_args:  [MAX_BATCH_BOXES]oregl.Draw_Args,
-	sph_batch_u:     [MAX_BATCH_SPHERES][8]oregl.Uniform_Binding,
-	sph_batch_args:  [MAX_BATCH_SPHERES]oregl.Draw_Args,
-	braz_batch_u:    [MAX_BATCH_BRAZIERS][8]oregl.Uniform_Binding,
-	braz_batch_args: [MAX_BATCH_BRAZIERS]oregl.Draw_Args,
+	cloth_verts:   [NUM_BANNERS * CLOTH_NODES]Cloth_Vertex,
+	body_data:     [BODY_TEX_W * 3][4]f32,
+	cloth_data:    [NUM_BANNERS * CLOTH_NODES][4]f32,
+	light_entries: [MAX_LIGHTS]Light_Entry,
+	light_data:   [MAX_LIGHTS * 2][4]f32,
+	light_grid:   [LIGHT_GRID_X * LIGHT_GRID_Y * LIGHT_GRID_Z][4]u8,
+	spark_insts:  [MAX_SPARKS]Spark_Instance,
+	box_insts:    [MAX_BATCH_BOXES]GBuf_Instance,
+	sph_insts:    [MAX_BATCH_SPHERES]GBuf_Instance,
+	braz_insts:   [MAX_BATCH_BRAZIERS]GBuf_Instance,
 
 	prev_timers: [6]Pass_Timer_Prev,
 }
 
-create_box_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.VAO_Handle, bool) {
+create_instanced_mesh_vao :: proc(
+	ctx: ^oregl.Context,
+	vbo: oregl.Buffer_Handle,
+	ebo: oregl.Elements_Handle,
+	inst_vbo: oregl.Buffer_Handle,
+) -> (oregl.VAO_Handle, bool) {
+	return oregl.vao_create(ctx, oregl.VAO_Desc{
+		attributes = {
+			{location = 0, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, pos)},
+			{location = 1, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, norm)},
+			{location = 2, buffer = vbo, size = 2, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, uv)},
+			{location = 4, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, pos_mat), divisor = 1},
+			{location = 5, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, quat), divisor = 1},
+			{location = 6, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, scale), divisor = 1},
+			{location = 7, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, local_off), divisor = 1},
+			{location = 8, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, prev_pos), divisor = 1},
+			{location = 9, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, prev_quat), divisor = 1},
+			{location = 10, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(GBuf_Instance), offset = offset_of(GBuf_Instance, prev_scale), divisor = 1},
+		},
+		elements = ebo,
+	})
+}
+
+create_box_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.Buffer_Handle, oregl.VAO_Handle, bool) {
 	Face :: struct {
 		n: [3]f32,
 		p: [4][3]f32,
@@ -149,30 +182,34 @@ create_box_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.
 
 	vbo, vok := oregl.buffer_create_slice(ctx, verts[:], .Array, .Static_Draw, true)
 	if !vok {
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
 	ebo, eok := oregl.elements_create_u16(ctx, idx[:], .Triangles, .Static_Draw, true)
 	if !eok {
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	vao, aok := oregl.vao_create(ctx, oregl.VAO_Desc{
-		attributes = {
-			{location = 0, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, pos)},
-			{location = 1, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, norm)},
-			{location = 2, buffer = vbo, size = 2, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, uv)},
-		},
-		elements = ebo,
+	inst_vbo, iok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target = .Array,
+		usage  = .Dynamic_Draw,
+		size   = MAX_BATCH_BOXES * size_of(GBuf_Instance),
 	})
-	if !aok {
+	if !iok {
 		oregl.elements_destroy(ctx, ebo)
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	return vbo, ebo, vao, true
+	vao, aok := create_instanced_mesh_vao(ctx, vbo, ebo, inst_vbo)
+	if !aok {
+		oregl.buffer_destroy(ctx, inst_vbo)
+		oregl.elements_destroy(ctx, ebo)
+		oregl.buffer_destroy(ctx, vbo)
+		return {}, {}, {}, {}, false
+	}
+	return vbo, ebo, inst_vbo, vao, true
 }
 
-create_sphere_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.VAO_Handle, bool) {
+create_sphere_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.Buffer_Handle, oregl.VAO_Handle, bool) {
 	SEG_U :: 24
 	SEG_V :: 16
 	verts: [(SEG_U + 1) * (SEG_V + 1)]Mesh_Vertex
@@ -213,53 +250,61 @@ create_sphere_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, ore
 
 	vbo, vok := oregl.buffer_create_slice(ctx, verts[:], .Array, .Static_Draw, true)
 	if !vok {
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
 	ebo, eok := oregl.elements_create_u16(ctx, idx[:], .Triangles, .Static_Draw, true)
 	if !eok {
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	vao, aok := oregl.vao_create(ctx, oregl.VAO_Desc{
-		attributes = {
-			{location = 0, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, pos)},
-			{location = 1, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, norm)},
-			{location = 2, buffer = vbo, size = 2, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, uv)},
-		},
-		elements = ebo,
+	inst_vbo, iok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target = .Array,
+		usage  = .Dynamic_Draw,
+		size   = MAX_BATCH_SPHERES * size_of(GBuf_Instance),
 	})
-	if !aok {
+	if !iok {
 		oregl.elements_destroy(ctx, ebo)
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	return vbo, ebo, vao, true
+	vao, aok := create_instanced_mesh_vao(ctx, vbo, ebo, inst_vbo)
+	if !aok {
+		oregl.buffer_destroy(ctx, inst_vbo)
+		oregl.elements_destroy(ctx, ebo)
+		oregl.buffer_destroy(ctx, vbo)
+		return {}, {}, {}, {}, false
+	}
+	return vbo, ebo, inst_vbo, vao, true
 }
 
-create_brazier_geometry :: proc(ctx: ^oregl.Context, blas: ^Brazier_BLAS) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.VAO_Handle, bool) {
+create_brazier_geometry :: proc(ctx: ^oregl.Context, blas: ^Brazier_BLAS) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.Buffer_Handle, oregl.VAO_Handle, bool) {
 	vbo, vok := oregl.buffer_create_slice(ctx, blas.verts[:blas.num_verts], .Array, .Static_Draw, true)
 	if !vok {
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
 	ebo, eok := oregl.elements_create_u16(ctx, blas.indices[:blas.num_idx], .Triangles, .Static_Draw, true)
 	if !eok {
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	vao, aok := oregl.vao_create(ctx, oregl.VAO_Desc{
-		attributes = {
-			{location = 0, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, pos)},
-			{location = 1, buffer = vbo, size = 3, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, norm)},
-			{location = 2, buffer = vbo, size = 2, type = .F32, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, uv)},
-		},
-		elements = ebo,
+	inst_vbo, iok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target = .Array,
+		usage  = .Dynamic_Draw,
+		size   = MAX_BATCH_BRAZIERS * size_of(GBuf_Instance),
 	})
-	if !aok {
+	if !iok {
 		oregl.elements_destroy(ctx, ebo)
 		oregl.buffer_destroy(ctx, vbo)
-		return {}, {}, {}, false
+		return {}, {}, {}, {}, false
 	}
-	return vbo, ebo, vao, true
+	vao, aok := create_instanced_mesh_vao(ctx, vbo, ebo, inst_vbo)
+	if !aok {
+		oregl.buffer_destroy(ctx, inst_vbo)
+		oregl.elements_destroy(ctx, ebo)
+		oregl.buffer_destroy(ctx, vbo)
+		return {}, {}, {}, {}, false
+	}
+	return vbo, ebo, inst_vbo, vao, true
 }
 
 create_cloth_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oregl.Elements_Handle, oregl.VAO_Handle, bool) {
@@ -349,17 +394,17 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	ok: bool
-	eng.box_vbo, eng.box_ebo, eng.box_vao, ok = create_box_geometry(ctx)
+	eng.box_vbo, eng.box_ebo, eng.box_inst_vbo, eng.box_vao, ok = create_box_geometry(ctx)
 	if !ok {
 		engine_destroy(eng)
 		return nil, false
 	}
-	eng.sphere_vbo, eng.sphere_ebo, eng.sphere_vao, ok = create_sphere_geometry(ctx)
+	eng.sphere_vbo, eng.sphere_ebo, eng.sph_inst_vbo, eng.sphere_vao, ok = create_sphere_geometry(ctx)
 	if !ok {
 		engine_destroy(eng)
 		return nil, false
 	}
-	eng.brazier_vbo, eng.brazier_ebo, eng.brazier_vao, ok = create_brazier_geometry(ctx, &eng.blas)
+	eng.brazier_vbo, eng.brazier_ebo, eng.braz_inst_vbo, eng.brazier_vao, ok = create_brazier_geometry(ctx, &eng.blas)
 	if !ok {
 		engine_destroy(eng)
 		return nil, false
@@ -483,23 +528,17 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		engine_destroy(eng)
 		return nil, false
 	}
-	eng.tlas_nodes_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
-		width      = MAX_TLAS_NODES,
-		height     = 2,
-		format     = .RGBA32F,
-		min_filter = .Nearest,
-		mag_filter = .Nearest,
-		wrap_s     = .Clamp_To_Edge,
-		wrap_t     = .Clamp_To_Edge,
-		persistent = true,
-		data       = slice.to_bytes(eng.tlas.node_tex[:]),
-	})
-	if !ok {
-		engine_destroy(eng)
-		return nil, false
+	tlas_packed: [TLAS_TEX_W * 2][4]f32
+	for i in 0 ..< MAX_TLAS_NODES {
+		tlas_packed[i] = eng.tlas.node_tex[i]
+		tlas_packed[TLAS_TEX_W + i] = eng.tlas.node_tex[MAX_TLAS_NODES + i]
 	}
-	eng.tlas_insts_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
-		width      = MAX_TLAS_INSTS,
+	for i in 0 ..< MAX_TLAS_INSTS {
+		tlas_packed[MAX_TLAS_NODES + i] = eng.tlas.inst_tex[i]
+		tlas_packed[TLAS_TEX_W + MAX_TLAS_NODES + i] = eng.tlas.inst_tex[MAX_TLAS_INSTS + i]
+	}
+	eng.tlas_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = TLAS_TEX_W,
 		height     = 2,
 		format     = .RGBA32F,
 		min_filter = .Nearest,
@@ -507,7 +546,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		data       = slice.to_bytes(eng.tlas.inst_tex[:]),
+		data       = slice.to_bytes(tlas_packed[:]),
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -515,7 +554,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.body_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
-		width      = MAX_BODIES,
+		width      = BODY_TEX_W,
 		height     = 3,
 		format     = .RGBA32F,
 		min_filter = .Nearest,
@@ -530,19 +569,6 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	eng.cloth_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
 		width      = NUM_BANNERS * CLOTH_NODES,
 		height     = 1,
-		format     = .RGBA32F,
-		min_filter = .Nearest,
-		mag_filter = .Nearest,
-		wrap_s     = .Clamp_To_Edge,
-		wrap_t     = .Clamp_To_Edge,
-	})
-	if !ok {
-		engine_destroy(eng)
-		return nil, false
-	}
-	eng.guard_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
-		width      = GUARD_BONES,
-		height     = 3,
 		format     = .RGBA32F,
 		min_filter = .Nearest,
 		mag_filter = .Nearest,
@@ -598,6 +624,31 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	eng.restir_temp_fbo, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = eng.internal_w,
+		height       = eng.internal_h,
+		color_format = .RGBA32F,
+		color_filter = .Nearest,
+		color_wrap   = .Clamp_To_Edge,
+	})
+	if !ok {
+		engine_destroy(eng)
+		return nil, false
+	}
+
+	eng.restir_pp, ok = oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{
+		width  = eng.internal_w,
+		height = eng.internal_h,
+		format = .RGBA32F,
+		filter = .Nearest,
+		wrap   = .Clamp_To_Edge,
+	})
+	if !ok {
+		engine_destroy(eng)
+		return nil, false
+	}
+	oregl.ping_pong_clear(ctx, &eng.restir_pp, {-1, 0, 0, 0})
+
 	eng.rt_fbo, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
 		width        = eng.internal_w,
 		height       = eng.internal_h,
@@ -624,20 +675,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 	oregl.ping_pong_clear(ctx, &eng.accum_pp, {0, 0, 0, 0})
 
-	eng.atrous_fbo_0, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
-		width        = eng.internal_w,
-		height       = eng.internal_h,
-		color_format = .RGBA16F,
-		color_filter = .Nearest,
-		color_wrap   = .Clamp_To_Edge,
-	})
-	if !ok {
-		engine_destroy(eng)
-		return nil, false
-	}
-
 	shared_depth_rb := oregl.framebuffer_depth_renderbuffer(ctx, eng.gbuf_fbo)
-	eng.atrous_fbo_1, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+	eng.vfx_fbo, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
 		width            = eng.internal_w,
 		height           = eng.internal_h,
 		color_format     = .RGBA16F,
@@ -666,11 +705,10 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_box_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert     = VERT_GBUFFER,
-		frag     = FRAG_GBUFFER,
-		vao      = eng.box_vao,
-		uniforms = {{name = "uIsCloth", value = i32(0)}},
-		profile  = false,
+		vert    = VERT_GBUFFER_INST,
+		frag    = FRAG_GBUFFER,
+		vao     = eng.box_vao,
+		profile = false,
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -678,11 +716,10 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_sphere_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert     = VERT_GBUFFER,
-		frag     = FRAG_GBUFFER,
-		vao      = eng.sphere_vao,
-		uniforms = {{name = "uIsCloth", value = i32(0)}},
-		profile  = false,
+		vert    = VERT_GBUFFER_INST,
+		frag    = FRAG_GBUFFER,
+		vao     = eng.sphere_vao,
+		profile = false,
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -690,11 +727,10 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_brazier_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert     = VERT_GBUFFER,
-		frag     = FRAG_GBUFFER,
-		vao      = eng.brazier_vao,
-		uniforms = {{name = "uIsCloth", value = i32(0)}},
-		profile  = false,
+		vert    = VERT_GBUFFER_INST,
+		frag    = FRAG_GBUFFER,
+		vao     = eng.brazier_vao,
+		profile = false,
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -702,17 +738,53 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_cloth_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert     = VERT_GBUFFER,
-		frag     = FRAG_GBUFFER,
-		vao      = eng.cloth_vao,
-		uniforms = {
-			{name = "uIsCloth", value = i32(1)},
-			{name = "uMatMode", value = i32(10)},
-		},
+		vert  = VERT_GBUFFER_CLOTH,
+		frag  = FRAG_GBUFFER,
+		vao   = eng.cloth_vao,
 		state = oregl.State_Overrides{
 			cull = oregl.cull_state(enable = false),
 		},
 		profile = false,
+	})
+	if !ok {
+		engine_destroy(eng)
+		return nil, false
+	}
+
+	eng.restir_temp_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = VERT_QUAD,
+		frag  = FRAG_RESTIR_TEMP,
+		count = 3,
+		uniforms = {
+			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
+			{name = "uLightGrid", value = eng.light_grid_tex, sampler = eng.nearest_clamp},
+		},
+		state = oregl.State_Overrides{
+			framebuffer = eng.restir_temp_fbo,
+			depth       = oregl.depth_state(enable = false, mask = false),
+			cull        = oregl.cull_state(enable = false),
+			blend       = oregl.blend_disabled(),
+		},
+		profile = true,
+	})
+	if !ok {
+		engine_destroy(eng)
+		return nil, false
+	}
+
+	eng.restir_spatial_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = VERT_QUAD,
+		frag  = FRAG_RESTIR_SPATIAL,
+		count = 3,
+		uniforms = {
+			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
+		},
+		state = oregl.State_Overrides{
+			depth = oregl.depth_state(enable = false, mask = false),
+			cull  = oregl.cull_state(enable = false),
+			blend = oregl.blend_disabled(),
+		},
+		profile = true,
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -728,15 +800,15 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 			{name = "uBlueNoise", value = eng.blue_noise_tex, sampler = eng.nearest_repeat},
 			{name = "uBlasNodes", value = eng.blas_nodes_tex, sampler = eng.nearest_clamp},
 			{name = "uBlasTris", value = eng.blas_tris_tex, sampler = eng.nearest_clamp},
-			{name = "uTlasNodes", value = eng.tlas_nodes_tex, sampler = eng.nearest_clamp},
-			{name = "uTlasInsts", value = eng.tlas_insts_tex, sampler = eng.nearest_clamp},
+			{name = "uTlasTex", value = eng.tlas_tex, sampler = eng.nearest_clamp},
 			{name = "uBodyTex", value = eng.body_tex, sampler = eng.nearest_clamp},
 			{name = "uClothTex", value = eng.cloth_tex, sampler = eng.nearest_clamp},
-			{name = "uGuardTex", value = eng.guard_tex, sampler = eng.nearest_clamp},
 			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
 			{name = "uLightGrid", value = eng.light_grid_tex, sampler = eng.nearest_clamp},
 			{name = "uGroupMin", value = eng.static_grp_min[:]},
 			{name = "uGroupMax", value = eng.static_grp_max[:]},
+			{name = "uTlasMin", value = eng.tlas.root_min},
+			{name = "uTlasMax", value = eng.tlas.root_max},
 			{name = "uNumStatic", value = i32(STATIC_COUNT)},
 			{name = "uNumTlasNodes", value = i32(eng.tlas.num_nodes)},
 		},
@@ -769,29 +841,13 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
-	eng.atrous_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_ATROUS,
-		count = 3,
-		state = oregl.State_Overrides{
-			depth = oregl.depth_state(enable = false, mask = false),
-			cull  = oregl.cull_state(enable = false),
-			blend = oregl.blend_disabled(),
-		},
-		profile = true,
-	})
-	if !ok {
-		engine_destroy(eng)
-		return nil, false
-	}
-
 	eng.spark_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
 		vert  = VERT_SPARK,
 		frag  = FRAG_SPARK,
 		count = 6,
 		ubos  = {{block_name = "CameraBlock", buffer = eng.cam_ubo}},
 		state = oregl.State_Overrides{
-			framebuffer = eng.atrous_fbo_1,
+			framebuffer = eng.vfx_fbo,
 			depth       = oregl.depth_state(enable = true, mask = false, func = .Less),
 			cull        = oregl.cull_state(enable = false),
 			blend       = oregl.blend_additive(),
@@ -835,28 +891,28 @@ engine_destroy :: proc(eng: ^Engine) {
 	alloc := ctx.allocator
 	oregl.command_destroy(ctx, eng.display_cmd)
 	oregl.command_destroy(ctx, eng.spark_cmd)
-	oregl.command_destroy(ctx, eng.atrous_cmd)
 	oregl.command_destroy(ctx, eng.accum_cmd)
 	oregl.command_destroy(ctx, eng.rt_cmd)
+	oregl.command_destroy(ctx, eng.restir_spatial_cmd)
+	oregl.command_destroy(ctx, eng.restir_temp_cmd)
 	oregl.command_destroy(ctx, eng.gbuf_cloth_cmd)
 	oregl.command_destroy(ctx, eng.gbuf_brazier_cmd)
 	oregl.command_destroy(ctx, eng.gbuf_sphere_cmd)
 	oregl.command_destroy(ctx, eng.gbuf_box_cmd)
 	oregl.command_destroy(ctx, eng.gbuf_scope)
 
-	oregl.framebuffer_destroy(ctx, eng.atrous_fbo_1)
-	oregl.framebuffer_destroy(ctx, eng.atrous_fbo_0)
+	oregl.framebuffer_destroy(ctx, eng.vfx_fbo)
 	oregl.ping_pong_destroy(ctx, &eng.accum_pp)
 	oregl.framebuffer_destroy(ctx, eng.rt_fbo)
+	oregl.ping_pong_destroy(ctx, &eng.restir_pp)
+	oregl.framebuffer_destroy(ctx, eng.restir_temp_fbo)
 	oregl.framebuffer_destroy(ctx, eng.gbuf_fbo)
 
 	oregl.texture_destroy(ctx, eng.light_grid_tex)
 	oregl.texture_destroy(ctx, eng.light_tex)
-	oregl.texture_destroy(ctx, eng.guard_tex)
 	oregl.texture_destroy(ctx, eng.cloth_tex)
 	oregl.texture_destroy(ctx, eng.body_tex)
-	oregl.texture_destroy(ctx, eng.tlas_insts_tex)
-	oregl.texture_destroy(ctx, eng.tlas_nodes_tex)
+	oregl.texture_destroy(ctx, eng.tlas_tex)
 	oregl.texture_destroy(ctx, eng.blas_tris_tex)
 	oregl.texture_destroy(ctx, eng.blas_nodes_tex)
 	oregl.texture_destroy(ctx, eng.blue_noise_tex)
@@ -873,12 +929,15 @@ engine_destroy :: proc(eng: ^Engine) {
 	oregl.elements_destroy(ctx, eng.cloth_ebo)
 	oregl.buffer_destroy(ctx, eng.cloth_vbo)
 	oregl.vao_destroy(ctx, eng.brazier_vao)
+	oregl.buffer_destroy(ctx, eng.braz_inst_vbo)
 	oregl.elements_destroy(ctx, eng.brazier_ebo)
 	oregl.buffer_destroy(ctx, eng.brazier_vbo)
 	oregl.vao_destroy(ctx, eng.sphere_vao)
+	oregl.buffer_destroy(ctx, eng.sph_inst_vbo)
 	oregl.elements_destroy(ctx, eng.sphere_ebo)
 	oregl.buffer_destroy(ctx, eng.sphere_vbo)
 	oregl.vao_destroy(ctx, eng.box_vao)
+	oregl.buffer_destroy(ctx, eng.box_inst_vbo)
 	oregl.elements_destroy(ctx, eng.box_ebo)
 	oregl.buffer_destroy(ctx, eng.box_vbo)
 
@@ -898,18 +957,22 @@ engine_rebuild_render_targets :: proc(eng: ^Engine) -> bool {
 	if !oregl.framebuffer_resize(ctx, eng.gbuf_fbo, iw, ih) {
 		return false
 	}
+	if !oregl.framebuffer_resize(ctx, eng.restir_temp_fbo, iw, ih) {
+		return false
+	}
+	if !oregl.ping_pong_resize(ctx, &eng.restir_pp, iw, ih) {
+		return false
+	}
 	if !oregl.framebuffer_resize(ctx, eng.rt_fbo, iw, ih) {
 		return false
 	}
 	if !oregl.ping_pong_resize(ctx, &eng.accum_pp, iw, ih) {
 		return false
 	}
-	if !oregl.framebuffer_resize(ctx, eng.atrous_fbo_0, iw, ih) {
+	if !oregl.framebuffer_resize(ctx, eng.vfx_fbo, iw, ih) {
 		return false
 	}
-	if !oregl.framebuffer_resize(ctx, eng.atrous_fbo_1, iw, ih) {
-		return false
-	}
+	oregl.ping_pong_clear(ctx, &eng.restir_pp, {-1, 0, 0, 0})
 	oregl.ping_pong_clear(ctx, &eng.accum_pp, {0, 0, 0, 0})
 	eng.has_prev_vp = false
 	return true
@@ -928,6 +991,7 @@ engine_set_render_scale :: proc(eng: ^Engine, target_width: i32) {
 }
 
 engine_on_context_restored :: proc(eng: ^Engine) {
+	oregl.ping_pong_clear(eng.ctx, &eng.restir_pp, {-1, 0, 0, 0})
 	oregl.ping_pong_clear(eng.ctx, &eng.accum_pp, {0, 0, 0, 0})
 	eng.has_prev_vp = false
 }
@@ -997,8 +1061,8 @@ upload_dynamic_scene_textures :: proc(eng: ^Engine) -> (dyn_min, dyn_max: [3]f32
 	for i in 0 ..< eng.pw.num_bodies {
 		b := &eng.pw.bodies[i]
 		eng.body_data[i] = {b.pos[0], b.pos[1], b.pos[2], f32(b.type_id)}
-		eng.body_data[MAX_BODIES + i] = b.quat
-		eng.body_data[MAX_BODIES * 2 + i] = {b.curr_scale[0], b.curr_scale[1], b.curr_scale[2], b.radius}
+		eng.body_data[BODY_TEX_W + i] = b.quat
+		eng.body_data[BODY_TEX_W * 2 + i] = {b.curr_scale[0], b.curr_scale[1], b.curr_scale[2], b.radius}
 
 		pad := b.radius + 0.1
 		dyn_min = v3_min(dyn_min, v3_sub(b.pos, {pad, pad, pad}))
@@ -1015,6 +1079,15 @@ upload_dynamic_scene_textures :: proc(eng: ^Engine) -> (dyn_min, dyn_max: [3]f32
 			n_lights += 1
 		}
 	}
+	if eng.pw.guard.enabled {
+		for i in 0 ..< GUARD_BONES {
+			gb := eng.pw.guard.bones[i]
+			gx := MAX_BODIES + i
+			eng.body_data[gx] = {gb.pos[0], gb.pos[1], gb.pos[2], f32(gb.mat_mode)}
+			eng.body_data[BODY_TEX_W + gx] = gb.quat
+			eng.body_data[BODY_TEX_W * 2 + gx] = {gb.half[0], gb.half[1], gb.half[2], v3_len(gb.half)}
+		}
+	}
 	_ = oregl.texture_subimage(eng.ctx, eng.body_tex, slice.to_bytes(eng.body_data[:]))
 
 	coff := 0
@@ -1029,23 +1102,13 @@ upload_dynamic_scene_textures :: proc(eng: ^Engine) -> (dyn_min, dyn_max: [3]f32
 	}
 	_ = oregl.texture_subimage(eng.ctx, eng.cloth_tex, slice.to_bytes(eng.cloth_data[:]))
 
-	if eng.pw.guard.enabled {
-		for i in 0 ..< GUARD_BONES {
-			gb := eng.pw.guard.bones[i]
-			eng.guard_data[i] = {gb.pos[0], gb.pos[1], gb.pos[2], f32(gb.mat_mode)}
-			eng.guard_data[GUARD_BONES + i] = gb.quat
-			eng.guard_data[GUARD_BONES * 2 + i] = {gb.half[0], gb.half[1], gb.half[2], v3_len(gb.half)}
-		}
-		_ = oregl.texture_subimage(eng.ctx, eng.guard_tex, slice.to_bytes(eng.guard_data[:]))
-	}
-
 	num_lights = build_light_grid(eng.light_entries[:n_lights], &eng.light_data, &eng.light_grid)
 	_ = oregl.texture_subimage(eng.ctx, eng.light_tex, slice.to_bytes(eng.light_data[:]))
 	_ = oregl.texture_subimage(eng.ctx, eng.light_grid_tex, slice.to_bytes(eng.light_grid[:]))
 	return
 }
 
-push_box_batch_item :: proc(
+push_box_inst :: proc(
 	eng: ^Engine,
 	count: ^int,
 	pos: [3]f32,
@@ -1061,42 +1124,32 @@ push_box_batch_item :: proc(
 	if idx >= MAX_BATCH_BOXES {
 		return
 	}
-	eng.box_batch_u[idx] = {
-		{name = "uObjPos", value = pos},
-		{name = "uObjQuat", value = quat},
-		{name = "uObjScale", value = scale},
-		{name = "uObjLocalOffset", value = offset},
-		{name = "uPrevObjPos", value = prev_pos},
-		{name = "uPrevObjQuat", value = prev_quat},
-		{name = "uPrevObjScale", value = prev_scale},
-		{name = "uMatMode", value = mat_mode},
+	eng.box_insts[idx] = GBuf_Instance{
+		pos_mat    = {pos[0], pos[1], pos[2], f32(mat_mode)},
+		quat       = quat,
+		scale      = {scale[0], scale[1], scale[2], 0},
+		local_off  = {offset[0], offset[1], offset[2], 0},
+		prev_pos   = {prev_pos[0], prev_pos[1], prev_pos[2], 0},
+		prev_quat  = prev_quat,
+		prev_scale = {prev_scale[0], prev_scale[1], prev_scale[2], 0},
 	}
-	eng.box_batch_args[idx] = oregl.Draw_Args{uniforms = eng.box_batch_u[idx][:]}
 	count^ = idx + 1
 }
 
 update_pass_timings :: proc(eng: ^Engine) {
-	cmds := [6]oregl.Command_Handle{
-		eng.gbuf_scope,
-		eng.rt_cmd,
-		eng.accum_cmd,
-		eng.atrous_cmd,
-		eng.spark_cmd,
-		eng.display_cmd,
-	}
-	ms_vals: [6]f32
-	for c, i in cmds {
-		st := oregl.command_stats(eng.ctx, c)
-		prev := &eng.prev_timers[i]
+	sample_cmd_ms :: proc(ctx: ^oregl.Context, cmd: oregl.Command_Handle, prev: ^Pass_Timer_Prev) -> f32 {
+		st := oregl.command_stats(ctx, cmd)
 		if st.gpu_samples > prev.samples {
 			ds := st.gpu_samples - prev.samples
 			dn := st.gpu_time_ns - prev.ns
-			ms_vals[i] = f32(f64(dn) / f64(ds) / 1e6)
 			prev.samples = st.gpu_samples
 			prev.ns = st.gpu_time_ns
-		} else if st.gpu_samples > 0 {
-			ms_vals[i] = f32(f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6)
+			return f32(f64(dn) / f64(ds) / 1e6)
 		}
+		if st.gpu_samples > 0 {
+			return f32(f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6)
+		}
+		return 0
 	}
 	blend_ema :: proc(old_v, new_v: f32) -> f32 {
 		if new_v <= 0 {
@@ -1107,14 +1160,21 @@ update_pass_timings :: proc(eng: ^Engine) {
 		}
 		return old_v * 0.85 + new_v * 0.15
 	}
-	eng.timings.gbuf_gpu_ms = blend_ema(eng.timings.gbuf_gpu_ms, ms_vals[0])
-	eng.timings.rt_gpu_ms = blend_ema(eng.timings.rt_gpu_ms, ms_vals[1])
-	eng.timings.taa_gpu_ms = blend_ema(eng.timings.taa_gpu_ms, ms_vals[2])
-	eng.timings.atrous_gpu_ms = blend_ema(eng.timings.atrous_gpu_ms, ms_vals[3])
-	eng.timings.vfx_gpu_ms = blend_ema(eng.timings.vfx_gpu_ms, ms_vals[4])
-	eng.timings.disp_gpu_ms = blend_ema(eng.timings.disp_gpu_ms, ms_vals[5])
-	eng.timings.total_gpu_ms = eng.timings.gbuf_gpu_ms + eng.timings.rt_gpu_ms +
-		eng.timings.taa_gpu_ms + eng.timings.atrous_gpu_ms + eng.timings.vfx_gpu_ms + eng.timings.disp_gpu_ms
+
+	gbuf_ms := sample_cmd_ms(eng.ctx, eng.gbuf_scope, &eng.prev_timers[0])
+	r0_ms := sample_cmd_ms(eng.ctx, eng.restir_temp_cmd, &eng.prev_timers[1])
+	r1_ms := sample_cmd_ms(eng.ctx, eng.restir_spatial_cmd, &eng.prev_timers[2])
+	rt_ms := sample_cmd_ms(eng.ctx, eng.rt_cmd, &eng.prev_timers[3])
+	taa_ms := sample_cmd_ms(eng.ctx, eng.accum_cmd, &eng.prev_timers[4])
+	vfx_ms := sample_cmd_ms(eng.ctx, eng.spark_cmd, &eng.prev_timers[5])
+
+	eng.timings.gbuf_gpu_ms = blend_ema(eng.timings.gbuf_gpu_ms, gbuf_ms)
+	eng.timings.restir_gpu_ms = blend_ema(eng.timings.restir_gpu_ms, r0_ms + r1_ms)
+	eng.timings.rt_gpu_ms = blend_ema(eng.timings.rt_gpu_ms, rt_ms)
+	eng.timings.taa_gpu_ms = blend_ema(eng.timings.taa_gpu_ms, taa_ms)
+	eng.timings.vfx_gpu_ms = blend_ema(eng.timings.vfx_gpu_ms, vfx_ms)
+	eng.timings.total_gpu_ms = eng.timings.gbuf_gpu_ms + eng.timings.restir_gpu_ms +
+		eng.timings.rt_gpu_ms + eng.timings.taa_gpu_ms + eng.timings.vfx_gpu_ms
 }
 
 engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
@@ -1166,7 +1226,7 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	box_count := 0
 	for i in 0 ..< STATIC_COUNT {
 		sb := STATIC_BOXES[i]
-		push_box_batch_item(eng, &box_count, sb.c, id_quat, sb.h, zero_off, sb.c, id_quat, sb.h, sb.mat)
+		push_box_inst(eng, &box_count, sb.c, id_quat, sb.h, zero_off, sb.c, id_quat, sb.h, sb.mat)
 	}
 	sph_count := 0
 	for i in 0 ..< eng.pw.num_bodies {
@@ -1174,25 +1234,23 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		#partial switch b.type_id {
 		case .Crate, .Keg:
 			mat := b.type_id == .Keg ? i32(5) : i32(4)
-			push_box_batch_item(eng, &box_count, b.pos, b.quat, b.curr_scale, zero_off, b.frame_prev_pos, b.frame_prev_quat, b.prev_scale, mat)
+			push_box_inst(eng, &box_count, b.pos, b.quat, b.curr_scale, zero_off, b.frame_prev_pos, b.frame_prev_quat, b.prev_scale, mat)
 		case .Sword:
-			push_box_batch_item(eng, &box_count, b.pos, b.quat, {0.07, 0.02, 0.75}, {0, 0, 0.30}, b.frame_prev_pos, b.frame_prev_quat, {0.07, 0.02, 0.75}, 6)
-			push_box_batch_item(eng, &box_count, b.pos, b.quat, {0.30, 0.045, 0.05}, {0, 0, -0.48}, b.frame_prev_pos, b.frame_prev_quat, {0.30, 0.045, 0.05}, 11)
-			push_box_batch_item(eng, &box_count, b.pos, b.quat, {0.045, 0.045, 0.21}, {0, 0, -0.74}, b.frame_prev_pos, b.frame_prev_quat, {0.045, 0.045, 0.21}, 11)
+			push_box_inst(eng, &box_count, b.pos, b.quat, {0.07, 0.02, 0.75}, {0, 0, 0.30}, b.frame_prev_pos, b.frame_prev_quat, {0.07, 0.02, 0.75}, 6)
+			push_box_inst(eng, &box_count, b.pos, b.quat, {0.30, 0.045, 0.05}, {0, 0, -0.48}, b.frame_prev_pos, b.frame_prev_quat, {0.30, 0.045, 0.05}, 11)
+			push_box_inst(eng, &box_count, b.pos, b.quat, {0.045, 0.045, 0.21}, {0, 0, -0.74}, b.frame_prev_pos, b.frame_prev_quat, {0.045, 0.045, 0.21}, 11)
 		case .Orb_Fire, .Orb_Ice, .Slime:
 			if sph_count < MAX_BATCH_SPHERES {
 				m := b.type_id == .Orb_Fire ? i32(7) : (b.type_id == .Orb_Ice ? i32(8) : i32(9))
-				eng.sph_batch_u[sph_count] = {
-					{name = "uObjPos", value = b.pos},
-					{name = "uObjQuat", value = b.quat},
-					{name = "uObjScale", value = b.curr_scale},
-					{name = "uObjLocalOffset", value = zero_off},
-					{name = "uPrevObjPos", value = b.frame_prev_pos},
-					{name = "uPrevObjQuat", value = b.frame_prev_quat},
-					{name = "uPrevObjScale", value = b.prev_scale},
-					{name = "uMatMode", value = m},
+				eng.sph_insts[sph_count] = GBuf_Instance{
+					pos_mat    = {b.pos[0], b.pos[1], b.pos[2], f32(m)},
+					quat       = b.quat,
+					scale      = {b.curr_scale[0], b.curr_scale[1], b.curr_scale[2], 0},
+					local_off  = {0, 0, 0, 0},
+					prev_pos   = {b.frame_prev_pos[0], b.frame_prev_pos[1], b.frame_prev_pos[2], 0},
+					prev_quat  = b.frame_prev_quat,
+					prev_scale = {b.prev_scale[0], b.prev_scale[1], b.prev_scale[2], 0},
 				}
-				eng.sph_batch_args[sph_count] = oregl.Draw_Args{uniforms = eng.sph_batch_u[sph_count][:]}
 				sph_count += 1
 			}
 		}
@@ -1200,25 +1258,32 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	if eng.pw.guard.enabled {
 		for i in 0 ..< GUARD_BONES {
 			gb := eng.pw.guard.bones[i]
-			push_box_batch_item(eng, &box_count, gb.pos, gb.quat, gb.half, zero_off, gb.prev_pos, gb.prev_quat, gb.half, gb.mat_mode)
+			push_box_inst(eng, &box_count, gb.pos, gb.quat, gb.half, zero_off, gb.prev_pos, gb.prev_quat, gb.half, gb.mat_mode)
 		}
 	}
 
 	for i in 0 ..< eng.tlas.num_insts {
 		inst := eng.tlas.insts[i]
 		iq := q_from_axis_angle({0, 1, 0}, inst.yaw)
-		sc := [3]f32{inst.scale, inst.scale, inst.scale}
-		eng.braz_batch_u[i] = {
-			{name = "uObjPos", value = inst.pos},
-			{name = "uObjQuat", value = iq},
-			{name = "uObjScale", value = sc},
-			{name = "uObjLocalOffset", value = zero_off},
-			{name = "uPrevObjPos", value = inst.pos},
-			{name = "uPrevObjQuat", value = iq},
-			{name = "uPrevObjScale", value = sc},
-			{name = "uMatMode", value = inst.mat_mode},
+		eng.braz_insts[i] = GBuf_Instance{
+			pos_mat    = {inst.pos[0], inst.pos[1], inst.pos[2], f32(inst.mat_mode)},
+			quat       = iq,
+			scale      = {inst.scale, inst.scale, inst.scale, 0},
+			local_off  = {0, 0, 0, 0},
+			prev_pos   = {inst.pos[0], inst.pos[1], inst.pos[2], 0},
+			prev_quat  = iq,
+			prev_scale = {inst.scale, inst.scale, inst.scale, 0},
 		}
-		eng.braz_batch_args[i] = oregl.Draw_Args{uniforms = eng.braz_batch_u[i][:]}
+	}
+
+	if box_count > 0 {
+		_ = oregl.buffer_subdata_slice(ctx, eng.box_inst_vbo, eng.box_insts[:box_count])
+	}
+	if sph_count > 0 {
+		_ = oregl.buffer_subdata_slice(ctx, eng.sph_inst_vbo, eng.sph_insts[:sph_count])
+	}
+	if eng.tlas.num_insts > 0 {
+		_ = oregl.buffer_subdata_slice(ctx, eng.braz_inst_vbo, eng.braz_insts[:eng.tlas.num_insts])
 	}
 
 	if oregl.scope_begin(ctx, eng.gbuf_scope) {
@@ -1227,13 +1292,16 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 			depth = f32(1.0),
 		})
 		if box_count > 0 {
-			_ = oregl.draw_batch(ctx, eng.gbuf_box_cmd, eng.box_batch_args[:box_count])
+			args := oregl.Draw_Args{instances = i32(box_count)}
+			_ = oregl.draw(ctx, eng.gbuf_box_cmd, &args)
 		}
 		if eng.tlas.num_insts > 0 {
-			_ = oregl.draw_batch(ctx, eng.gbuf_brazier_cmd, eng.braz_batch_args[:eng.tlas.num_insts])
+			args := oregl.Draw_Args{instances = i32(eng.tlas.num_insts)}
+			_ = oregl.draw(ctx, eng.gbuf_brazier_cmd, &args)
 		}
 		if sph_count > 0 {
-			_ = oregl.draw_batch(ctx, eng.gbuf_sphere_cmd, eng.sph_batch_args[:sph_count])
+			args := oregl.Draw_Args{instances = i32(sph_count)}
+			_ = oregl.draw(ctx, eng.gbuf_sphere_cmd, &args)
 		}
 		_ = oregl.draw(ctx, eng.gbuf_cloth_cmd)
 		oregl.scope_end(ctx)
@@ -1244,17 +1312,55 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	g_albedo_emiss := oregl.framebuffer_color_texture(ctx, eng.gbuf_fbo, 2)
 	g_motion_meta := oregl.framebuffer_color_texture(ctx, eng.gbuf_fbo, 3)
 
+	res_v := [2]f32{f32(eng.internal_w), f32(eng.internal_h)}
+
+	if eng.settings.restir_enable {
+		prev_restir_tex := oregl.ping_pong_read_texture(ctx, &eng.restir_pp, 0)
+		rtmp_u := [8]oregl.Uniform_Binding{
+			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
+			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
+			{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
+			{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
+			{name = "uPrevReservoir", value = prev_restir_tex, sampler = eng.nearest_clamp},
+			{name = "uNumLights", value = i32(num_lights)},
+			{name = "uRes", value = res_v},
+			{name = "uFrame", value = i32(eng.frame_count)},
+		}
+		rtmp_args := oregl.Draw_Args{uniforms = rtmp_u[:]}
+		_ = oregl.draw(ctx, eng.restir_temp_cmd, &rtmp_args)
+
+		restir_temp_tex := oregl.framebuffer_color_texture(ctx, eng.restir_temp_fbo, 0)
+		restir_write_fbo := oregl.ping_pong_write_fbo(&eng.restir_pp)
+		rsp_u := [8]oregl.Uniform_Binding{
+			{name = "uCurrReservoir", value = restir_temp_tex, sampler = eng.nearest_clamp},
+			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
+			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
+			{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
+			{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
+			{name = "uNumLights", value = i32(num_lights)},
+			{name = "uRes", value = res_v},
+			{name = "uFrame", value = i32(eng.frame_count)},
+		}
+		rsp_args := oregl.Draw_Args{
+			uniforms = rsp_u[:],
+			state    = oregl.State_Overrides{framebuffer = restir_write_fbo},
+		}
+		_ = oregl.draw(ctx, eng.restir_spatial_cmd, &rsp_args)
+		oregl.ping_pong_swap(&eng.restir_pp)
+	}
+
+	restir_final_tex := oregl.ping_pong_read_texture(ctx, &eng.restir_pp, 0)
 	hist_read_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 0)
 	hist_len_read_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 1)
 
 	atmo := get_atmosphere(eng.settings.time_of_day)
-	res_v := [2]f32{f32(eng.internal_w), f32(eng.internal_h)}
-	rt_u := [29]oregl.Uniform_Binding{
+	rt_u := [32]oregl.Uniform_Binding{
 		{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
 		{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
 		{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
 		{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
 		{name = "uPrevRadiTex", value = hist_read_tex, sampler = eng.nearest_clamp},
+		{name = "uRestirTex", value = restir_final_tex, sampler = eng.nearest_clamp},
 		{name = "uDynMin", value = dyn_min},
 		{name = "uDynMax", value = dyn_max},
 		{name = "uBannerMin", value = banner_min[:]},
@@ -1262,6 +1368,7 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		{name = "uGuardMin", value = eng.pw.guard.aabb_min},
 		{name = "uGuardMax", value = eng.pw.guard.aabb_max},
 		{name = "uGuardEnabled", value = eng.pw.guard.enabled ? i32(1) : i32(0)},
+		{name = "uUseRestir", value = eng.settings.restir_enable ? i32(1) : i32(0)},
 		{name = "uNumLights", value = i32(num_lights)},
 		{name = "uGiMode", value = i32(eng.settings.gi_mode)},
 		{name = "uNumBodies", value = i32(eng.pw.num_bodies)},
@@ -1279,11 +1386,9 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		{name = "uSunCol", value = atmo.sun_col},
 		{name = "uSkyTop", value = atmo.sky_top},
 		{name = "uSkyHoriz", value = atmo.sky_horiz},
+		{name = "uFogDensity", value = eng.settings.fog_density},
 	}
-	rt_u_fog := [30]oregl.Uniform_Binding{}
-	copy(rt_u_fog[:29], rt_u[:])
-	rt_u_fog[29] = {name = "uFogDensity", value = eng.settings.fog_density}
-	rt_args := oregl.Draw_Args{uniforms = rt_u_fog[:]}
+	rt_args := oregl.Draw_Args{uniforms = rt_u[:]}
 	_ = oregl.draw(ctx, eng.rt_cmd, &rt_args)
 
 	rt_tex := oregl.framebuffer_color_texture(ctx, eng.rt_fbo, 0)
@@ -1304,53 +1409,21 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	_ = oregl.draw(ctx, eng.accum_cmd, &accum_args)
 	oregl.ping_pong_swap(&eng.accum_pp)
 
-	accum_out_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 0)
 	hist_len_out_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 1)
-
-	if eng.settings.atrous_enable {
-		at0_u := [6]oregl.Uniform_Binding{
-			{name = "uInputTex", value = accum_out_tex, sampler = eng.nearest_clamp},
-			{name = "uHistLenTex", value = hist_len_out_tex, sampler = eng.nearest_clamp},
-			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-			{name = "uRes", value = res_v},
-			{name = "uStepSize", value = i32(1)},
-		}
-		at0_args := oregl.Draw_Args{
-			uniforms = at0_u[:],
-			state    = oregl.State_Overrides{framebuffer = eng.atrous_fbo_0},
-		}
-		_ = oregl.draw(ctx, eng.atrous_cmd, &at0_args)
-
-		at0_tex := oregl.framebuffer_color_texture(ctx, eng.atrous_fbo_0, 0)
-		at1_u := [6]oregl.Uniform_Binding{
-			{name = "uInputTex", value = at0_tex, sampler = eng.nearest_clamp},
-			{name = "uHistLenTex", value = hist_len_out_tex, sampler = eng.nearest_clamp},
-			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-			{name = "uRes", value = res_v},
-			{name = "uStepSize", value = i32(2)},
-		}
-		at1_args := oregl.Draw_Args{
-			uniforms = at1_u[:],
-			state    = oregl.State_Overrides{framebuffer = eng.atrous_fbo_1},
-		}
-		_ = oregl.draw(ctx, eng.atrous_cmd, &at1_args)
-	} else {
-		_ = oregl.blit_framebuffer(ctx, oregl.Blit_Options{
-			src_fbo = oregl.ping_pong_read_fbo(&eng.accum_pp),
-			dst_fbo = eng.atrous_fbo_1,
-			color   = true,
-		})
-	}
+	final_hdr_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 0)
 
 	if eng.settings.vfx_enable && eng.pw.num_sparks > 0 {
+		_ = oregl.blit_framebuffer(ctx, oregl.Blit_Options{
+			src_fbo = oregl.ping_pong_read_fbo(&eng.accum_pp),
+			dst_fbo = eng.vfx_fbo,
+			color   = true,
+		})
 		ns := eng.pw.num_sparks
 		for i in 0 ..< ns {
 			sp := eng.pw.sparks[i]
 			alpha := clamp(sp.life / max(sp.max_life, 0.01), f32(0.0), f32(1.0))
 			eng.spark_insts[i] = Spark_Instance{
-				pos_size    = {sp.pos[0], sp.pos[1], sp.pos[2], sp.size * (0.4 + 0.6 * alpha)},
+				pos_size    = {sp.pos[0], sp.pos[1], sp.pos[2], sp.size * (0.45 + 0.55 * alpha)},
 				color_alpha = {sp.color[0], sp.color[1], sp.color[2], alpha},
 			}
 		}
@@ -1371,9 +1444,9 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 			}
 			_ = oregl.draw(ctx, eng.spark_cmd, &spark_args)
 		}
+		final_hdr_tex = oregl.framebuffer_color_texture(ctx, eng.vfx_fbo, 0)
 	}
 
-	final_hdr_tex := oregl.framebuffer_color_texture(ctx, eng.atrous_fbo_1, 0)
 	disp_u := [8]oregl.Uniform_Binding{
 		{name = "uAccumTex", value = final_hdr_tex, sampler = eng.nearest_clamp},
 		{name = "uHistLenTex", value = hist_len_out_tex, sampler = eng.nearest_clamp},
@@ -1414,11 +1487,11 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
 	gi_modes := [3]GI_Mode{.One_Bounce_Feedback, .One_Bounce_Fast, .Two_Bounce_Full}
 	for gm in gi_modes {
 		eng.settings.gi_mode = gm
-		eng.settings.atrous_enable = (gm != .One_Bounce_Fast)
+		eng.settings.restir_enable = (gm != .One_Bounce_Fast)
 		engine_step_and_render(eng, 1.0 / 60.0)
 	}
 
-	eng.settings.atrous_enable = true
+	eng.settings.restir_enable = true
 	eng.settings.gi_mode = .One_Bounce_Feedback
 	engine_set_render_scale(eng, 480)
 	for _ in 0 ..< 3 {
@@ -1437,13 +1510,14 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
 		engine_step_and_render(eng, 1.0 / 60.0)
 	}
 
+	read_fbo := eng.settings.vfx_enable && eng.pw.num_sparks > 0 ? eng.vfx_fbo : oregl.ping_pong_read_fbo(&eng.accum_pp)
 	hdr_px: [4 * 4 * 4]f32
 	hdr_ok := oregl.read_pixels(ctx, oregl.Read_Options{
 		x           = eng.internal_w / 2 - 2,
 		y           = eng.internal_h / 2 - 2,
 		width       = 4,
 		height      = 4,
-		framebuffer = eng.atrous_fbo_1,
+		framebuffer = read_fbo,
 		format      = .RGBA32F,
 	}, slice.to_bytes(hdr_px[:]))
 
@@ -1457,6 +1531,7 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
 
 	gl_err := u32(oregl.get_error(ctx))
 	load_preset(&eng.pw, .Courtyard)
+	oregl.ping_pong_clear(ctx, &eng.restir_pp, {-1, 0, 0, 0})
 	oregl.ping_pong_clear(ctx, &eng.accum_pp, {0, 0, 0, 0})
 	eng.has_prev_vp = false
 	return hdr_ok && non_zero && gl_err == 0, gl_err

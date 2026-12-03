@@ -10,7 +10,60 @@ void main() {
 }
 `
 
-VERT_GBUFFER :: `#version 300 es
+VERT_GBUFFER_INST :: `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUv;
+layout(location = 4) in vec4 aInstPosMat;
+layout(location = 5) in vec4 aInstQuat;
+layout(location = 6) in vec4 aInstScale;
+layout(location = 7) in vec4 aInstLocalOff;
+layout(location = 8) in vec4 aInstPrevPos;
+layout(location = 9) in vec4 aInstPrevQuat;
+layout(location = 10) in vec4 aInstPrevScale;
+
+layout(std140) uniform CameraBlock {
+	mat4 uViewProj;
+	mat4 uUnjitteredVP;
+	mat4 uPrevViewProj;
+	vec4 uCamPos;
+};
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec2 vUv;
+out vec3 vLocalPos;
+out vec4 vCurrClip;
+out vec4 vPrevClip;
+flat out int vMatMode;
+
+vec3 qrot(vec4 q, vec3 v) {
+	vec3 t = 2.0 * cross(q.xyz, v);
+	return v + q.w * t + cross(q.xyz, t);
+}
+
+void main() {
+	vec3 localP = aPos * aInstScale.xyz + aInstLocalOff.xyz;
+	vec3 prevLocalP = aPos * aInstPrevScale.xyz + aInstLocalOff.xyz;
+	vec3 wPos = aInstPosMat.xyz + qrot(aInstQuat, localP);
+	vec3 prevWPos = aInstPrevPos.xyz + qrot(aInstPrevQuat, prevLocalP);
+	vec3 invScaleN = aNormal / max(aInstScale.xyz, vec3(0.001));
+	vec3 wNorm = normalize(qrot(aInstQuat, normalize(invScaleN)));
+
+	vWorldPos = wPos;
+	vWorldNormal = wNorm;
+	vUv = aUv;
+	vLocalPos = aPos;
+	vMatMode = int(aInstPosMat.w + 0.5);
+	vCurrClip = uUnjitteredVP * vec4(wPos, 1.0);
+	vPrevClip = uPrevViewProj * vec4(prevWPos, 1.0);
+	gl_Position = uViewProj * vec4(wPos, 1.0);
+}
+`
+
+VERT_GBUFFER_CLOTH :: `#version 300 es
 precision highp float;
 
 layout(location = 0) in vec3 aPos;
@@ -25,53 +78,23 @@ layout(std140) uniform CameraBlock {
 	vec4 uCamPos;
 };
 
-uniform int uIsCloth;
-uniform vec3 uObjPos;
-uniform vec4 uObjQuat;
-uniform vec3 uObjScale;
-uniform vec3 uObjLocalOffset;
-uniform vec3 uPrevObjPos;
-uniform vec4 uPrevObjQuat;
-uniform vec3 uPrevObjScale;
-
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vUv;
 out vec3 vLocalPos;
 out vec4 vCurrClip;
 out vec4 vPrevClip;
-
-vec3 qrot(vec4 q, vec3 v) {
-	vec3 t = 2.0 * cross(q.xyz, v);
-	return v + q.w * t + cross(q.xyz, t);
-}
+flat out int vMatMode;
 
 void main() {
-	vec3 wPos;
-	vec3 prevWPos;
-	vec3 wNorm;
-
-	if (uIsCloth == 1) {
-		wPos = aPos;
-		prevWPos = aPrevPos;
-		wNorm = normalize(aNormal);
-		vLocalPos = aPos;
-	} else {
-		vec3 localP = aPos * uObjScale + uObjLocalOffset;
-		vec3 prevLocalP = aPos * uPrevObjScale + uObjLocalOffset;
-		wPos = uObjPos + qrot(uObjQuat, localP);
-		prevWPos = uPrevObjPos + qrot(uPrevObjQuat, prevLocalP);
-		vec3 invScaleN = aNormal / max(uObjScale, vec3(0.001));
-		wNorm = normalize(qrot(uObjQuat, normalize(invScaleN)));
-		vLocalPos = aPos;
-	}
-
-	vWorldPos = wPos;
-	vWorldNormal = wNorm;
+	vWorldPos = aPos;
+	vWorldNormal = normalize(aNormal);
 	vUv = aUv;
-	vCurrClip = uUnjitteredVP * vec4(wPos, 1.0);
-	vPrevClip = uPrevViewProj * vec4(prevWPos, 1.0);
-	gl_Position = uViewProj * vec4(wPos, 1.0);
+	vLocalPos = aPos;
+	vMatMode = 10;
+	vCurrClip = uUnjitteredVP * vec4(aPos, 1.0);
+	vPrevClip = uPrevViewProj * vec4(aPrevPos, 1.0);
+	gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 `
 
@@ -155,11 +178,11 @@ void evalGothicMaterial(int matMode, vec3 wPos, vec3 localPos, vec3 n, vec2 uv, 
 		rough = 0.32;
 		metal = 0.82;
 	} else if (matMode == 12) {
-		float bowl = smoothstep(0.88, 1.02, localPos.y);
-		albedo = mix(vec3(0.18, 0.17, 0.19), vec3(1.0, 0.42, 0.08), bowl * 0.75);
-		rough = mix(0.36, 0.18, bowl);
-		metal = mix(0.82, 0.10, bowl);
-		emiss = bowl * 2.2;
+		float bowl = smoothstep(0.90, 1.00, localPos.y) * smoothstep(0.35, 0.85, n.y);
+		albedo = mix(vec3(0.20, 0.19, 0.22), vec3(1.0, 0.45, 0.08), bowl * 0.85);
+		rough = mix(0.38, 0.16, bowl);
+		metal = mix(0.84, 0.05, bowl);
+		emiss = bowl * 3.0;
 	} else if (matMode == 7) {
 		float core = 0.60 + 0.65 * pow(max(dot(n, viewDir), 0.0), 1.4);
 		albedo = vec3(1.0, 0.42, 0.08);
@@ -192,6 +215,20 @@ void evalGothicMaterial(int matMode, vec3 wPos, vec3 localPos, vec3 n, vec2 uv, 
 }
 `
 
+GLSL_PCG3D :: `
+uvec3 pcg3d(uvec3 v) {
+	v = v * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return v;
+}
+`
+
 FRAG_GBUFFER :: `#version 300 es
 precision highp float;
 
@@ -201,6 +238,7 @@ in vec2 vUv;
 in vec3 vLocalPos;
 in vec4 vCurrClip;
 in vec4 vPrevClip;
+flat in int vMatMode;
 
 layout(std140) uniform CameraBlock {
 	mat4 uViewProj;
@@ -208,8 +246,6 @@ layout(std140) uniform CameraBlock {
 	mat4 uPrevViewProj;
 	vec4 uCamPos;
 };
-
-uniform int uMatMode;
 
 layout(location = 0) out vec4 outPosDepth;
 layout(location = 1) out vec4 outNormRough;
@@ -233,7 +269,7 @@ void main() {
 
 	vec3 albedo;
 	float rough, metal, emiss, isSlime;
-	evalGothicMaterial(uMatMode, vWorldPos, vLocalPos, n, vUv, viewDir, albedo, rough, metal, emiss, isSlime);
+	evalGothicMaterial(vMatMode, vWorldPos, vLocalPos, n, vUv, viewDir, albedo, rough, metal, emiss, isSlime);
 
 	vec2 currUv = (vCurrClip.xy / max(vCurrClip.w, 0.0001)) * 0.5 + 0.5;
 	vec2 prevUv = (vPrevClip.xy / max(vPrevClip.w, 0.0001)) * 0.5 + 0.5;
@@ -246,6 +282,229 @@ void main() {
 	outNormRough   = vec4(n, rough);
 	outAlbedoEmiss = vec4(albedo, emiss);
 	outMotionMeta  = vec4(motion, metal, isSlime);
+}
+`
+
+FRAG_RESTIR_TEMP :: `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler3D;
+
+in vec2 vUv;
+out vec4 outReservoir;
+
+uniform sampler2D uGPosDepth;
+uniform sampler2D uGNormRough;
+uniform sampler2D uGAlbedoEmiss;
+uniform sampler2D uGMotionMeta;
+uniform sampler2D uPrevReservoir;
+uniform sampler2D uLightTex;
+uniform usampler3D uLightGrid;
+
+uniform int uNumLights;
+uniform vec2 uRes;
+uniform int uFrame;
+` + GLSL_PCG3D + `
+uint rngState;
+float randR() {
+	rngState = rngState * 747796405u + 2891336453u;
+	uint word = ((rngState >> ((rngState >> 28u) + 4u)) ^ rngState) * 277803737u;
+	return float((word >> 22u) ^ word) / 4294967295.0;
+}
+
+float evalTargetPdf(int lid, vec3 p, vec3 n, vec3 albedo, float metal) {
+	if (lid < 0 || lid >= uNumLights) return 0.0;
+	vec4 l0 = texelFetch(uLightTex, ivec2(lid, 0), 0);
+	vec4 l1 = texelFetch(uLightTex, ivec2(lid, 1), 0);
+	vec3 toL = l0.xyz - p;
+	float d2 = dot(toL, toL);
+	if (d2 > l0.w * l0.w || d2 < 0.03) return 0.0;
+	float dist = sqrt(d2);
+	float ndl = max(dot(n, toL / dist), 0.0);
+	if (ndl <= 0.0) return 0.0;
+	float atten = l1.w / (1.0 + d2 * 0.65);
+	vec3 contrib = albedo * (1.0 - metal * 0.7) * l1.rgb * ndl * atten;
+	return dot(contrib, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+	ivec2 px = ivec2(gl_FragCoord.xy);
+	ivec2 maxPx = ivec2(uRes) - 1;
+	vec4 gPosD = texelFetch(uGPosDepth, px, 0);
+	float depth = gPosD.w;
+	if (depth <= 0.0001 || uNumLights <= 0) {
+		outReservoir = vec4(-1.0, 0.0, 0.0, 0.0);
+		return;
+	}
+
+	uvec3 h3 = pcg3d(uvec3(uint(px.x), uint(px.y), uint(uFrame) * 3u + 1u));
+	rngState = h3.x | 1u;
+
+	vec3 p = gPosD.xyz;
+	vec3 n = normalize(texelFetch(uGNormRough, px, 0).xyz);
+	vec3 albedo = texelFetch(uGAlbedoEmiss, px, 0).rgb;
+	vec4 gMotM = texelFetch(uGMotionMeta, px, 0);
+	float metal = gMotM.z;
+
+	int selId = -1;
+	float wSum = 0.0;
+	float M = 0.0;
+
+	vec3 gMin = vec3(-12.0, -1.0, -12.0);
+	vec3 gMax = vec3( 12.0,  9.0,  12.0);
+	vec3 uvw = clamp((p - gMin) / (gMax - gMin), vec3(0.0), vec3(0.999));
+	ivec3 cell = ivec3(uvw * vec3(16.0, 8.0, 16.0));
+	uvec4 gIds = texelFetch(uLightGrid, cell, 0);
+	uint gridArr[4] = uint[4](gIds.x, gIds.y, gIds.z, gIds.w);
+
+	int gridCount = 0;
+	for (int c = 0; c < 4; c++) {
+		if (gridArr[c] < 255u && int(gridArr[c]) < uNumLights) gridCount++;
+	}
+
+	if (gridCount > 0) {
+		float invPdf = float(gridCount);
+		for (int c = 0; c < 4; c++) {
+			uint gid = gridArr[c];
+			if (gid >= 255u || int(gid) >= uNumLights) continue;
+			int lid = int(gid);
+			float ph = evalTargetPdf(lid, p, n, albedo, metal);
+			float wi = ph * invPdf;
+			wSum += wi;
+			M += 1.0;
+			if (wi > 0.0 && randR() * wSum < wi) {
+				selId = lid;
+			}
+		}
+	} else {
+		float invPdf = float(uNumLights);
+		for (int c = 0; c < 4; c++) {
+			int lid = int(randR() * float(uNumLights));
+			lid = clamp(lid, 0, uNumLights - 1);
+			float ph = evalTargetPdf(lid, p, n, albedo, metal);
+			float wi = ph * invPdf;
+			wSum += wi;
+			M += 1.0;
+			if (wi > 0.0 && randR() * wSum < wi) {
+				selId = lid;
+			}
+		}
+	}
+
+	vec2 prevUv = vUv + gMotM.xy;
+	if (prevUv.x > 0.0 && prevUv.x < 1.0 && prevUv.y > 0.0 && prevUv.y < 1.0) {
+		ivec2 prevPx = clamp(ivec2(prevUv * uRes), ivec2(0), maxPx);
+		vec4 prevR = texelFetch(uPrevReservoir, prevPx, 0);
+		int prevId = int(floor(prevR.x + 0.5));
+		float prevW = prevR.y;
+		float prevM = min(prevR.z, 16.0);
+		float prevD = prevR.w;
+		if (prevId >= 0 && prevId < uNumLights && prevM > 0.0 && abs(prevD - depth) < 0.40) {
+			float phPrev = evalTargetPdf(prevId, p, n, albedo, metal);
+			float wi = phPrev * prevW * prevM;
+			wSum += wi;
+			M += prevM;
+			if (wi > 0.0 && randR() * wSum < wi) {
+				selId = prevId;
+			}
+		}
+	}
+
+	float finalPHat = evalTargetPdf(selId, p, n, albedo, metal);
+	float W = (selId >= 0 && finalPHat > 1e-5 && M > 0.0) ? min(wSum / (M * finalPHat), 24.0) : 0.0;
+	outReservoir = vec4(float(selId), W, min(M, 20.0), depth);
+}
+`
+
+FRAG_RESTIR_SPATIAL :: `#version 300 es
+precision highp float;
+precision highp int;
+
+in vec2 vUv;
+out vec4 outReservoir;
+
+uniform sampler2D uCurrReservoir;
+uniform sampler2D uGPosDepth;
+uniform sampler2D uGNormRough;
+uniform sampler2D uGAlbedoEmiss;
+uniform sampler2D uGMotionMeta;
+uniform sampler2D uLightTex;
+
+uniform int uNumLights;
+uniform vec2 uRes;
+uniform int uFrame;
+` + GLSL_PCG3D + `
+uint rngState;
+float randS() {
+	rngState = rngState * 747796405u + 2891336453u;
+	uint word = ((rngState >> ((rngState >> 28u) + 4u)) ^ rngState) * 277803737u;
+	return float((word >> 22u) ^ word) / 4294967295.0;
+}
+
+float evalTargetPdf(int lid, vec3 p, vec3 n, vec3 albedo, float metal) {
+	if (lid < 0 || lid >= uNumLights) return 0.0;
+	vec4 l0 = texelFetch(uLightTex, ivec2(lid, 0), 0);
+	vec4 l1 = texelFetch(uLightTex, ivec2(lid, 1), 0);
+	vec3 toL = l0.xyz - p;
+	float d2 = dot(toL, toL);
+	if (d2 > l0.w * l0.w || d2 < 0.03) return 0.0;
+	float dist = sqrt(d2);
+	float ndl = max(dot(n, toL / dist), 0.0);
+	if (ndl <= 0.0) return 0.0;
+	float atten = l1.w / (1.0 + d2 * 0.65);
+	vec3 contrib = albedo * (1.0 - metal * 0.7) * l1.rgb * ndl * atten;
+	return dot(contrib, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+	ivec2 px = ivec2(gl_FragCoord.xy);
+	ivec2 maxPx = ivec2(uRes) - 1;
+	vec4 gPosD = texelFetch(uGPosDepth, px, 0);
+	float depth = gPosD.w;
+	vec4 baseR = texelFetch(uCurrReservoir, px, 0);
+	if (depth <= 0.0001 || uNumLights <= 0) {
+		outReservoir = vec4(-1.0, 0.0, 0.0, 0.0);
+		return;
+	}
+
+	uvec3 h3 = pcg3d(uvec3(uint(px.x), uint(px.y), uint(uFrame) * 3u + 2u));
+	rngState = h3.x | 1u;
+
+	vec3 p = gPosD.xyz;
+	vec3 n = normalize(texelFetch(uGNormRough, px, 0).xyz);
+	vec3 albedo = texelFetch(uGAlbedoEmiss, px, 0).rgb;
+	float metal = texelFetch(uGMotionMeta, px, 0).z;
+
+	int selId = int(floor(baseR.x + 0.5));
+	float M = baseR.z;
+	float basePHat = evalTargetPdf(selId, p, n, albedo, metal);
+	float wSum = basePHat * baseR.y * M;
+
+	for (int s = 0; s < 2; s++) {
+		float ang = randS() * 6.2831853;
+		float rad = 1.5 + randS() * 5.0;
+		ivec2 npx = clamp(px + ivec2(round(cos(ang) * rad), round(sin(ang) * rad)), ivec2(0), maxPx);
+		vec4 nPosD = texelFetch(uGPosDepth, npx, 0);
+		if (nPosD.w <= 0.0001 || abs(nPosD.w - depth) > 0.35) continue;
+		vec3 nn = normalize(texelFetch(uGNormRough, npx, 0).xyz);
+		if (dot(n, nn) < 0.85) continue;
+
+		vec4 nR = texelFetch(uCurrReservoir, npx, 0);
+		int nId = int(floor(nR.x + 0.5));
+		float nM = min(nR.z, 10.0);
+		if (nId < 0 || nId >= uNumLights || nM <= 0.0) continue;
+		float nPHat = evalTargetPdf(nId, p, n, albedo, metal);
+		float wi = nPHat * nR.y * nM;
+		wSum += wi;
+		M += nM;
+		if (wi > 0.0 && randS() * wSum < wi) {
+			selId = nId;
+		}
+	}
+
+	float finalPHat = evalTargetPdf(selId, p, n, albedo, metal);
+	float W = (selId >= 0 && finalPHat > 1e-5 && M > 0.0) ? min(wSum / (M * finalPHat), 24.0) : 0.0;
+	outReservoir = vec4(float(selId), W, min(M, 20.0), depth);
 }
 `
 
@@ -262,21 +521,22 @@ uniform sampler2D uGNormRough;
 uniform sampler2D uGAlbedoEmiss;
 uniform sampler2D uGMotionMeta;
 uniform sampler2D uPrevRadiTex;
+uniform sampler2D uRestirTex;
 uniform sampler2D uBlueNoise;
 
 uniform sampler2D uStaticTex;
 uniform sampler2D uBodyTex;
 uniform sampler2D uClothTex;
-uniform sampler2D uGuardTex;
 uniform sampler2D uBlasNodes;
 uniform sampler2D uBlasTris;
-uniform sampler2D uTlasNodes;
-uniform sampler2D uTlasInsts;
+uniform sampler2D uTlasTex;
 uniform sampler2D uLightTex;
 uniform usampler3D uLightGrid;
 
 uniform vec3 uGroupMin[4];
 uniform vec3 uGroupMax[4];
+uniform vec3 uTlasMin;
+uniform vec3 uTlasMax;
 uniform vec3 uDynMin;
 uniform vec3 uDynMax;
 uniform vec3 uBannerMin[2];
@@ -284,6 +544,7 @@ uniform vec3 uBannerMax[2];
 uniform vec3 uGuardMin;
 uniform vec3 uGuardMax;
 uniform int uGuardEnabled;
+uniform int uUseRestir;
 
 uniform int uNumLights;
 uniform int uGiMode;
@@ -307,7 +568,7 @@ uniform vec3 uSunCol;
 uniform vec3 uSkyTop;
 uniform vec3 uSkyHoriz;
 uniform float uFogDensity;
-` + GLSL_GOTHIC_MATERIALS + `
+` + GLSL_GOTHIC_MATERIALS + GLSL_PCG3D + `
 uint rngState;
 vec4 blueSample;
 int blueTap;
@@ -447,14 +708,14 @@ void testStaticBox(int idx, vec3 ro, vec3 rd, vec3 invRd, inout Hit h, inout int
 }
 
 bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bestT, out vec3 outN, out vec3 outLocal) {
-	int stack[16];
+	int stack[8];
 	int sp = 0;
 	stack[sp++] = 0;
 	bool anyHit = false;
 	outN = vec3(0.0, 1.0, 0.0);
 	outLocal = vec3(0.0);
 
-	for (int iter = 0; iter < 48; iter++) {
+	for (int iter = 0; iter < 24; iter++) {
 		if (sp <= 0) break;
 		int ni = stack[--sp];
 		vec4 r0 = texelFetch(uBlasNodes, ivec2(ni, 0), 0);
@@ -464,7 +725,7 @@ bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bes
 		int leftOrFirst = int(r0.w + 0.5);
 		int triCount = int(r1.w + 0.5);
 		if (triCount > 0) {
-			for (int k = 0; k < 8; k++) {
+			for (int k = 0; k < 4; k++) {
 				if (k >= triCount) break;
 				int ti = leftOrFirst + k;
 				vec3 v0 = texelFetch(uBlasTris, ivec2(ti, 0), 0).xyz;
@@ -490,11 +751,11 @@ bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bes
 			float dL = hitAABBDist(lro, invLrd, l0.xyz, l1.xyz, bestT);
 			float dR = hitAABBDist(lro, invLrd, g0.xyz, g1.xyz, bestT);
 			if (dL < dR) {
-				if (dR < bestT && sp < 16) stack[sp++] = rightIdx;
-				if (dL < bestT && sp < 16) stack[sp++] = leftIdx;
+				if (dR < bestT && sp < 8) stack[sp++] = rightIdx;
+				if (dL < bestT && sp < 8) stack[sp++] = leftIdx;
 			} else {
-				if (dL < bestT && sp < 16) stack[sp++] = leftIdx;
-				if (dR < bestT && sp < 16) stack[sp++] = rightIdx;
+				if (dL < bestT && sp < 8) stack[sp++] = leftIdx;
+				if (dR < bestT && sp < 8) stack[sp++] = rightIdx;
 			}
 		}
 	}
@@ -502,26 +763,26 @@ bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bes
 }
 
 void traceTLAS(vec3 ro, vec3 rd, vec3 invRd, bool shadowOnly, inout Hit h, inout int hitMat, inout vec2 hitUv) {
-	if (uNumTlasNodes <= 0) return;
-	int stack[8];
+	if (uNumTlasNodes <= 0 || !hitAABB(ro, invRd, uTlasMin, uTlasMax, h.t)) return;
+	int stack[6];
 	int sp = 0;
 	stack[sp++] = 0;
 
-	for (int iter = 0; iter < 16; iter++) {
+	for (int iter = 0; iter < 12; iter++) {
 		if (sp <= 0) break;
 		int ni = stack[--sp];
-		vec4 r0 = texelFetch(uTlasNodes, ivec2(ni, 0), 0);
-		vec4 r1 = texelFetch(uTlasNodes, ivec2(ni, 1), 0);
+		vec4 r0 = texelFetch(uTlasTex, ivec2(ni, 0), 0);
+		vec4 r1 = texelFetch(uTlasTex, ivec2(ni, 1), 0);
 		if (!hitAABB(ro, invRd, r0.xyz, r1.xyz, h.t)) continue;
 
 		int leftOrFirst = int(r0.w + 0.5);
 		int instCount = int(r1.w + 0.5);
 		if (instCount > 0) {
-			for (int k = 0; k < 4; k++) {
+			for (int k = 0; k < 2; k++) {
 				if (k >= instCount) break;
 				int ii = leftOrFirst + k;
-				vec4 i0 = texelFetch(uTlasInsts, ivec2(ii, 0), 0);
-				vec4 i1 = texelFetch(uTlasInsts, ivec2(ii, 1), 0);
+				vec4 i0 = texelFetch(uTlasTex, ivec2(16 + ii, 0), 0);
+				vec4 i1 = texelFetch(uTlasTex, ivec2(16 + ii, 1), 0);
 				float yaw = i1.y;
 				vec3 lro = rotY(ro - i0.xyz, -yaw);
 				vec3 lrd = rotY(rd, -yaw);
@@ -541,8 +802,8 @@ void traceTLAS(vec3 ro, vec3 rd, vec3 invRd, bool shadowOnly, inout Hit h, inout
 				}
 			}
 		} else {
-			if (sp < 8) stack[sp++] = leftOrFirst + 1;
-			if (sp < 8) stack[sp++] = leftOrFirst;
+			if (sp < 6) stack[sp++] = leftOrFirst + 1;
+			if (sp < 6) stack[sp++] = leftOrFirst;
 		}
 	}
 }
@@ -674,9 +935,10 @@ Hit traceScene(vec3 ro, vec3 rd, bool shadowOnly, bool staticOnly, float maxDist
 
 		if (uGuardEnabled == 1 && hitAABB(ro, invRd, uGuardMin, uGuardMax, h.t)) {
 			for (int bi = 0; bi < 9; bi++) {
-				vec4 g0 = texelFetch(uGuardTex, ivec2(bi, 0), 0);
-				vec4 g1 = texelFetch(uGuardTex, ivec2(bi, 1), 0);
-				vec4 g2 = texelFetch(uGuardTex, ivec2(bi, 2), 0);
+				int gx = 64 + bi;
+				vec4 g0 = texelFetch(uBodyTex, ivec2(gx, 0), 0);
+				vec4 g1 = texelFetch(uBodyTex, ivec2(gx, 1), 0);
+				vec4 g2 = texelFetch(uBodyTex, ivec2(gx, 2), 0);
 				vec3 lro = qinvRot(g1, ro - g0.xyz);
 				vec3 lrd = qinvRot(g1, rd);
 				vec3 safeLrd = lrd + vec3(1e-7) * step(abs(lrd), vec3(1e-7));
@@ -737,7 +999,31 @@ Hit traceScene(vec3 ro, vec3 rd, bool shadowOnly, bool staticOnly, float maxDist
 	return h;
 }
 
-vec3 evalDirectLighting(vec3 p, vec3 n, vec3 viewDir, vec3 albedo, float rough, float metal) {
+bool traceStaticShadow(vec3 ro, vec3 rd, float maxDist) {
+	vec3 safeRd = rd + vec3(1e-7) * step(abs(rd), vec3(1e-7));
+	vec3 invRd = 1.0 / safeRd;
+	vec3 dummyN;
+	vec4 r0 = texelFetch(uStaticTex, ivec2(0, 0), 0);
+	vec4 r1 = texelFetch(uStaticTex, ivec2(0, 1), 0);
+	vec2 b0 = intersectAABB(ro, invRd, r0.xyz - r1.xyz, r0.xyz + r1.xyz, dummyN);
+	if (b0.y >= max(b0.x, 0.001) && b0.x > 0.001 && b0.x < maxDist) return true;
+
+	for (int g = 0; g < 4; g++) {
+		if (!hitAABB(ro, invRd, uGroupMin[g], uGroupMax[g], maxDist)) continue;
+		int startI = (g == 0) ? 1 : ((g == 1) ? 8 : ((g == 2) ? 13 : 20));
+		int endI   = (g == 0) ? 8 : ((g == 1) ? 13 : ((g == 2) ? 20 : 25));
+		for (int i = startI; i < endI; i++) {
+			if (i >= uNumStatic) break;
+			vec4 s0 = texelFetch(uStaticTex, ivec2(i, 0), 0);
+			vec4 s1 = texelFetch(uStaticTex, ivec2(i, 1), 0);
+			vec2 res = intersectAABB(ro, invRd, s0.xyz - s1.xyz, s0.xyz + s1.xyz, dummyN);
+			if (res.y >= max(res.x, 0.001) && res.x > 0.001 && res.x < maxDist) return true;
+		}
+	}
+	return false;
+}
+
+vec3 evalDirectLightingUnified(ivec2 px, bool useRestir, vec3 p, vec3 n, vec3 viewDir, vec3 albedo, float rough, float metal) {
 	vec3 direct = vec3(0.0);
 
 	float ndl = dot(n, uSunDir);
@@ -754,17 +1040,27 @@ vec3 evalDirectLighting(vec3 p, vec3 n, vec3 viewDir, vec3 albedo, float rough, 
 		}
 	}
 
-	if (uNumLights > 0) {
+	if (uNumLights <= 0) return direct;
+
+	int chosenId = -1;
+	float weightScale = 0.0;
+
+	if (useRestir) {
+		vec4 res = texelFetch(uRestirTex, px, 0);
+		int lid = int(floor(res.x + 0.5));
+		if (lid >= 0 && lid < uNumLights && res.y > 0.0) {
+			chosenId = lid;
+			weightScale = res.y;
+		}
+	} else {
 		vec3 gMin = vec3(-12.0, -1.0, -12.0);
 		vec3 gMax = vec3( 12.0,  9.0,  12.0);
 		vec3 uvw = clamp((p - gMin) / (gMax - gMin), vec3(0.0), vec3(0.999));
 		ivec3 cell = ivec3(uvw * vec3(16.0, 8.0, 16.0));
 		uvec4 ids = texelFetch(uLightGrid, cell, 0);
-
 		uint candIds[4] = uint[4](ids.x, ids.y, ids.z, ids.w);
 		float weights[4] = float[4](0.0, 0.0, 0.0, 0.0);
 		float totalW = 0.0;
-
 		for (int c = 0; c < 4; c++) {
 			uint lid = candIds[c];
 			if (lid >= 255u || int(lid) >= uNumLights) continue;
@@ -780,35 +1076,41 @@ vec3 evalDirectLighting(vec3 p, vec3 n, vec3 viewDir, vec3 albedo, float rough, 
 			weights[c] = w;
 			totalW += w;
 		}
-
 		if (totalW > 0.0001) {
 			float pick = rand() * totalW;
-			int chosen = -1;
 			float acc = 0.0;
 			for (int c = 0; c < 4; c++) {
 				acc += weights[c];
 				if (weights[c] > 0.0 && pick <= acc) {
-					chosen = c;
+					chosenId = int(candIds[c]);
+					float pdf = weights[c] / totalW;
+					weightScale = 1.0 / max(pdf, 0.05);
 					break;
-				}
-			}
-			if (chosen >= 0) {
-				int lid = int(candIds[chosen]);
-				vec4 l0 = texelFetch(uLightTex, ivec2(lid, 0), 0);
-				vec4 l1 = texelFetch(uLightTex, ivec2(lid, 1), 0);
-				vec3 toL = l0.xyz - p;
-				float dist = length(toL);
-				vec3 lDir = toL / max(dist, 0.0001);
-				float maxT = max(0.01, dist - 0.42);
-				Hit sh = traceScene(p + n * 0.035, lDir, true, false, maxT);
-				if (sh.t >= maxT - 0.01) {
-					float pdf = weights[chosen] / totalW;
-					vec3 contrib = albedo * (1.0 - metal * 0.7) * l1.rgb * weights[chosen] / max(pdf, 0.05);
-					direct += contrib;
 				}
 			}
 		}
 	}
+
+	if (chosenId >= 0) {
+		vec4 l0 = texelFetch(uLightTex, ivec2(chosenId, 0), 0);
+		vec4 l1 = texelFetch(uLightTex, ivec2(chosenId, 1), 0);
+		vec3 toL = l0.xyz - p;
+		float d2 = dot(toL, toL);
+		if (d2 <= l0.w * l0.w && d2 >= 0.03) {
+			float dist = sqrt(d2);
+			vec3 lDir = toL / dist;
+			float lNdl = max(dot(n, lDir), 0.0);
+			if (lNdl > 0.0) {
+				float maxT = max(0.01, dist - 0.42);
+				Hit sh = traceScene(p + n * 0.035, lDir, true, false, maxT);
+				if (sh.t >= maxT - 0.01) {
+					float atten = l1.w / (1.0 + d2 * 0.65);
+					direct += albedo * (1.0 - metal * 0.7) * l1.rgb * lNdl * atten * weightScale;
+				}
+			}
+		}
+	}
+
 	return direct;
 }
 
@@ -824,8 +1126,7 @@ vec3 evalVolumetricFog(vec3 ro, vec3 rd, float maxDist) {
 	for (int i = 0; i < STEPS; i++) {
 		float t = offset + float(i) * stepLen;
 		vec3 sp = ro + rd * t;
-		Hit sh = traceScene(sp, uSunDir, true, true, 32.0);
-		if (sh.t >= 31.9) {
+		if (!traceStaticShadow(sp, uSunDir, 32.0)) {
 			accum += uSunCol * phase * stepLen;
 		}
 	}
@@ -834,9 +1135,15 @@ vec3 evalVolumetricFog(vec3 ro, vec3 rd, float maxDist) {
 
 void main() {
 	ivec2 px = ivec2(gl_FragCoord.xy);
-	rngState = uint(px.x * 1973 + px.y * 9277 + uFrame * 26699) | 1u;
-	ivec2 bnCoord = (px + ivec2(uFrame * 17, uFrame * 29)) & 63;
-	blueSample = texelFetch(uBlueNoise, bnCoord, 0);
+	uvec3 h3 = pcg3d(uvec3(uint(px.x), uint(px.y), uint(uFrame) * 3u));
+	rngState = h3.x | 1u;
+
+	uvec3 tileHash = pcg3d(uvec3(uint(px.x >> 6), uint(px.y >> 6), uint(uFrame >> 6)));
+	ivec2 tileOff = ivec2(int(tileHash.x & 63u), int(tileHash.y & 63u));
+	ivec2 bnCoord = (px + tileOff) & 63;
+	vec4 bnRaw = texelFetch(uBlueNoise, bnCoord, 0);
+	float fIdx = float(uFrame & 1023);
+	blueSample = fract(bnRaw + fIdx * vec4(0.754877666, 0.569840291, 0.618033989, 0.381966011));
 	blueTap = 0;
 
 	vec4 gPosD  = texelFetch(uGPosDepth, px, 0);
@@ -854,30 +1161,22 @@ void main() {
 		return;
 	}
 
-	vec3 wPos = gPosD.xyz;
-	vec3 n = normalize(gNormR.xyz);
-	float rough = gNormR.w;
-	vec3 albedo = gAlbE.rgb;
-	float emiss = gAlbE.w;
-	float metal = gMotM.z;
-	bool isSlime = gMotM.w > 0.5;
-	vec3 viewDir = -camRd;
-
-	vec3 radiance = albedo * emiss;
-	radiance += evalDirectLighting(wPos, n, viewDir, albedo, rough, metal);
-
+	vec3 radiance = gAlbE.rgb * gAlbE.w;
 	vec3 throughput = vec3(1.0);
-	vec3 curPos = wPos;
-	vec3 curN = n;
+	vec3 curPos = gPosD.xyz;
+	vec3 curN = normalize(gNormR.xyz);
 	vec3 curRd = camRd;
-	float curRough = rough;
-	float curMetal = metal;
-	vec3 curAlb = albedo;
-	bool curSlime = isSlime;
+	float curRough = gNormR.w;
+	float curMetal = gMotM.z;
+	vec3 curAlb = gAlbE.rgb;
+	bool curSlime = gMotM.w > 0.5;
 
-	int maxBounces = (uGiMode == 2) ? 2 : 1;
-	for (int b = 0; b < 2; b++) {
-		if (b >= maxBounces) break;
+	int totalIters = (uGiMode == 2) ? 3 : 2;
+	for (int b = 0; b < 3; b++) {
+		if (b >= totalIters) break;
+
+		radiance += throughput * evalDirectLightingUnified(px, b == 0 && uUseRestir == 1, curPos, curN, -curRd, curAlb, curRough, curMetal);
+		if (b + 1 >= totalIters) break;
 
 		float fresnel = pow(1.0 - max(dot(curN, -curRd), 0.0), 4.0);
 		float specChance = curSlime ? (0.35 + 0.55 * fresnel) : clamp(curMetal + fresnel * (1.0 - curRough) * 0.45, 0.0, 0.92);
@@ -900,7 +1199,6 @@ void main() {
 
 		radiance += throughput * h.emissive;
 
-		bool usedFeedback = false;
 		if (uGiMode == 0 && b == 0) {
 			vec4 prevClip = uPrevViewProj * vec4(h.pos, 1.0);
 			if (prevClip.w > 0.1) {
@@ -911,14 +1209,10 @@ void main() {
 					float expDepth = length(h.pos - uPrevCamPos);
 					if (prevRadi.a > 0.001 && abs(prevRadi.a - expDepth) < 0.55) {
 						radiance += throughput * min(prevRadi.rgb, vec3(6.0)) * 0.88;
-						usedFeedback = true;
+						break;
 					}
 				}
 			}
-		}
-
-		if (!usedFeedback) {
-			radiance += throughput * evalDirectLighting(h.pos, h.n, -nextRd, h.albedo, h.rough, h.metal);
 		}
 
 		curPos = h.pos;
@@ -976,8 +1270,8 @@ void main() {
 	}
 	vec3 mean = m1 / 9.0;
 	vec3 sigma = sqrt(max(vec3(0.0), m2 / 9.0 - mean * mean));
-	vec3 boxMin = max(vec3(0.0), mean - sigma * 1.35);
-	vec3 boxMax = mean + sigma * 1.35;
+	vec3 boxMin = max(vec3(0.0), mean - sigma * 1.40);
+	vec3 boxMax = mean + sigma * 1.40;
 
 	vec2 prevUv = vUv + motion;
 	if (prevUv.x <= 0.0 || prevUv.x >= 1.0 || prevUv.y <= 0.0 || prevUv.y >= 1.0) {
@@ -1032,58 +1326,6 @@ void main() {
 }
 `
 
-FRAG_ATROUS :: `#version 300 es
-precision highp float;
-
-in vec2 vUv;
-out vec4 outFiltered;
-
-uniform sampler2D uInputTex;
-uniform sampler2D uHistLenTex;
-uniform sampler2D uGPosDepth;
-uniform sampler2D uGNormRough;
-uniform vec2 uRes;
-uniform int uStepSize;
-
-void main() {
-	ivec2 px = ivec2(gl_FragCoord.xy);
-	ivec2 maxPx = ivec2(uRes) - 1;
-
-	vec4 center = texelFetch(uInputTex, px, 0);
-	float centerDepth = texelFetch(uGPosDepth, px, 0).w;
-	if (centerDepth <= 0.0001) {
-		outFiltered = center;
-		return;
-	}
-
-	vec3 centerN = normalize(texelFetch(uGNormRough, px, 0).xyz);
-	float histLen = texelFetch(uHistLenTex, px, 0).r;
-	float filterStrength = mix(1.0, 0.22, smoothstep(0.08, 0.65, histLen));
-
-	const float kW[3] = float[3](0.25, 0.5, 0.25);
-	vec3 sum = center.rgb;
-	float wSum = 1.0;
-
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			if (dx == 0 && dy == 0) continue;
-			ivec2 np = clamp(px + ivec2(dx, dy) * uStepSize, ivec2(0), maxPx);
-			float nd = texelFetch(uGPosDepth, np, 0).w;
-			if (nd <= 0.0001) continue;
-			vec3 nn = normalize(texelFetch(uGNormRough, np, 0).xyz);
-			float wN = pow(max(dot(centerN, nn), 0.0), 32.0);
-			float wD = exp(-abs(centerDepth - nd) * 3.5);
-			float wK = kW[dx + 1] * kW[dy + 1] * 4.0 * filterStrength;
-			float w = wN * wD * wK;
-			sum += texelFetch(uInputTex, np, 0).rgb * w;
-			wSum += w;
-		}
-	}
-
-	outFiltered = vec4(sum / max(wSum, 0.0001), center.a);
-}
-`
-
 VERT_SPARK :: `#version 300 es
 precision highp float;
 
@@ -1122,8 +1364,9 @@ out vec4 outColor;
 void main() {
 	float r2 = dot(vLocal, vLocal);
 	if (r2 > 1.0) discard;
-	float glow = exp(-r2 * 4.2) * vColor.a;
-	outColor = vec4(vColor.rgb * glow * 2.4, 0.0);
+	float glow = exp(-r2 * 3.5) * vColor.a;
+	vec3 core = mix(vColor.rgb, vec3(1.0, 0.96, 0.85), exp(-r2 * 8.0) * 0.6);
+	outColor = vec4(core * 3.2, glow);
 }
 `
 

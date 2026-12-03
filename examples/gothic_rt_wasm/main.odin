@@ -205,9 +205,9 @@ set_denoise :: proc "contextless" (v: f32) {
 }
 
 @(export)
-set_atrous :: proc "contextless" (v: i32) {
+set_restir :: proc "contextless" (v: i32) {
 	if g_ready {
-		g_eng.settings.atrous_enable = v != 0
+		g_eng.settings.restir_enable = v != 0
 	}
 }
 
@@ -277,6 +277,11 @@ get_gpu_total_ms :: proc "contextless" () -> f32 {
 @(export)
 get_gpu_rt_ms :: proc "contextless" () -> f32 {
 	return g_eng.timings.rt_gpu_ms
+}
+
+@(export)
+get_gpu_restir_ms :: proc "contextless" () -> f32 {
+	return g_eng.timings.restir_gpu_ms
 }
 
 @(export)

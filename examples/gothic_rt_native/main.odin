@@ -230,7 +230,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 					next_w: i32 = eng.settings.target_width == 320 ? 480 : (eng.settings.target_width == 480 ? 640 : 320)
 					grt.engine_set_render_scale(eng, next_w)
 				case sdl.K_T:
-					eng.settings.atrous_enable = !eng.settings.atrous_enable
+					eng.settings.restir_enable = !eng.settings.restir_enable
 				case sdl.K_V:
 					eng.settings.vfx_enable = !eng.settings.vfx_enable
 				case sdl.K_P:
@@ -267,10 +267,11 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 			fps := f32(fps_frames) / fps_accum
 			title_str := fmt.bprintf(
 				title_buf[:len(title_buf) - 1],
-				"oregl Gothic RT | %.0f FPS | GPU %.1fms (RT %.1fms) | %dx%d | Bodies %d (%d awake) | GI %d",
+				"oregl Gothic RT | %.0f FPS | GPU %.1fms (RT %.1fms, ReSTIR %.1fms) | %dx%d | Bodies %d (%d awake) | GI %d",
 				fps,
 				eng.timings.total_gpu_ms,
 				eng.timings.rt_gpu_ms,
+				eng.timings.restir_gpu_ms,
 				eng.internal_w,
 				eng.internal_h,
 				eng.pw.num_bodies,

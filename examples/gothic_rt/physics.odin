@@ -3,16 +3,17 @@ package gothic_rt
 import "core:math"
 
 Physics_World :: struct {
-	bodies:            [MAX_BODIES]Body,
-	num_bodies:        int,
-	awake_bodies:      int,
-	banners:           [NUM_BANNERS]Banner,
-	guard:             Guard_State,
-	sparks:            [MAX_SPARKS]Spark,
-	num_sparks:        int,
-	orb_color_toggle:  int,
-	rng:               RNG,
-	sim_time:          f32,
+	bodies:           [MAX_BODIES]Body,
+	num_bodies:       int,
+	awake_bodies:     int,
+	banners:          [NUM_BANNERS]Banner,
+	guard:            Guard_State,
+	sparks:           [MAX_SPARKS]Spark,
+	num_sparks:       int,
+	orb_color_toggle: int,
+	rng:              RNG,
+	sim_time:         f32,
+	accum_dt:         f32,
 }
 
 physics_init :: proc(pw: ^Physics_World, preset: Preset_Kind = .Courtyard) {
@@ -80,6 +81,45 @@ wake_all_bodies :: proc(pw: ^Physics_World) {
 	for i in 0 ..< pw.num_bodies {
 		pw.bodies[i].sleeping = false
 		pw.bodies[i].sleep_timer = 0
+	}
+}
+
+compute_inv_inertia :: proc(kind: Body_Kind, half: [3]f32, radius: f32, inv_mass: f32) -> [3]f32 {
+	if inv_mass <= 0 {
+		return {0, 0, 0}
+	}
+	mass := 1.0 / inv_mass
+	if kind == .Orb_Fire || kind == .Orb_Ice || kind == .Slime {
+		i_sph := 0.4 * mass * radius * radius
+		inv_i := i_sph > 1e-5 ? 1.0 / i_sph : 0.0
+		return {inv_i, inv_i, inv_i}
+	}
+	sx := half[0] * 2.0
+	sy := half[1] * 2.0
+	sz := half[2] * 2.0
+	ix := (1.0 / 12.0) * mass * (sy * sy + sz * sz)
+	iy := (1.0 / 12.0) * mass * (sx * sx + sz * sz)
+	iz := (1.0 / 12.0) * mass * (sx * sx + sy * sy)
+	return {
+		ix > 1e-5 ? 1.0 / ix : 0.0,
+		iy > 1e-5 ? 1.0 / iy : 0.0,
+		iz > 1e-5 ? 1.0 / iz : 0.0,
+	}
+}
+
+apply_world_angular_impulse :: proc(b: ^Body, r: [3]f32, impulse: [3]f32) {
+	torque := v3_cross(r, impulse)
+	local_t := q_inv_rot(b.quat, torque)
+	local_dw := [3]f32{
+		local_t[0] * b.inv_inertia[0],
+		local_t[1] * b.inv_inertia[1],
+		local_t[2] * b.inv_inertia[2],
+	}
+	dw := q_rot(b.quat, local_dw)
+	b.ang_vel = v3_add(b.ang_vel, dw)
+	spd := v3_len(b.ang_vel)
+	if spd > 14.0 {
+		b.ang_vel = v3_scale(b.ang_vel, 14.0 / spd)
 	}
 }
 
@@ -171,6 +211,7 @@ spawn_body :: proc(
 		half            = half,
 		radius          = radius,
 		inv_mass        = inv_mass,
+		inv_inertia     = compute_inv_inertia(type_id, half, radius, inv_mass),
 		restitution     = restitution,
 		friction        = friction,
 		squash_y        = 1.0,
@@ -182,7 +223,7 @@ spawn_body :: proc(
 	}
 
 	for i in 0 ..< idx {
-		if v3_len(v3_sub(pw.bodies[i].pos, pos)) < pw.bodies[i].radius + radius + 1.5 {
+		if v3_len(v3_sub(pw.bodies[i].pos, pos)) < pw.bodies[i].radius + radius + 1.8 {
 			pw.bodies[i].sleeping = false
 			pw.bodies[i].sleep_timer = 0
 		}
@@ -194,6 +235,10 @@ load_preset :: proc(pw: ^Physics_World, preset: Preset_Kind) {
 	pw.num_bodies = 0
 	pw.orb_color_toggle = 0
 	pw.num_sparks = 0
+	pw.rng.state = 0x51C0FFEE
+	pw.sim_time = 0
+	pw.accum_dt = 0
+	pw.guard.phase = 0
 	reset_banners(pw)
 	update_guard(pw, 0.0)
 	for i in 0 ..< GUARD_BONES {
@@ -256,6 +301,9 @@ load_preset :: proc(pw: ^Physics_World, preset: Preset_Kind) {
 		}
 	}
 	pw.awake_bodies = pw.num_bodies
+	for _ in 0 ..< 12 {
+		step_sparks(pw, FIXED_PHYSICS_DT, 0.60)
+	}
 }
 
 launch_projectile :: proc(pw: ^Physics_World, cam: ^Camera, kind: Body_Kind) {
@@ -290,96 +338,110 @@ get_obb_extent_along_axis :: proc(b: ^Body, axis: [3]f32) -> f32 {
 	       abs(local_axis[2]) * b.half[2]
 }
 
-collide_body_with_static :: proc(b: ^Body, dt_sub: f32) {
+collide_body_with_aabb :: proc(b: ^Body, box_c, box_h: [3]f32, dt_sub: f32) {
 	is_sphere := b.type_id == .Orb_Fire || b.type_id == .Orb_Ice || b.type_id == .Slime
+	dx := b.pos[0] - box_c[0]
+	dy := b.pos[1] - box_c[1]
+	dz := b.pos[2] - box_c[2]
+
+	cx := clamp(dx, -box_h[0], box_h[0])
+	cy := clamp(dy, -box_h[1], box_h[1])
+	cz := clamp(dz, -box_h[2], box_h[2])
+
+	px := dx - cx
+	py := dy - cy
+	pz := dz - cz
+	dist_sq := px * px + py * py + pz * pz
+
+	nx: f32 = 0
+	ny: f32 = 1
+	nz: f32 = 0
+	pen: f32 = 0
+
+	if dist_sq > 1e-8 {
+		dist := math.sqrt(dist_sq)
+		nx = px / dist
+		ny = py / dist
+		nz = pz / dist
+		ext: f32
+		if is_sphere {
+			ext = b.type_id == .Slime ? b.radius * (abs(ny) > 0.7 ? b.squash_y : 1.0 / math.sqrt(max(f32(0.5), b.squash_y))) : b.radius
+		} else {
+			ext = get_obb_extent_along_axis(b, {nx, ny, nz})
+		}
+		pen = ext - dist
+	} else {
+		ox := box_h[0] - abs(dx)
+		oy := box_h[1] - abs(dy)
+		oz := box_h[2] - abs(dz)
+		if oy <= ox && oy <= oz {
+			ny = dy >= 0 ? 1 : -1
+			pen = oy + get_obb_extent_along_axis(b, {0, ny, 0})
+		} else if ox <= oz {
+			nx = dx >= 0 ? 1 : -1
+			pen = ox + get_obb_extent_along_axis(b, {nx, 0, 0})
+		} else {
+			nz = dz >= 0 ? 1 : -1
+			pen = oz + get_obb_extent_along_axis(b, {0, 0, nz})
+		}
+	}
+
+	if pen > 0.0 {
+		b.pos[0] += nx * pen
+		b.pos[1] += ny * pen
+		b.pos[2] += nz * pen
+
+		n := [3]f32{nx, ny, nz}
+		ext := get_obb_extent_along_axis(b, n)
+		r_arm := v3_scale(n, -ext)
+		v_contact := v3_add(b.vel, v3_cross(b.ang_vel, r_arm))
+		vn := v3_dot(v_contact, n)
+		if vn < 0.0 {
+			if b.type_id == .Slime && abs(ny) > 0.6 && vn < -1.2 {
+				b.squash_vel -= min(f32(3.5), abs(vn) * 0.55)
+			}
+			bounce := abs(vn) > 1.0 ? b.restitution : 0.0
+			jn := -(1.0 + bounce) * vn
+			b.vel[0] += nx * jn
+			b.vel[1] += ny * jn
+			b.vel[2] += nz * jn
+
+			vn_new := b.vel[0] * nx + b.vel[1] * ny + b.vel[2] * nz
+			vtx := b.vel[0] - vn_new * nx
+			vty := b.vel[1] - vn_new * ny
+			vtz := b.vel[2] - vn_new * nz
+			fric := max(f32(0.0), 1.0 - b.friction * 10.0 * dt_sub)
+			dv_t := [3]f32{-vtx * (1.0 - fric), -vty * (1.0 - fric), -vtz * (1.0 - fric)}
+			b.vel = v3_add(b.vel, dv_t)
+			if !is_sphere && abs(vn) > 0.4 {
+				apply_world_angular_impulse(b, r_arm, v3_scale(dv_t, 0.35 / max(b.inv_mass, 0.01)))
+			}
+
+			if ny > 0.7 && !is_sphere {
+				damp := max(f32(0.0), 1.0 - 7.5 * dt_sub)
+				b.ang_vel = v3_scale(b.ang_vel, damp)
+				up_local := q_rot(b.quat, {0, 1, 0})
+				align := v3_cross(up_local, {0, 1, 0})
+				if abs(up_local[1]) > 0.72 {
+					b.ang_vel[0] += align[0] * 3.5 * dt_sub
+					b.ang_vel[2] += align[2] * 3.5 * dt_sub
+				}
+			} else if is_sphere && ny > 0.7 {
+				b.ang_vel[0] = b.vel[2] / b.radius
+				b.ang_vel[2] = -b.vel[0] / b.radius
+			}
+		}
+	}
+}
+
+collide_body_with_static :: proc(b: ^Body, dt_sub: f32) {
 	for i in 0 ..< STATIC_COUNT {
 		sb := STATIC_BOXES[i]
-		dx := b.pos[0] - sb.c[0]
-		dy := b.pos[1] - sb.c[1]
-		dz := b.pos[2] - sb.c[2]
-
-		cx := clamp(dx, -sb.h[0], sb.h[0])
-		cy := clamp(dy, -sb.h[1], sb.h[1])
-		cz := clamp(dz, -sb.h[2], sb.h[2])
-
-		px := dx - cx
-		py := dy - cy
-		pz := dz - cz
-		dist_sq := px * px + py * py + pz * pz
-
-		nx: f32 = 0
-		ny: f32 = 1
-		nz: f32 = 0
-		pen: f32 = 0
-
-		if dist_sq > 1e-8 {
-			dist := math.sqrt(dist_sq)
-			nx = px / dist
-			ny = py / dist
-			nz = pz / dist
-			ext: f32
-			if is_sphere {
-				ext = b.type_id == .Slime ? b.radius * (abs(ny) > 0.7 ? b.squash_y : 1.0 / math.sqrt(max(f32(0.5), b.squash_y))) : b.radius
-			} else {
-				ext = get_obb_extent_along_axis(b, {nx, ny, nz})
-			}
-			pen = ext - dist
-		} else {
-			ox := sb.h[0] - abs(dx)
-			oy := sb.h[1] - abs(dy)
-			oz := sb.h[2] - abs(dz)
-			if oy <= ox && oy <= oz {
-				ny = dy >= 0 ? 1 : -1
-				pen = oy + get_obb_extent_along_axis(b, {0, ny, 0})
-			} else if ox <= oz {
-				nx = dx >= 0 ? 1 : -1
-				pen = ox + get_obb_extent_along_axis(b, {nx, 0, 0})
-			} else {
-				nz = dz >= 0 ? 1 : -1
-				pen = oz + get_obb_extent_along_axis(b, {0, 0, nz})
-			}
-		}
-
-		if pen > 0.0 {
-			b.pos[0] += nx * pen
-			b.pos[1] += ny * pen
-			b.pos[2] += nz * pen
-
-			vn := b.vel[0] * nx + b.vel[1] * ny + b.vel[2] * nz
-			if vn < 0.0 {
-				if b.type_id == .Slime && abs(ny) > 0.6 && vn < -1.2 {
-					b.squash_vel -= min(f32(3.5), abs(vn) * 0.55)
-				}
-				bounce := abs(vn) > 1.0 ? b.restitution : 0.0
-				jn := -(1.0 + bounce) * vn
-				b.vel[0] += nx * jn
-				b.vel[1] += ny * jn
-				b.vel[2] += nz * jn
-
-				vn_new := b.vel[0] * nx + b.vel[1] * ny + b.vel[2] * nz
-				vtx := b.vel[0] - vn_new * nx
-				vty := b.vel[1] - vn_new * ny
-				vtz := b.vel[2] - vn_new * nz
-				fric := max(f32(0.0), 1.0 - b.friction * 10.0 * dt_sub)
-				b.vel[0] -= vtx * (1.0 - fric)
-				b.vel[1] -= vty * (1.0 - fric)
-				b.vel[2] -= vtz * (1.0 - fric)
-
-				if ny > 0.7 && !is_sphere {
-					damp := max(f32(0.0), 1.0 - 7.5 * dt_sub)
-					b.ang_vel = v3_scale(b.ang_vel, damp)
-					up_local := q_rot(b.quat, {0, 1, 0})
-					align := v3_cross(up_local, {0, 1, 0})
-					if abs(up_local[1]) > 0.72 {
-						b.ang_vel[0] += align[0] * 3.5 * dt_sub
-						b.ang_vel[2] += align[2] * 3.5 * dt_sub
-					}
-				} else if is_sphere && ny > 0.7 {
-					b.ang_vel[0] = b.vel[2] / b.radius
-					b.ang_vel[2] = -b.vel[0] / b.radius
-				}
-			}
-		}
+		collide_body_with_aabb(b, sb.c, sb.h, dt_sub)
+	}
+	for bi in 0 ..< MAX_TLAS_INSTS {
+		bp := BRAZIER_POSITIONS[bi]
+		collide_body_with_aabb(b, {bp[0], bp[1] + 0.54, bp[2]}, {0.42, 0.54, 0.42}, dt_sub)
 	}
 
 	b.pos[0] = clamp(b.pos[0], f32(-7.3), f32(7.3))
@@ -412,8 +474,9 @@ collide_body_pair :: proc(a, b: ^Body) {
 		nz = dz / dist
 	}
 
-	ext_a := get_obb_extent_along_axis(a, {nx, ny, nz})
-	ext_b := get_obb_extent_along_axis(b, {-nx, -ny, -nz})
+	n := [3]f32{nx, ny, nz}
+	ext_a := get_obb_extent_along_axis(a, n)
+	ext_b := get_obb_extent_along_axis(b, v3_scale(n, -1.0))
 	pen := (ext_a + ext_b) - dist
 	if pen <= 0.0 {
 		return
@@ -426,7 +489,7 @@ collide_body_pair :: proc(a, b: ^Body) {
 
 	if a.sleeping || b.sleeping {
 		rv := v3_len(v3_sub(b.vel, a.vel))
-		if rv > 0.25 || pen > 0.02 {
+		if rv > 0.18 || pen > 0.015 {
 			a.sleeping = false
 			a.sleep_timer = 0
 			b.sleeping = false
@@ -436,49 +499,39 @@ collide_body_pair :: proc(a, b: ^Body) {
 
 	corr_a := pen * (a.inv_mass / w_sum)
 	corr_b := pen * (b.inv_mass / w_sum)
-	a.pos[0] -= nx * corr_a
-	a.pos[1] -= ny * corr_a
-	a.pos[2] -= nz * corr_a
-	b.pos[0] += nx * corr_b
-	b.pos[1] += ny * corr_b
-	b.pos[2] += nz * corr_b
+	a.pos = v3_sub(a.pos, v3_scale(n, corr_a))
+	b.pos = v3_add(b.pos, v3_scale(n, corr_b))
 
-	rvx := b.vel[0] - a.vel[0]
-	rvy := b.vel[1] - a.vel[1]
-	rvz := b.vel[2] - a.vel[2]
-	rvn := rvx * nx + rvy * ny + rvz * nz
+	ra := v3_scale(n, ext_a)
+	rb := v3_scale(n, -ext_b)
+	va := v3_add(a.vel, v3_cross(a.ang_vel, ra))
+	vb := v3_add(b.vel, v3_cross(b.ang_vel, rb))
+	rv := v3_sub(vb, va)
+	rvn := v3_dot(rv, n)
 
 	if rvn < 0.0 {
 		e := abs(rvn) > 0.8 ? min(a.restitution, b.restitution) : 0.0
 		j := -(1.0 + e) * rvn / w_sum
-		a.vel[0] -= nx * j * a.inv_mass
-		a.vel[1] -= ny * j * a.inv_mass
-		a.vel[2] -= nz * j * a.inv_mass
-		b.vel[0] += nx * j * b.inv_mass
-		b.vel[1] += ny * j * b.inv_mass
-		b.vel[2] += nz * j * b.inv_mass
+		j_vec := v3_scale(n, j)
+		a.vel = v3_sub(a.vel, v3_scale(j_vec, a.inv_mass))
+		b.vel = v3_add(b.vel, v3_scale(j_vec, b.inv_mass))
 
-		tx := rvx - rvn * nx
-		ty := rvy - rvn * ny
-		tz := rvz - rvn * nz
+		vt := v3_sub(rv, v3_scale(n, rvn))
 		fric := min(a.friction, b.friction) * 0.35
-		a.vel[0] += tx * fric * (a.inv_mass / w_sum)
-		a.vel[1] += ty * fric * (a.inv_mass / w_sum)
-		a.vel[2] += tz * fric * (a.inv_mass / w_sum)
-		b.vel[0] -= tx * fric * (b.inv_mass / w_sum)
-		b.vel[1] -= ty * fric * (b.inv_mass / w_sum)
-		b.vel[2] -= tz * fric * (b.inv_mass / w_sum)
+		jt := v3_scale(vt, fric / w_sum)
+		a.vel = v3_add(a.vel, v3_scale(jt, a.inv_mass))
+		b.vel = v3_sub(b.vel, v3_scale(jt, b.inv_mass))
+
+		if abs(rvn) > 0.6 {
+			apply_world_angular_impulse(a, ra, v3_scale(jt, 0.25))
+			apply_world_angular_impulse(b, rb, v3_scale(jt, -0.25))
+		}
 
 		if a.type_id == .Slime && abs(rvn) > 1.0 {
 			a.squash_vel -= 1.2
 		}
 		if b.type_id == .Slime && abs(rvn) > 1.0 {
 			b.squash_vel -= 1.2
-		}
-		if abs(rvn) > 1.5 {
-			spin := min(f32(2.5), abs(rvn) * 0.25)
-			a.ang_vel[0] += nz * spin * 0.2
-			b.ang_vel[2] -= nx * spin * 0.2
 		}
 	}
 }
@@ -496,11 +549,6 @@ update_banner_aabb :: proc(b: ^Banner) {
 
 update_guard :: proc(pw: ^Physics_World, dt: f32) {
 	g := &pw.guard
-	for i in 0 ..< GUARD_BONES {
-		g.bones[i].prev_pos = g.bones[i].pos
-		g.bones[i].prev_quat = g.bones[i].quat
-	}
-
 	g.phase += dt * 0.65
 	t := g.phase
 	orbit_x := math.sin(t) * 3.8
@@ -572,8 +620,8 @@ step_sparks :: proc(pw: ^Physics_World, dt: f32, wind: f32) {
 		if sp.life <= 0 {
 			continue
 		}
-		sp.vel[0] += (wind * 0.45 + math.sin(pw.sim_time * 4.0 + sp.pos[1] * 3.0) * 0.5) * dt
-		sp.vel[1] += 0.35 * dt
+		sp.vel[0] += (wind * 0.55 + math.sin(pw.sim_time * 4.5 + sp.pos[1] * 3.0) * 0.65) * dt
+		sp.vel[1] += 0.45 * dt
 		sp.pos = v3_add(sp.pos, v3_scale(sp.vel, dt))
 		pw.sparks[out_idx] = sp
 		out_idx += 1
@@ -581,65 +629,63 @@ step_sparks :: proc(pw: ^Physics_World, dt: f32, wind: f32) {
 	pw.num_sparks = out_idx
 
 	for bi in 0 ..< MAX_TLAS_INSTS {
-		if rng_f32(&pw.rng) < dt * 16.0 {
-			bp := BRAZIER_POSITIONS[bi]
+		bp := BRAZIER_POSITIONS[bi]
+		if rng_f32(&pw.rng) < dt * 36.0 {
 			emit_spark(
 				pw,
-				{bp[0] + (rng_f32(&pw.rng) - 0.5) * 0.32, bp[1] + 1.08, bp[2] + (rng_f32(&pw.rng) - 0.5) * 0.32},
-				{(rng_f32(&pw.rng) - 0.5) * 0.6, 1.1 + rng_f32(&pw.rng) * 1.1, (rng_f32(&pw.rng) - 0.5) * 0.6},
-				{1.0, 0.48 + rng_f32(&pw.rng) * 0.3, 0.10},
-				0.7 + rng_f32(&pw.rng) * 0.7,
-				0.045 + rng_f32(&pw.rng) * 0.035,
+				{bp[0] + (rng_f32(&pw.rng) - 0.5) * 0.24, bp[1] + 1.06, bp[2] + (rng_f32(&pw.rng) - 0.5) * 0.24},
+				{(rng_f32(&pw.rng) - 0.5) * 0.5, 0.9 + rng_f32(&pw.rng) * 1.3, (rng_f32(&pw.rng) - 0.5) * 0.5},
+				{1.0, 0.52 + rng_f32(&pw.rng) * 0.35, 0.12},
+				0.55 + rng_f32(&pw.rng) * 0.75,
+				0.09 + rng_f32(&pw.rng) * 0.08,
+			)
+		}
+		if rng_f32(&pw.rng) < dt * 24.0 {
+			emit_spark(
+				pw,
+				{bp[0] + (rng_f32(&pw.rng) - 0.5) * 0.16, bp[1] + 1.12, bp[2] + (rng_f32(&pw.rng) - 0.5) * 0.16},
+				{(rng_f32(&pw.rng) - 0.5) * 0.25, 0.45 + rng_f32(&pw.rng) * 0.4, (rng_f32(&pw.rng) - 0.5) * 0.25},
+				{1.0, 0.72, 0.22},
+				0.28 + rng_f32(&pw.rng) * 0.22,
+				0.18 + rng_f32(&pw.rng) * 0.09,
 			)
 		}
 	}
 
-	if pw.guard.enabled && rng_f32(&pw.rng) < dt * 14.0 {
+	if pw.guard.enabled && rng_f32(&pw.rng) < dt * 24.0 {
 		lp := pw.guard.bones[8].pos
 		emit_spark(
 			pw,
 			{lp[0], lp[1] + 0.14, lp[2]},
-			{(rng_f32(&pw.rng) - 0.5) * 0.4, 0.8 + rng_f32(&pw.rng) * 0.6, (rng_f32(&pw.rng) - 0.5) * 0.4},
-			{1.0, 0.62, 0.18},
-			0.55 + rng_f32(&pw.rng) * 0.4,
-			0.038,
+			{(rng_f32(&pw.rng) - 0.5) * 0.4, 0.85 + rng_f32(&pw.rng) * 0.7, (rng_f32(&pw.rng) - 0.5) * 0.4},
+			{1.0, 0.65, 0.18},
+			0.5 + rng_f32(&pw.rng) * 0.4,
+			0.08,
 		)
 	}
 
 	for i in 0 ..< pw.num_bodies {
 		b := &pw.bodies[i]
-		if (b.type_id == .Orb_Fire || b.type_id == .Orb_Ice) && rng_f32(&pw.rng) < dt * 9.0 {
-			col := b.type_id == .Orb_Fire ? [3]f32{1.0, 0.44, 0.08} : [3]f32{0.22, 0.82, 1.0}
+		if (b.type_id == .Orb_Fire || b.type_id == .Orb_Ice) && rng_f32(&pw.rng) < dt * 16.0 {
+			col := b.type_id == .Orb_Fire ? [3]f32{1.0, 0.48, 0.10} : [3]f32{0.25, 0.85, 1.0}
 			emit_spark(
 				pw,
-				v3_add(b.pos, {(rng_f32(&pw.rng) - 0.5) * 0.35, 0.25, (rng_f32(&pw.rng) - 0.5) * 0.35}),
-				{(rng_f32(&pw.rng) - 0.5) * 0.5, 0.75 + rng_f32(&pw.rng) * 0.7, (rng_f32(&pw.rng) - 0.5) * 0.5},
+				v3_add(b.pos, {(rng_f32(&pw.rng) - 0.5) * 0.35, 0.28, (rng_f32(&pw.rng) - 0.5) * 0.35}),
+				{(rng_f32(&pw.rng) - 0.5) * 0.55, 0.8 + rng_f32(&pw.rng) * 0.8, (rng_f32(&pw.rng) - 0.5) * 0.55},
 				col,
-				0.55 + rng_f32(&pw.rng) * 0.45,
-				0.04,
+				0.55 + rng_f32(&pw.rng) * 0.5,
+				0.085,
 			)
 		}
 	}
 }
 
-step_physics :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: bool) {
+step_physics_one_fixed :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: bool) {
 	SUBSTEPS :: 6
 	dt_sub := dt / f32(SUBSTEPS)
 	gravity: f32 = -15.5
 	pw.sim_time += dt
 	pw.guard.enabled = guard_enable
-
-	for i in 0 ..< pw.num_bodies {
-		b := &pw.bodies[i]
-		b.frame_prev_pos = b.pos
-		b.frame_prev_quat = b.quat
-		b.prev_scale = b.curr_scale
-	}
-	for bi in 0 ..< NUM_BANNERS {
-		for n in 0 ..< CLOTH_NODES {
-			pw.banners[bi].nodes[n].frame_prev = pw.banners[bi].nodes[n].pos
-		}
-	}
 
 	if guard_enable {
 		update_guard(pw, dt)
@@ -677,15 +723,16 @@ step_physics :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: b
 			}
 		}
 
-		for i in 0 ..< pw.num_bodies {
-			for j := i + 1; j < pw.num_bodies; j += 1 {
-				collide_body_pair(&pw.bodies[i], &pw.bodies[j])
+		for _ in 0 ..< 2 {
+			for i in 0 ..< pw.num_bodies {
+				for j := i + 1; j < pw.num_bodies; j += 1 {
+					collide_body_pair(&pw.bodies[i], &pw.bodies[j])
+				}
 			}
-		}
-
-		for i in 0 ..< pw.num_bodies {
-			if !pw.bodies[i].sleeping {
-				collide_body_with_static(&pw.bodies[i], dt_sub)
+			for i in 0 ..< pw.num_bodies {
+				if !pw.bodies[i].sleeping {
+					collide_body_with_static(&pw.bodies[i], dt_sub)
+				}
 			}
 		}
 
@@ -787,4 +834,28 @@ step_physics :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: b
 	}
 
 	step_sparks(pw, dt, wind_strength)
+}
+
+step_physics :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: bool) {
+	for i in 0 ..< pw.num_bodies {
+		b := &pw.bodies[i]
+		b.frame_prev_pos = b.pos
+		b.frame_prev_quat = b.quat
+		b.prev_scale = b.curr_scale
+	}
+	for bi in 0 ..< NUM_BANNERS {
+		for n in 0 ..< CLOTH_NODES {
+			pw.banners[bi].nodes[n].frame_prev = pw.banners[bi].nodes[n].pos
+		}
+	}
+	for i in 0 ..< GUARD_BONES {
+		pw.guard.bones[i].prev_pos = pw.guard.bones[i].pos
+		pw.guard.bones[i].prev_quat = pw.guard.bones[i].quat
+	}
+
+	pw.accum_dt = min(pw.accum_dt + dt, FIXED_PHYSICS_DT * 3.0)
+	for pw.accum_dt >= FIXED_PHYSICS_DT {
+		step_physics_one_fixed(pw, FIXED_PHYSICS_DT, wind_strength, guard_enable)
+		pw.accum_dt -= FIXED_PHYSICS_DT
+	}
 }

@@ -38,18 +38,18 @@ TLAS_Node :: struct {
 }
 
 Brazier_BLAS :: struct {
-	verts:      [128]Mesh_Vertex,
-	num_verts:  int,
-	indices:    [MAX_BLAS_TRIS * 3]u16,
-	num_idx:    int,
-	tris:       [MAX_BLAS_TRIS]BLAS_Tri,
-	num_tris:   int,
-	nodes:      [MAX_BLAS_NODES]BLAS_Node,
-	num_nodes:  int,
-	local_min:  [3]f32,
-	local_max:  [3]f32,
-	node_tex:   [MAX_BLAS_NODES * 2][4]f32,
-	tri_tex:    [MAX_BLAS_TRIS * 3][4]f32,
+	verts:     [128]Mesh_Vertex,
+	num_verts: int,
+	indices:   [MAX_BLAS_TRIS * 3]u16,
+	num_idx:   int,
+	tris:      [MAX_BLAS_TRIS]BLAS_Tri,
+	num_tris:  int,
+	nodes:     [MAX_BLAS_NODES]BLAS_Node,
+	num_nodes: int,
+	local_min: [3]f32,
+	local_max: [3]f32,
+	node_tex:  [MAX_BLAS_NODES * 2][4]f32,
+	tri_tex:   [MAX_BLAS_TRIS * 3][4]f32,
 }
 
 Scene_TLAS :: struct {
@@ -57,6 +57,8 @@ Scene_TLAS :: struct {
 	num_insts: int,
 	nodes:     [MAX_TLAS_NODES]TLAS_Node,
 	num_nodes: int,
+	root_min:  [3]f32,
+	root_max:  [3]f32,
 	node_tex:  [MAX_TLAS_NODES * 2][4]f32,
 	inst_tex:  [MAX_TLAS_INSTS * 2][4]f32,
 }
@@ -104,7 +106,7 @@ build_brazier_blas :: proc(b: ^Brazier_BLAS) {
 		r := rings[ri][0]
 		y := rings[ri][1]
 		for si in 0 ..< sides {
-			ang := f32(si) * (2.0 * math.PI / f32(sides))
+			ang := -f32(si) * (2.0 * math.PI / f32(sides))
 			ring_pts[ri][si] = {math.cos(ang) * r, y, math.sin(ang) * r}
 		}
 	}
@@ -294,6 +296,9 @@ build_scene_tlas :: proc(tlas: ^Scene_TLAS, blas: ^Brazier_BLAS) {
 	tlas_update_bounds(tlas, 0)
 	tlas_subdivide(tlas, 0)
 
+	tlas.root_min = tlas.nodes[0].aabb_min
+	tlas.root_max = tlas.nodes[0].aabb_max
+
 	for i in 0 ..< tlas.num_nodes {
 		nd := tlas.nodes[i]
 		tlas.node_tex[i] = {nd.aabb_min[0], nd.aabb_min[1], nd.aabb_min[2], f32(nd.left_or_first)}
@@ -430,29 +435,70 @@ build_light_grid :: proc(
 	return n
 }
 
-generate_blue_noise_64x64 :: proc(out: ^[BLUE_NOISE_SZ * BLUE_NOISE_SZ][4]u8) {
-	g :: 1.32471795724474602596
-	a1 := 1.0 / g
-	a2 := 1.0 / (g * g)
+blue_noise_hash_u32 :: proc(v: u32) -> u32 {
+	x := v * 747796405 + 2891336453
+	w := ((x >> ((x >> 28) + 4)) ~ x) * 277803737
+	return (w >> 22) ~ w
+}
 
-	for y in 0 ..< BLUE_NOISE_SZ {
-		for x in 0 ..< BLUE_NOISE_SZ {
-			fx := f64(x)
-			fy := f64(y)
-			v0 := math.mod(0.5 + a1 * fx + a2 * fy + 0.37 * math.sin(fx * 2.39996 + fy * 1.61803), 1.0)
-			if v0 < 0 {
-				v0 += 1.0
-			}
-			ign := math.mod(52.9829189 * math.mod(0.06711056 * fx + 0.00583715 * fy, 1.0), 1.0)
-			v1 := math.mod(ign + 0.61803398875, 1.0)
-			v2 := math.mod(v0 + 0.38196601125, 1.0)
-			v3 := math.mod(ign * 0.5 + v0 * 0.5 + 0.25, 1.0)
-			out[y * BLUE_NOISE_SZ + x] = {
-				u8(clamp(v0 * 255.0, 0.0, 255.0)),
-				u8(clamp(v1 * 255.0, 0.0, 255.0)),
-				u8(clamp(v2 * 255.0, 0.0, 255.0)),
-				u8(clamp(v3 * 255.0, 0.0, 255.0)),
+generate_blue_noise_channel :: proc(out: ^[BLUE_NOISE_SZ * BLUE_NOISE_SZ][4]u8, channel: int, seed: u32) {
+	N :: BLUE_NOISE_SZ
+	TOTAL :: N * N
+	vals: [TOTAL]f32
+	for i in 0 ..< TOTAL {
+		vals[i] = f32(blue_noise_hash_u32(u32(i) * 1664525 + seed) & 0x00FFFFFF) / f32(0x01000000)
+	}
+
+	rng := RNG{state = seed ~ 0xA511E9B3}
+	for _ in 0 ..< 4 {
+		for y in 0 ..< N {
+			for x in 0 ..< N {
+				i0 := y * N + x
+				ox := int(rng_next_u32(&rng) % N)
+				oy := int(rng_next_u32(&rng) % N)
+				i1 := oy * N + ox
+				if i0 == i1 {
+					continue
+				}
+
+				avg0: f32 = 0
+				avg1: f32 = 0
+				for dy := -1; dy <= 1; dy += 1 {
+					ny0 := (y + dy + N) % N
+					ny1 := (oy + dy + N) % N
+					for dx := -1; dx <= 1; dx += 1 {
+						if dx == 0 && dy == 0 {
+							continue
+						}
+						nx0 := (x + dx + N) % N
+						nx1 := (ox + dx + N) % N
+						avg0 += vals[ny0 * N + nx0]
+						avg1 += vals[ny1 * N + nx1]
+					}
+				}
+				avg0 *= 0.125
+				avg1 *= 0.125
+
+				v0 := vals[i0]
+				v1 := vals[i1]
+				before := abs(v0 - avg0) + abs(v1 - avg1)
+				after := abs(v1 - avg0) + abs(v0 - avg1)
+				if after > before {
+					vals[i0] = v1
+					vals[i1] = v0
+				}
 			}
 		}
 	}
+
+	for i in 0 ..< TOTAL {
+		out[i][channel] = u8(clamp(vals[i] * 255.0, f32(0.0), f32(255.0)))
+	}
+}
+
+generate_blue_noise_64x64 :: proc(out: ^[BLUE_NOISE_SZ * BLUE_NOISE_SZ][4]u8) {
+	generate_blue_noise_channel(out, 0, 0x1337BEEF)
+	generate_blue_noise_channel(out, 1, 0xCAFEBABE)
+	generate_blue_noise_channel(out, 2, 0xDEADBEEF)
+	generate_blue_noise_channel(out, 3, 0x8BADF00D)
 }

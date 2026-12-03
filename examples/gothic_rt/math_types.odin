@@ -18,9 +18,10 @@ GUARD_BONES    :: 9
 MAX_SPARKS     :: 192
 MAX_BLAS_TRIS  :: 64
 MAX_BLAS_NODES :: 128
-MAX_TLAS_INSTS :: 4
-MAX_TLAS_NODES :: 16
-BLUE_NOISE_SZ  :: 64
+MAX_TLAS_INSTS   :: 4
+MAX_TLAS_NODES   :: 16
+BLUE_NOISE_SZ    :: 64
+FIXED_PHYSICS_DT :: f32(1.0 / 60.0)
 
 Body_Kind :: enum i32 {
 	Crate = 0,
@@ -119,6 +120,7 @@ Body :: struct {
 	half:            [3]f32,
 	radius:          f32,
 	inv_mass:        f32,
+	inv_inertia:     [3]f32,
 	restitution:     f32,
 	friction:        f32,
 	squash_y:        f32,
@@ -192,7 +194,7 @@ Settings :: struct {
 	view_mode:     View_Mode,
 	gi_mode:       GI_Mode,
 	denoise:       f32,
-	atrous_enable: bool,
+	restir_enable: bool,
 	vfx_enable:    bool,
 	guard_enable:  bool,
 	dither:        bool,
@@ -221,9 +223,9 @@ Atmosphere :: struct {
 
 Pass_Timings :: struct {
 	gbuf_gpu_ms:   f32,
+	restir_gpu_ms: f32,
 	rt_gpu_ms:     f32,
 	taa_gpu_ms:    f32,
-	atrous_gpu_ms: f32,
 	vfx_gpu_ms:    f32,
 	disp_gpu_ms:   f32,
 	total_gpu_ms:  f32,
@@ -399,8 +401,8 @@ default_settings :: proc() -> Settings {
 		target_width  = 320,
 		view_mode     = .Final,
 		gi_mode       = .One_Bounce_Feedback,
-		denoise       = 0.84,
-		atrous_enable = true,
+		denoise       = 0.90,
+		restir_enable = true,
 		vfx_enable    = true,
 		guard_enable  = true,
 		dither        = false,
