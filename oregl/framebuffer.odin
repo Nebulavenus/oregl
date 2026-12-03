@@ -566,6 +566,14 @@ framebuffer_depth_texture :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> Text
 	return res.depth_texture
 }
 
+framebuffer_depth_renderbuffer :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> Renderbuffer_Handle {
+	res, ok := pool_get(&ctx.framebuffers, Handle(fb))
+	if !ok {
+		return {}
+	}
+	return res.depth_rb
+}
+
 framebuffer_size :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> (i32, i32) {
 	res, ok := pool_get(&ctx.framebuffers, Handle(fb))
 	if !ok {

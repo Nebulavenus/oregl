@@ -1068,9 +1068,13 @@ resolve_readback_transfer :: proc(ctx: ^Context, fmt: Texture_Format) -> Readbac
 		}
 	}
 	if info.is_integer {
+		xfer_type := info.pixel_type
+		if xfer_type != GL_INT && xfer_type != GL_UNSIGNED_INT {
+			xfer_type = (xfer_type == GL_BYTE || xfer_type == GL_SHORT) ? GL_INT : GL_UNSIGNED_INT
+		}
 		return Readback_Transfer{
 			gl_format    = GL_RGBA_INTEGER,
-			gl_type      = info.pixel_type,
+			gl_type      = xfer_type,
 			bpp          = 16,
 			needs_repack = true,
 		}
@@ -1103,9 +1107,26 @@ repack_readback_pixels :: proc(fmt: Texture_Format, pixel_count: int, src: []byt
 	info := texture_format_info(fmt)
 	ch := int(info.channels)
 	if info.is_integer {
-		stride := ch * 4
-		for p in 0 ..< pixel_count {
-			copy(dst[p * stride:p * stride + stride], src[p * 16:p * 16 + stride])
+		if info.pixel_type == GL_UNSIGNED_BYTE {
+			src_u32 := ([^][4]u32)(raw_data(src))[:pixel_count]
+			for p in 0 ..< pixel_count {
+				for c in 0 ..< ch {
+					dst[p * ch + c] = u8(src_u32[p][c])
+				}
+			}
+		} else if info.pixel_type == GL_UNSIGNED_SHORT {
+			src_u32 := ([^][4]u32)(raw_data(src))[:pixel_count]
+			out_u16 := ([^]u16)(raw_data(dst))[:pixel_count * ch]
+			for p in 0 ..< pixel_count {
+				for c in 0 ..< ch {
+					out_u16[p * ch + c] = u16(src_u32[p][c])
+				}
+			}
+		} else {
+			stride := ch * 4
+			for p in 0 ..< pixel_count {
+				copy(dst[p * stride:p * stride + stride], src[p * 16:p * 16 + stride])
+			}
 		}
 	} else if info.is_float {
 		if info.pixel_type == GL_HALF_FLOAT {

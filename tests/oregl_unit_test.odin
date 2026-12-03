@@ -1178,6 +1178,36 @@ test_goal_extended_features_mock :: proc(t: ^testing.T) {
 	testing.expect_value(t, ms.uniform_calls - u_before_het, 5)
 	oregl.command_destroy(ctx, batch_cmd)
 
+	u8_grid, u8g_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target = .Tex_3D,
+		width  = 4,
+		height = 2,
+		depth  = 4,
+		format = .RGBA8UI,
+	})
+	u16_grid, u16g_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target = .Tex_3D,
+		width  = 2,
+		height = 2,
+		depth  = 2,
+		format = .RGBA16UI,
+	})
+	testing.expect(t, u8g_ok && u16g_ok)
+	shared_rb := oregl.framebuffer_depth_renderbuffer(ctx, fb)
+	testing.expect(t, shared_rb.id != 0)
+	fwd_fb, ffb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width            = 24,
+		height           = 12,
+		color_format     = .RGBA16F,
+		depth_attachment = {renderbuffer = shared_rb},
+	})
+	testing.expect(t, ffb_ok)
+	testing.expect(t, oregl.framebuffer_resize(ctx, fb, 32, 16))
+	testing.expect(t, oregl.framebuffer_resize(ctx, fwd_fb, 32, 16))
+	oregl.framebuffer_destroy(ctx, fwd_fb)
+	oregl.texture_destroy(ctx, u16_grid)
+	oregl.texture_destroy(ctx, u8_grid)
+
 	oregl.framebuffer_cube_destroy(ctx, cube)
 	oregl.renderbuffer_destroy(ctx, rb)
 	oregl.command_destroy(ctx, cmd_u)

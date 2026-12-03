@@ -1242,5 +1242,32 @@ void main() {
 	testing.expect(t, bool(gl.IsEnabled(gl.PROGRAM_POINT_SIZE)))
 	testing.expect(t, bool(gl.IsEnabled(gl.TEXTURE_CUBE_MAP_SEAMLESS)))
 
+	grid_data := [2 * 2 * 2][4]u8{
+		{1, 2, 3, 255}, {4, 5, 6, 255}, {7, 8, 9, 255}, {10, 11, 12, 255},
+		{13, 14, 15, 255}, {16, 17, 18, 255}, {19, 20, 21, 255}, {22, 23, 24, 255},
+	}
+	u8_tex3d, u8_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target     = .Tex_3D,
+		width      = 2,
+		height     = 2,
+		depth      = 2,
+		format     = .RGBA8UI,
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		data       = slice.to_bytes(grid_data[:]),
+	})
+	testing.expect(t, u8_ok)
+	defer oregl.texture_destroy(ctx, u8_tex3d)
+	shared_drb := oregl.framebuffer_depth_renderbuffer(ctx, arr_dst_fb)
+	testing.expect(t, shared_drb.id != 0)
+	fwd_shared_fb, fsfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width            = 6,
+		height           = 6,
+		color_format     = .RGBA16F,
+		depth_attachment = {renderbuffer = shared_drb},
+	})
+	testing.expect(t, fsfb_ok)
+	defer oregl.framebuffer_destroy(ctx, fwd_shared_fb)
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

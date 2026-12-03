@@ -195,6 +195,8 @@ GL_RGBA32I            :: GL_Enum(0x8D82)
 GL_R32UI              :: GL_Enum(0x8236)
 GL_RG32UI             :: GL_Enum(0x823C)
 GL_RGBA32UI           :: GL_Enum(0x8D70)
+GL_RGBA8UI            :: GL_Enum(0x8D7C)
+GL_RGBA16UI           :: GL_Enum(0x8D76)
 GL_DEPTH_COMPONENT16  :: GL_Enum(0x81A5)
 GL_DEPTH_COMPONENT24  :: GL_Enum(0x81A6)
 GL_DEPTH_COMPONENT32F :: GL_Enum(0x8CAC)
@@ -351,6 +353,8 @@ Texture_Format :: enum {
 	R32UI,
 	RG32UI,
 	RGBA32UI,
+	RGBA8UI,
+	RGBA16UI,
 	Depth16,
 	Depth24,
 	Depth32F,
@@ -521,6 +525,10 @@ texture_format_info :: proc(fmt: Texture_Format) -> Format_Info {
 		return {GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT, 2, 8, false, true, false, false, false}
 	case .RGBA32UI:
 		return {GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, 4, 16, false, true, false, false, false}
+	case .RGBA8UI:
+		return {GL_RGBA8UI, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, 4, 4, false, true, false, false, false}
+	case .RGBA16UI:
+		return {GL_RGBA16UI, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, 4, 8, false, true, false, false, false}
 	case .Depth16:
 		return {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, 1, 2, false, false, true, false, false}
 	case .Depth24:

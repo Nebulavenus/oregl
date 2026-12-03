@@ -3,6 +3,9 @@ param (
     [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "debug", "release", "clean")]
     [string]$Action = "build",
 
+    [ValidateSet("default", "gothic")]
+    [string]$Demo = "default",
+
     [int]$Port = 8080,
 
     [Parameter(ValueFromRemainingArguments=$true)]
@@ -16,9 +19,21 @@ if (Test-Path "E:\OdinLang\raddbg") {
 }
 
 $BuildDir = "build"
-$WebDir = "$BuildDir/web"
-$OutExe = "$BuildDir/oregl_demo.exe"
-$OutWasm = "$WebDir/oregl_demo.wasm"
+if ($Demo -eq "gothic") {
+    $NativePkg = "examples/gothic_rt_native"
+    $WasmPkg = "examples/gothic_rt_wasm"
+    $WasmHtml = "examples/gothic_rt_wasm/index.html"
+    $WebDir = "$BuildDir/web_gothic"
+    $OutExe = "$BuildDir/oregl_gothic.exe"
+    $OutWasm = "$WebDir/oregl_gothic.wasm"
+} else {
+    $NativePkg = "examples/native"
+    $WasmPkg = "examples/wasm"
+    $WasmHtml = "examples/wasm/index.html"
+    $WebDir = "$BuildDir/web"
+    $OutExe = "$BuildDir/oregl_demo.exe"
+    $OutWasm = "$WebDir/oregl_demo.wasm"
+}
 $ProjectFile = "oregl.raddbg"
 
 $isWin = $IsWindows -or ($env:OS -eq "Windows_NT")
@@ -65,8 +80,8 @@ function Ensure-WebDir {
             }
         }
     }
-    if (Test-Path "examples/wasm/index.html") {
-        Copy-Item "examples/wasm/index.html" "$WebDir/index.html" -Force
+    if (Test-Path $WasmHtml) {
+        Copy-Item $WasmHtml "$WebDir/index.html" -Force
     }
 }
 
@@ -75,7 +90,7 @@ function Invoke-NativeBuild {
 
     Ensure-BuildDir
     Write-Host "Building native $Output..." -ForegroundColor Cyan
-    $buildArgs = @("build", "examples/native", "-out:$Output") + $linkerArgs + @("-show-timings") + $BuildFlags + $OdinExtraArgs
+    $buildArgs = @("build", $NativePkg, "-out:$Output") + $linkerArgs + @("-show-timings") + $BuildFlags + $OdinExtraArgs
     odin @buildArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Native build failed with exit code $LASTEXITCODE"
@@ -87,7 +102,7 @@ function Invoke-WasmBuild {
 
     Ensure-WebDir
     Write-Host "Building WASM $Output..." -ForegroundColor Cyan
-    $buildArgs = @("build", "examples/wasm", "-target:js_wasm32", "-out:$Output", "-show-timings") + $BuildFlags + $OdinExtraArgs
+    $buildArgs = @("build", $WasmPkg, "-target:js_wasm32", "-out:$Output", "-show-timings") + $BuildFlags + $OdinExtraArgs
     odin @buildArgs
     if ($LASTEXITCODE -ne 0) {
         throw "WASM build failed with exit code $LASTEXITCODE"
@@ -135,6 +150,28 @@ function Invoke-CheckAll {
         Write-Host "Checking examples/wasm (js_wasm32)..." -ForegroundColor Cyan
         odin check examples/wasm -target:js_wasm32 @ExtraArgs
         if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/wasm (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/gothic_rt") {
+        Write-Host "Checking examples/gothic_rt (native)..." -ForegroundColor Cyan
+        odin check examples/gothic_rt -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/gothic_rt (native)" }
+
+        Write-Host "Checking examples/gothic_rt (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/gothic_rt -target:js_wasm32 -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/gothic_rt (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/gothic_rt_native") {
+        Write-Host "Checking examples/gothic_rt_native..." -ForegroundColor Cyan
+        odin check examples/gothic_rt_native @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/gothic_rt_native" }
+    }
+
+    if (Test-Path "examples/gothic_rt_wasm") {
+        Write-Host "Checking examples/gothic_rt_wasm (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/gothic_rt_wasm -target:js_wasm32 @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/gothic_rt_wasm (js_wasm32)" }
     }
 
     if (Test-Path "tests") {
