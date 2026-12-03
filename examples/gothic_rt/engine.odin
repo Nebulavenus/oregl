@@ -1215,11 +1215,14 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		eng.has_prev_vp = true
 	}
 	curr_vp := unjittered_vp
-	if eng.settings.taa_jitter {
-		j_idx := (eng.frame_count % 16) + 1
-		jx := (halton(j_idx, 2) - 0.5) * (2.0 / f32(eng.internal_w))
-		jy := (halton(j_idx, 3) - 0.5) * (2.0 / f32(eng.internal_h))
-		curr_vp = apply_projection_jitter(unjittered_vp, jx, jy)
+	jitter_ndc := [2]f32{0, 0}
+	view_uses_taa := eng.settings.view_mode == .Final || eng.settings.view_mode == .History_Len
+	jitter_scale := clamp((eng.settings.denoise - 0.45) / 0.40, f32(0.0), f32(1.0))
+	if eng.settings.taa_jitter && view_uses_taa && jitter_scale > 0.0 {
+		j_idx := (eng.frame_count % 8) + 1
+		jitter_ndc[0] = (halton(j_idx, 2) - 0.5) * (2.0 / f32(eng.internal_w)) * jitter_scale
+		jitter_ndc[1] = (halton(j_idx, 3) - 0.5) * (2.0 / f32(eng.internal_h)) * jitter_scale
+		curr_vp = apply_projection_jitter(unjittered_vp, jitter_ndc[0], jitter_ndc[1])
 	}
 
 	cam_ubo_data := Camera_UBO{
@@ -1363,8 +1366,9 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	hist_read_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 0)
 	hist_len_read_tex := oregl.ping_pong_read_texture(ctx, &eng.accum_pp, 1)
 
+	tan_half_fov := math.tan(eng.cam.fov_rad * 0.5)
 	atmo := get_atmosphere(eng.settings.time_of_day)
-	rt_u := [32]oregl.Uniform_Binding{
+	rt_u := [33]oregl.Uniform_Binding{
 		{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
 		{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
 		{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
@@ -1389,8 +1393,9 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		{name = "uCamFwd", value = eng.cam.fwd},
 		{name = "uCamRight", value = eng.cam.right},
 		{name = "uCamUp", value = eng.cam.up},
-		{name = "uTanHalfFov", value = math.tan(eng.cam.fov_rad * 0.5)},
+		{name = "uTanHalfFov", value = tan_half_fov},
 		{name = "uAspect", value = aspect},
+		{name = "uJitterNdc", value = jitter_ndc},
 		{name = "uPrevViewProj", value = eng.prev_vp},
 		{name = "uSunDir", value = atmo.sun_dir},
 		{name = "uSunCol", value = atmo.sun_col},

@@ -544,6 +544,7 @@ uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform float uTanHalfFov;
 uniform float uAspect;
+uniform vec2 uJitterNdc;
 uniform mat4 uPrevViewProj;
 
 uniform vec3 uSunDir;
@@ -1134,7 +1135,7 @@ void main() {
 	vec4 gAlbE  = texelFetch(uGAlbedoEmiss, px, 0);
 	vec4 gMotM  = texelFetch(uGMotionMeta, px, 0);
 
-	vec2 ndc = (vUv * 2.0 - 1.0);
+	vec2 ndc = (vUv * 2.0 - 1.0) - uJitterNdc;
 	vec3 camRd = normalize(uCamFwd + ndc.x * uAspect * uTanHalfFov * uCamRight + ndc.y * uTanHalfFov * uCamUp);
 	float depth = gPosD.w;
 
