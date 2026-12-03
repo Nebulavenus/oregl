@@ -94,14 +94,53 @@ estimate_texture_bytes :: proc(target: Texture_Target, fmt: Texture_Format, w, h
 	return base
 }
 
-flip_rows_copy :: proc(ctx: ^Context, src: []byte, row_bytes, rows: int) -> []byte {
+aligned_row_stride :: proc(w, bpp, align: i32) -> int {
+	a := align > 1 ? int(align) : 1
+	raw := int(w) * int(bpp)
+	return ((raw + a - 1) / a) * a
+}
+
+flip_rows_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows: int) -> []byte {
+	if row_stride <= 0 || rows <= 0 || len(src) < row_stride * rows {
+		return nil
+	}
 	dst := make([]byte, len(src), ctx.allocator)
 	for y in 0 ..< rows {
-		src_off := y * row_bytes
-		dst_off := (rows - 1 - y) * row_bytes
-		copy(dst[dst_off:dst_off + row_bytes], src[src_off:src_off + row_bytes])
+		src_off := y * row_stride
+		dst_off := (rows - 1 - y) * row_stride
+		copy(dst[dst_off:dst_off + row_stride], src[src_off:src_off + row_stride])
 	}
 	return dst
+}
+
+flip_rows_3d_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows, slices: int) -> []byte {
+	slice_bytes := row_stride * rows
+	if row_stride <= 0 || rows <= 0 || slices <= 0 || len(src) < slice_bytes * slices {
+		return nil
+	}
+	dst := make([]byte, len(src), ctx.allocator)
+	for s in 0 ..< slices {
+		base := s * slice_bytes
+		for y in 0 ..< rows {
+			src_off := base + y * row_stride
+			dst_off := base + (rows - 1 - y) * row_stride
+			copy(dst[dst_off:dst_off + row_stride], src[src_off:src_off + row_stride])
+		}
+	}
+	return dst
+}
+
+prepare_texture_unit0_for_mutation :: proc(ctx: ^Context, gl_target: GL_Enum) {
+	b := &ctx.backend
+	if ctx.active_tex_unit != 0 {
+		b.active_texture(b, 0)
+		ctx.active_tex_unit = 0
+	}
+	slot := &ctx.texture_units[0]
+	if slot.tex_gl_id != 0 && slot.target != gl_target {
+		b.bind_texture(b, slot.target, 0)
+	}
+	slot.tex_gl_id = 0
 }
 
 unbind_texture_from_units :: proc(ctx: ^Context, gl_id: u32) {
@@ -166,13 +205,17 @@ bind_texture_unit :: proc(ctx: ^Context, handle: Texture_Handle, sampler: Sample
 	}
 
 	if chosen < 0 {
-		chosen = 0
+		set_error(ctx, "all texture units are pinned")
+		return -1, false
 	}
 
 	slot := &ctx.texture_units[chosen]
 	if ctx.active_tex_unit != i32(chosen) {
 		b.active_texture(b, i32(chosen))
 		ctx.active_tex_unit = i32(chosen)
+	}
+	if slot.tex_gl_id != 0 && slot.target != gl_target {
+		b.bind_texture(b, slot.target, 0)
 	}
 	b.bind_texture(b, gl_target, res.gl_id)
 	if slot.sampler_id != sampler_gl {
@@ -206,20 +249,45 @@ apply_texture_params :: proc(ctx: ^Context, gl_target: GL_Enum, target: Texture_
 	if target == .Tex_3D || target == .Tex_Cube {
 		b.tex_parameter_i(b, gl_target, GL_TEXTURE_WRAP_R, wrap_to_gl(res.wrap_r))
 	}
-	if res.anisotropy > 1.0 && ctx.limits.max_anisotropy > 1.0 {
-		aniso := min(res.anisotropy, ctx.limits.max_anisotropy)
+	if ctx.limits.max_anisotropy > 1.0 {
+		aniso := clamp(max(res.anisotropy, f32(1.0)), f32(1.0), ctx.limits.max_anisotropy)
 		b.tex_parameter_f(b, gl_target, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso)
 	}
 	if res.compare_mode {
 		b.tex_parameter_i(b, gl_target, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
 		b.tex_parameter_i(b, gl_target, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(res.compare_func)))
+	} else {
+		b.tex_parameter_i(b, gl_target, GL_TEXTURE_COMPARE_MODE, i32(GL_NONE))
 	}
 }
 
 texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool) {
+	if desc.format == .Stencil8 {
+		set_error(ctx, "Stencil8 is renderbuffer-only and cannot be used for textures")
+		return {}, false
+	}
+
 	w := desc.width > 0 ? desc.width : 1
 	h := desc.height > 0 ? desc.height : 1
 	d := desc.depth > 0 ? desc.depth : 1
+
+	info := texture_format_info(desc.format)
+	if info.is_compressed && !desc.immutable {
+		switch desc.target {
+		case .Tex_2D, .Tex_2D_Array, .Tex_3D:
+			if len(desc.data) == 0 {
+				set_error(ctx, "mutable compressed texture requires initial data")
+				return {}, false
+			}
+		case .Tex_Cube:
+			for face in 0 ..< 6 {
+				if len(desc.cube_faces[face]) == 0 {
+					set_error(ctx, "mutable compressed cube texture requires initial data for all 6 faces")
+					return {}, false
+				}
+			}
+		}
+	}
 
 	b := &ctx.backend
 	gl_id := b.create_texture(b)
@@ -228,12 +296,11 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		return {}, false
 	}
 
-	info := texture_format_info(desc.format)
 	gl_target := texture_target_to_gl(desc.target)
 
 	levels := desc.levels
 	if levels <= 0 {
-		if desc.mipmap {
+		if desc.mipmap && !info.is_compressed {
 			d_for_mip := desc.target == .Tex_3D ? d : 1
 			levels = calc_mip_levels(w, h, d_for_mip)
 		} else {
@@ -248,16 +315,24 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		mag_flt = .Nearest
 	}
 
+	comp_bytes := len(desc.data)
+	if info.is_compressed && desc.target == .Tex_Cube {
+		comp_bytes = 0
+		for face in 0 ..< 6 {
+			comp_bytes += len(desc.cube_faces[face])
+		}
+	}
+
 	res := Texture_Resource{
-		gl_id      = gl_id,
-		target     = desc.target,
-		format     = desc.format,
-		width      = w,
-		height     = h,
-		depth      = d,
-		levels     = levels,
-		min_filter = min_flt,
-		mag_filter = mag_flt,
+		gl_id        = gl_id,
+		target       = desc.target,
+		format       = desc.format,
+		width        = w,
+		height       = h,
+		depth        = d,
+		levels       = levels,
+		min_filter   = min_flt,
+		mag_filter   = mag_flt,
 		wrap_s       = desc.wrap_s,
 		wrap_t       = desc.wrap_t,
 		wrap_r       = desc.wrap_r,
@@ -266,17 +341,16 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		compare_func = desc.compare_func,
 		immutable    = desc.immutable,
 		ref_count    = 1,
-		bytes        = info.is_compressed ? max(len(desc.data), 1) : estimate_texture_bytes(desc.target, desc.format, w, h, d, levels),
+		bytes        = info.is_compressed ? max(comp_bytes, 1) : estimate_texture_bytes(desc.target, desc.format, w, h, d, levels),
 	}
 
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, gl_id)
 
 	align := desc.alignment > 0 ? desc.alignment : 1
 	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, align)
-	if desc.flip_y && b.kind == .WebGL2 {
+	do_flip := desc.flip_y && !info.is_compressed
+	if do_flip && b.kind == .WebGL2 {
 		b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 1)
 	}
 
@@ -289,19 +363,28 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		}
 	}
 
+	row_stride := aligned_row_stride(w, info.bytes_per_pixel, align)
+
 	switch desc.target {
 	case .Tex_2D:
 		upload := desc.data
 		flipped: []byte
-		if desc.flip_y && b.kind != .WebGL2 && len(upload) > 0 {
-			flipped = flip_rows_copy(ctx, upload, int(w) * int(info.bytes_per_pixel), int(h))
-			upload = flipped
+		if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+			flipped = flip_rows_copy(ctx, upload, row_stride, int(h))
+			if len(flipped) > 0 {
+				upload = flipped
+			}
 		}
 		defer if len(flipped) > 0 { delete(flipped, ctx.allocator) }
 
 		if info.is_compressed {
-			ptr := len(upload) > 0 ? raw_data(upload) : nil
-			b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(upload), ptr)
+			if desc.immutable {
+				if len(upload) > 0 {
+					b.compressed_tex_sub_image_2d(b, GL_TEXTURE_2D, 0, 0, 0, w, h, info.internal_format, len(upload), raw_data(upload))
+				}
+			} else {
+				b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(upload), raw_data(upload))
+			}
 		} else if desc.immutable {
 			if len(upload) > 0 {
 				b.tex_sub_image_2d(b, GL_TEXTURE_2D, 0, 0, 0, w, h, info.format, info.pixel_type, len(upload), raw_data(upload))
@@ -316,11 +399,21 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 			face_target := GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
 			upload := desc.cube_faces[face]
 			flipped: []byte
-			if desc.flip_y && b.kind != .WebGL2 && len(upload) > 0 {
-				flipped = flip_rows_copy(ctx, upload, int(w) * int(info.bytes_per_pixel), int(h))
-				upload = flipped
+			if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+				flipped = flip_rows_copy(ctx, upload, row_stride, int(h))
+				if len(flipped) > 0 {
+					upload = flipped
+				}
 			}
-			if desc.immutable {
+			if info.is_compressed {
+				if desc.immutable {
+					if len(upload) > 0 {
+						b.compressed_tex_sub_image_2d(b, face_target, 0, 0, 0, w, h, info.internal_format, len(upload), raw_data(upload))
+					}
+				} else {
+					b.compressed_tex_image_2d(b, face_target, 0, info.internal_format, w, h, len(upload), raw_data(upload))
+				}
+			} else if desc.immutable {
 				if len(upload) > 0 {
 					b.tex_sub_image_2d(b, face_target, 0, 0, 0, w, h, info.format, info.pixel_type, len(upload), raw_data(upload))
 				}
@@ -334,23 +427,41 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		}
 
 	case .Tex_2D_Array, .Tex_3D:
-		if desc.immutable {
-			if len(desc.data) > 0 {
-				b.tex_sub_image_3d(b, gl_target, 0, 0, 0, 0, w, h, d, info.format, info.pixel_type, len(desc.data), raw_data(desc.data))
+		upload := desc.data
+		flipped: []byte
+		if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+			flipped = flip_rows_3d_copy(ctx, upload, row_stride, int(h), int(d))
+			if len(flipped) > 0 {
+				upload = flipped
+			}
+		}
+		defer if len(flipped) > 0 { delete(flipped, ctx.allocator) }
+
+		if info.is_compressed {
+			if desc.immutable {
+				if len(upload) > 0 {
+					b.compressed_tex_sub_image_3d(b, gl_target, 0, 0, 0, 0, w, h, d, info.internal_format, len(upload), raw_data(upload))
+				}
+			} else {
+				b.compressed_tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, len(upload), raw_data(upload))
+			}
+		} else if desc.immutable {
+			if len(upload) > 0 {
+				b.tex_sub_image_3d(b, gl_target, 0, 0, 0, 0, w, h, d, info.format, info.pixel_type, len(upload), raw_data(upload))
 			}
 		} else {
-			ptr := len(desc.data) > 0 ? raw_data(desc.data) : nil
-			b.tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, info.format, info.pixel_type, len(desc.data), ptr)
+			ptr := len(upload) > 0 ? raw_data(upload) : nil
+			b.tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, info.format, info.pixel_type, len(upload), ptr)
 		}
 	}
 
-	if desc.flip_y && b.kind == .WebGL2 {
+	if do_flip && b.kind == .WebGL2 {
 		b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 0)
 	}
 
 	apply_texture_params(ctx, gl_target, desc.target, &res)
 
-	if desc.mipmap && !info.is_integer {
+	if desc.mipmap && !info.is_integer && !info.is_compressed {
 		b.generate_mipmap(b, gl_target)
 	}
 
@@ -376,12 +487,15 @@ texture_subimage :: proc(
 	face: i32 = 0,
 ) -> bool {
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok || len(data) == 0 {
+	if !ok || len(data) == 0 || level < 0 {
 		return false
 	}
 
-	sub_w := w > 0 ? w : res.width - x
-	sub_h := h > 0 ? h : res.height - y
+	mip_w := max(i32(1), res.width >> u32(level))
+	mip_h := max(i32(1), res.height >> u32(level))
+	mip_d := res.target == .Tex_3D ? max(i32(1), res.depth >> u32(level)) : res.depth
+	sub_w := w > 0 ? w : mip_w - x
+	sub_h := h > 0 ? h : mip_h - y
 	if sub_w <= 0 || sub_h <= 0 {
 		return false
 	}
@@ -390,9 +504,7 @@ texture_subimage :: proc(
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
 
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
 	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, 1)
 
@@ -411,8 +523,12 @@ texture_subimage :: proc(
 			b.tex_sub_image_2d(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
 		}
 	case .Tex_2D_Array, .Tex_3D:
-		sub_d := d > 0 ? d : res.depth - z
-		b.tex_sub_image_3d(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.format, info.pixel_type, len(data), raw_data(data))
+		sub_d := d > 0 ? d : mip_d - z
+		if info.is_compressed {
+			b.compressed_tex_sub_image_3d(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.internal_format, len(data), raw_data(data))
+		} else {
+			b.tex_sub_image_3d(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.format, info.pixel_type, len(data), raw_data(data))
+		}
 	}
 
 	b.bind_texture(b, gl_target, 0)
@@ -432,9 +548,10 @@ texture_subimage_from_buffer :: proc(
 	d: i32 = 1,
 	level: i32 = 0,
 	face: i32 = 0,
+	image_size: int = 0,
 ) -> bool {
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok {
+	if !ok || level < 0 {
 		return false
 	}
 	buf_res, bok := pool_get(&ctx.buffers, Handle(buf))
@@ -442,8 +559,11 @@ texture_subimage_from_buffer :: proc(
 		return false
 	}
 
-	sub_w := w > 0 ? w : res.width - x
-	sub_h := h > 0 ? h : res.height - y
+	mip_w := max(i32(1), res.width >> u32(level))
+	mip_h := max(i32(1), res.height >> u32(level))
+	mip_d := res.target == .Tex_3D ? max(i32(1), res.depth >> u32(level)) : res.depth
+	sub_w := w > 0 ? w : mip_w - x
+	sub_h := h > 0 ? h : mip_h - y
 	if sub_w <= 0 || sub_h <= 0 {
 		return false
 	}
@@ -451,22 +571,33 @@ texture_subimage_from_buffer :: proc(
 	info := texture_format_info(res.format)
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
+	comp_size := image_size > 0 ? image_size : max(0, buf_res.size - int(byte_offset))
 
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
 	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, 1)
 
 	switch res.target {
 	case .Tex_2D:
-		b.tex_sub_image_2d_pbo(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		if info.is_compressed {
+			b.compressed_tex_sub_image_2d_pbo(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.internal_format, comp_size, buf_res.gl_id, byte_offset)
+		} else {
+			b.tex_sub_image_2d_pbo(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		}
 	case .Tex_Cube:
 		face_target := GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
-		b.tex_sub_image_2d_pbo(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		if info.is_compressed {
+			b.compressed_tex_sub_image_2d_pbo(b, face_target, level, x, y, sub_w, sub_h, info.internal_format, comp_size, buf_res.gl_id, byte_offset)
+		} else {
+			b.tex_sub_image_2d_pbo(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		}
 	case .Tex_2D_Array, .Tex_3D:
-		sub_d := d > 0 ? d : res.depth - z
-		b.tex_sub_image_3d_pbo(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		sub_d := d > 0 ? d : mip_d - z
+		if info.is_compressed {
+			b.compressed_tex_sub_image_3d_pbo(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.internal_format, comp_size, buf_res.gl_id, byte_offset)
+		} else {
+			b.tex_sub_image_3d_pbo(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
+		}
 	}
 
 	b.bind_texture(b, gl_target, 0)
@@ -476,7 +607,7 @@ texture_subimage_from_buffer :: proc(
 texture_copy_from_framebuffer :: proc(
 	ctx: ^Context,
 	handle: Texture_Handle,
-	src_fbo: Framebuffer_Handle = {},
+	src_fbo: Maybe(Framebuffer_Handle) = nil,
 	src_x: i32 = 0,
 	src_y: i32 = 0,
 	w: i32 = 0,
@@ -487,19 +618,30 @@ texture_copy_from_framebuffer :: proc(
 	face: i32 = 0,
 ) -> bool {
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok {
+	if !ok || level < 0 {
 		return false
 	}
-	copy_w := w > 0 ? w : res.width - dst_x
-	copy_h := h > 0 ? h : res.height - dst_y
+	if res.target == .Tex_3D || res.target == .Tex_2D_Array {
+		set_error(ctx, "texture_copy_from_framebuffer only supports 2D and Cube textures")
+		return false
+	}
+	mip_w := max(i32(1), res.width >> u32(level))
+	mip_h := max(i32(1), res.height >> u32(level))
+	copy_w := w > 0 ? w : mip_w - dst_x
+	copy_h := h > 0 ? h : mip_h - dst_y
 	if copy_w <= 0 || copy_h <= 0 {
 		return false
 	}
 
+	target_fbo := ctx.next_state.framebuffer
+	if f, has := src_fbo.?; has {
+		target_fbo = f
+	}
+
 	b := &ctx.backend
 	src_gl: u32 = 0
-	if src_fbo.id != 0 {
-		fb_res, fok := pool_get(&ctx.framebuffers, Handle(src_fbo))
+	if target_fbo.id != 0 {
+		fb_res, fok := pool_get(&ctx.framebuffers, Handle(target_fbo))
 		if !fok {
 			return false
 		}
@@ -514,9 +656,7 @@ texture_copy_from_framebuffer :: proc(
 	}
 
 	gl_target := texture_target_to_gl(res.target)
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
 
 	copy_target := gl_target
@@ -545,41 +685,117 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 		set_error(ctx, "cannot re-initialize immutable texture")
 		return false
 	}
+	if desc.format == .Stencil8 {
+		set_error(ctx, "Stencil8 is renderbuffer-only and cannot be used for textures")
+		return false
+	}
 
 	w := desc.width > 0 ? desc.width : res.width
 	h := desc.height > 0 ? desc.height : res.height
 	d := desc.depth > 0 ? desc.depth : res.depth
 	info := texture_format_info(desc.format)
 
+	if info.is_compressed {
+		switch res.target {
+		case .Tex_2D, .Tex_2D_Array, .Tex_3D:
+			if len(desc.data) == 0 {
+				set_error(ctx, "compressed texture_update requires data")
+				return false
+			}
+		case .Tex_Cube:
+			for face in 0 ..< 6 {
+				if len(desc.cube_faces[face]) == 0 {
+					set_error(ctx, "compressed cube texture_update requires data for all 6 faces")
+					return false
+				}
+			}
+		}
+	}
+
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
-	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, desc.alignment > 0 ? desc.alignment : 1)
+	align := desc.alignment > 0 ? desc.alignment : 1
+	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, align)
+
+	do_flip := desc.flip_y && !info.is_compressed
+	if do_flip && b.kind == .WebGL2 {
+		b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 1)
+	}
+	row_stride := aligned_row_stride(w, info.bytes_per_pixel, align)
 
 	switch res.target {
 	case .Tex_2D:
+		upload := desc.data
+		flipped: []byte
+		if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+			flipped = flip_rows_copy(ctx, upload, row_stride, int(h))
+			if len(flipped) > 0 {
+				upload = flipped
+			}
+		}
+		defer if len(flipped) > 0 { delete(flipped, ctx.allocator) }
 		if info.is_compressed {
-			b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+			b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(upload), raw_data(upload))
 		} else {
-			b.tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, info.format, info.pixel_type, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+			b.tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, info.format, info.pixel_type, len(upload), len(upload) > 0 ? raw_data(upload) : nil)
 		}
 	case .Tex_Cube:
 		for face in 0 ..< 6 {
 			ft := GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
-			fd := desc.cube_faces[face]
-			b.tex_image_2d(b, ft, 0, info.internal_format, w, h, info.format, info.pixel_type, len(fd), len(fd) > 0 ? raw_data(fd) : nil)
+			upload := desc.cube_faces[face]
+			flipped: []byte
+			if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+				flipped = flip_rows_copy(ctx, upload, row_stride, int(h))
+				if len(flipped) > 0 {
+					upload = flipped
+				}
+			}
+			if info.is_compressed {
+				b.compressed_tex_image_2d(b, ft, 0, info.internal_format, w, h, len(upload), raw_data(upload))
+			} else {
+				b.tex_image_2d(b, ft, 0, info.internal_format, w, h, info.format, info.pixel_type, len(upload), len(upload) > 0 ? raw_data(upload) : nil)
+			}
+			if len(flipped) > 0 {
+				delete(flipped, ctx.allocator)
+			}
 		}
 	case .Tex_2D_Array, .Tex_3D:
-		b.tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, info.format, info.pixel_type, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+		upload := desc.data
+		flipped: []byte
+		if do_flip && b.kind != .WebGL2 && len(upload) > 0 {
+			flipped = flip_rows_3d_copy(ctx, upload, row_stride, int(h), int(d))
+			if len(flipped) > 0 {
+				upload = flipped
+			}
+		}
+		defer if len(flipped) > 0 { delete(flipped, ctx.allocator) }
+		if info.is_compressed {
+			b.compressed_tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, len(upload), raw_data(upload))
+		} else {
+			b.tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, info.format, info.pixel_type, len(upload), len(upload) > 0 ? raw_data(upload) : nil)
+		}
+	}
+
+	if do_flip && b.kind == .WebGL2 {
+		b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 0)
+	}
+
+	levels := desc.levels
+	if levels <= 0 {
+		if desc.mipmap && !info.is_compressed && !info.is_integer {
+			levels = calc_mip_levels(w, h, res.target == .Tex_3D ? d : 1)
+		} else {
+			levels = 1
+		}
 	}
 
 	res.format = desc.format
 	res.width = w
 	res.height = h
 	res.depth = d
+	res.levels = levels
 	res.min_filter = info.is_integer ? .Nearest : desc.min_filter
 	res.mag_filter = info.is_integer ? .Nearest : desc.mag_filter
 	res.wrap_s = desc.wrap_s
@@ -595,7 +811,14 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 	}
 
 	b.bind_texture(b, gl_target, 0)
-	new_bytes := info.is_compressed ? max(len(desc.data), 1) : estimate_texture_bytes(res.target, res.format, w, h, d, res.levels)
+	comp_bytes := len(desc.data)
+	if info.is_compressed && res.target == .Tex_Cube {
+		comp_bytes = 0
+		for face in 0 ..< 6 {
+			comp_bytes += len(desc.cube_faces[face])
+		}
+	}
+	new_bytes := info.is_compressed ? max(comp_bytes, 1) : estimate_texture_bytes(res.target, res.format, w, h, d, res.levels)
 	ctx.stats.texture_bytes += new_bytes - res.bytes
 	res.bytes = new_bytes
 	return true
@@ -610,17 +833,19 @@ texture_resize :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32
 		set_error(ctx, "cannot resize immutable texture")
 		return false
 	}
+	info := texture_format_info(res.format)
+	if info.is_compressed {
+		set_error(ctx, "cannot resize compressed texture")
+		return false
+	}
 	if res.width == width && res.height == height && (res.target != .Tex_3D && res.target != .Tex_2D_Array || res.depth == depth) {
 		return true
 	}
 
-	info := texture_format_info(res.format)
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
 
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
 
 	switch res.target {
@@ -633,6 +858,11 @@ texture_resize :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32
 	case .Tex_2D_Array, .Tex_3D:
 		b.tex_image_3d(b, gl_target, 0, info.internal_format, width, height, depth, info.format, info.pixel_type, 0, nil)
 		res.depth = depth
+	}
+
+	if res.levels > 1 && !info.is_integer {
+		res.levels = calc_mip_levels(width, height, res.target == .Tex_3D ? res.depth : 1)
+		b.generate_mipmap(b, gl_target)
 	}
 
 	b.bind_texture(b, gl_target, 0)
@@ -650,14 +880,26 @@ texture_generate_mipmaps :: proc(ctx: ^Context, handle: Texture_Handle) -> bool 
 	if !ok {
 		return false
 	}
+	info := texture_format_info(res.format)
+	if info.is_integer || info.is_compressed {
+		set_error(ctx, "cannot generate mipmaps for integer or compressed texture")
+		return false
+	}
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
-	b.active_texture(b, 0)
-	ctx.active_tex_unit = 0
-	ctx.texture_units[0].tex_gl_id = 0
+	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
 	b.generate_mipmap(b, gl_target)
 	b.bind_texture(b, gl_target, 0)
+	if !res.immutable {
+		new_levels := calc_mip_levels(res.width, res.height, res.target == .Tex_3D ? res.depth : 1)
+		if new_levels != res.levels {
+			res.levels = new_levels
+			new_bytes := estimate_texture_bytes(res.target, res.format, res.width, res.height, res.depth, res.levels)
+			ctx.stats.texture_bytes += new_bytes - res.bytes
+			res.bytes = new_bytes
+		}
+	}
 	return true
 }
 
@@ -666,6 +908,13 @@ texture_size :: proc(ctx: ^Context, handle: Texture_Handle) -> (i32, i32) {
 		return res.width, res.height
 	}
 	return 0, 0
+}
+
+texture_dimensions :: proc(ctx: ^Context, handle: Texture_Handle) -> (i32, i32, i32) {
+	if res, ok := pool_get(&ctx.textures, Handle(handle)); ok {
+		return res.width, res.height, res.depth
+	}
+	return 0, 0, 0
 }
 
 texture_inc_ref :: proc(ctx: ^Context, handle: Texture_Handle) {
@@ -823,18 +1072,19 @@ restore_textures_and_samplers :: proc(ctx: ^Context) {
 			case .Tex_2D_Array, .Tex_3D:
 				b.tex_storage_3d(b, gl_target, t.levels, info.internal_format, info.format, info.pixel_type, t.width, t.height, t.depth)
 			}
-		} else {
+		} else if !info.is_compressed {
 			switch t.target {
 			case .Tex_2D:
-				if !info.is_compressed {
-					b.tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, t.width, t.height, info.format, info.pixel_type, 0, nil)
-				}
+				b.tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, t.width, t.height, info.format, info.pixel_type, 0, nil)
 			case .Tex_Cube:
 				for face in u32(0) ..< 6 {
 					b.tex_image_2d(b, GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + face), 0, info.internal_format, t.width, t.height, info.format, info.pixel_type, 0, nil)
 				}
 			case .Tex_2D_Array, .Tex_3D:
 				b.tex_image_3d(b, gl_target, 0, info.internal_format, t.width, t.height, t.depth, info.format, info.pixel_type, 0, nil)
+			}
+			if t.levels > 1 && !info.is_integer {
+				b.generate_mipmap(b, gl_target)
 			}
 		}
 		apply_texture_params(ctx, gl_target, t.target, t)

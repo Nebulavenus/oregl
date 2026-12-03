@@ -59,8 +59,25 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" ||
-			   name == "OES_texture_float_linear" || name == "EXT_texture_filter_anisotropic" {
+			   name == "OES_texture_float_linear" {
 				return true
+			}
+			if name == "EXT_texture_filter_anisotropic" {
+				if gl.impl_GetStringi == nil {
+					return false
+				}
+				num_ext: i32
+				gl.GetIntegerv(gl.NUM_EXTENSIONS, &num_ext)
+				for i in 0 ..< num_ext {
+					ext_c := gl.GetStringi(gl.EXTENSIONS, u32(i))
+					if ext_c != nil {
+						ext := string(ext_c)
+						if ext == "GL_EXT_texture_filter_anisotropic" || ext == "GL_ARB_texture_filter_anisotropic" {
+							return true
+						}
+					}
+				}
+				return false
 			}
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return gl.impl_GetQueryObjectui64v != nil
@@ -70,6 +87,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
 			s := cast(^Desktop_GL_State)b.data
 			return s.width, s.height
+		},
+		set_drawing_buffer_size = proc(b: ^GL_Backend, w, h: i32) {
+			s := cast(^Desktop_GL_State)b.data
+			s.width = w
+			s.height = h
 		},
 
 		enable = proc(b: ^GL_Backend, cap: GL_Enum) {
@@ -239,6 +261,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				mw = max(1, mw / 2)
 				mh = max(1, mh / 2)
 			}
+			if levels > 0 {
+				gl.TexParameteri(u32(target), u32(GL_TEXTURE_MAX_LEVEL), levels - 1)
+			}
 		},
 		tex_storage_3d = proc(b: ^GL_Backend, target: GL_Enum, levels: i32, internal_fmt, fmt, pixel_type: GL_Enum, w, h, d: i32) {
 			if gl.impl_TexStorage3D != nil {
@@ -255,6 +280,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				if target == GL_TEXTURE_3D {
 					md = max(1, md / 2)
 				}
+			}
+			if levels > 0 {
+				gl.TexParameteri(u32(target), u32(GL_TEXTURE_MAX_LEVEL), levels - 1)
 			}
 		},
 		tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
@@ -287,6 +315,22 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
 			gl.CompressedTexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), i32(size), data)
+		},
+		compressed_tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, size: int, data: rawptr) {
+			gl.CompressedTexImage3D(u32(target), level, u32(internal_fmt), w, h, d, 0, i32(size), data)
+		},
+		compressed_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			gl.CompressedTexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), i32(size), data)
+		},
+		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
+			gl.CompressedTexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), i32(size), rawptr(byte_offset))
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
+		},
+		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
+			gl.CompressedTexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), i32(size), rawptr(byte_offset))
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
 			gl.GenerateMipmap(u32(target))
@@ -494,7 +538,7 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.DeleteShader(id)
 		},
 		shader_source = proc(b: ^GL_Backend, id: u32, src: string) {
-			ptr := cstring(raw_data(src))
+			ptr := len(src) > 0 ? cstring(raw_data(src)) : cstring("")
 			length := i32(len(src))
 			gl.ShaderSource(id, 1, &ptr, &length)
 		},

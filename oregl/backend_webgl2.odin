@@ -27,13 +27,13 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 	}
 
 	attrs := webgl.ContextAttributes{}
-	if !opts.alpha {
+	if v, has := opts.alpha.?; has && !v {
 		attrs += {.disableAlpha}
 	}
-	if !opts.antialias {
+	if v, has := opts.antialias.?; has && !v {
 		attrs += {.disableAntialias}
 	}
-	if !opts.depth {
+	if v, has := opts.depth.?; has && !v {
 		attrs += {.disableDepth}
 	}
 	if opts.stencil {
@@ -87,6 +87,7 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
 			return webgl.DrawingBufferWidth(), webgl.DrawingBufferHeight()
 		},
+		set_drawing_buffer_size = proc(b: ^GL_Backend, w, h: i32) {},
 
 		enable = proc(b: ^GL_Backend, cap: GL_Enum) {
 			webgl.Enable(webgl.Enum(cap))
@@ -256,6 +257,26 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
 			webgl.CompressedTexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), size, data)
+		},
+		compressed_tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, size: int, data: rawptr) {
+			webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, d, 0, size, data)
+		},
+		compressed_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			if x == 0 && y == 0 && z == 0 {
+				webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(fmt), w, h, d, 0, size, data)
+			}
+		},
+		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
+			webgl.CompressedTexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), size, rawptr(byte_offset))
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
+		},
+		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			if x == 0 && y == 0 && z == 0 {
+				webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
+				webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(fmt), w, h, d, 0, size, rawptr(byte_offset))
+				webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
+			}
 		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
 			webgl.GenerateMipmap(webgl.Enum(target))

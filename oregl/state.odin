@@ -69,11 +69,33 @@ cull_state :: proc(enable: bool = true, face: Cull_Face = .Back) -> Cull_State {
 }
 
 scissor_state :: proc(x, y, w, h: i32, enable: bool = true) -> Scissor_State {
-	return Scissor_State{enable = enable, box = Rect{x, y, w, h}}
+	return Scissor_State{enable = enable, box = Rect{x, y, w, h}, use_full_fb = false}
 }
 
 viewport_state :: proc(x, y, w, h: i32) -> Viewport_State {
 	return Viewport_State{x = x, y = y, w = w, h = h, use_full_fb = false}
+}
+
+viewport_full_fb :: proc() -> Viewport_State {
+	return Viewport_State{use_full_fb = true}
+}
+
+polygon_offset_state :: proc(enable: bool = true, factor: f32 = 0.0, units: f32 = 0.0) -> Polygon_Offset_State {
+	return Polygon_Offset_State{enable = enable, factor = factor, units = units}
+}
+
+sample_state :: proc(
+	alpha_to_coverage: bool = false,
+	coverage_enable: bool = false,
+	coverage_value: f32 = 1.0,
+	coverage_invert: bool = false,
+) -> Sample_State {
+	return Sample_State{
+		alpha_to_coverage = alpha_to_coverage,
+		coverage_enable   = coverage_enable,
+		coverage_value    = coverage_value,
+		coverage_invert   = coverage_invert,
+	}
 }
 
 stencil_state :: proc(
@@ -147,8 +169,9 @@ default_pipeline_state :: proc(width, height: i32) -> Pipeline_State {
 			coverage_invert   = false,
 		},
 		scissor = Scissor_State{
-			enable = false,
-			box    = Rect{0, 0, width, height},
+			enable      = false,
+			box         = Rect{0, 0, width, height},
+			use_full_fb = true,
 		},
 		viewport = Viewport_State{
 			x           = 0,
@@ -164,12 +187,17 @@ default_pipeline_state :: proc(width, height: i32) -> Pipeline_State {
 
 apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Overrides) -> Pipeline_State {
 	out := base
+	fb_overridden := false
 	if v, ok := ov.framebuffer.?; ok {
 		out.framebuffer = v
+		fb_overridden = true
 	}
 	if v, ok := ov.viewport.?; ok {
 		out.viewport = v
-	} else if out.viewport.use_full_fb {
+	} else if fb_overridden {
+		out.viewport.use_full_fb = true
+	}
+	if out.viewport.use_full_fb {
 		fw, fh := framebuffer_dimensions(ctx, out.framebuffer)
 		out.viewport.x = 0
 		out.viewport.y = 0
@@ -208,6 +236,12 @@ apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Ove
 	}
 	if v, ok := ov.scissor.?; ok {
 		out.scissor = v
+	} else if fb_overridden {
+		out.scissor.use_full_fb = true
+	}
+	if out.scissor.use_full_fb {
+		fw, fh := framebuffer_dimensions(ctx, out.framebuffer)
+		out.scissor.box = Rect{0, 0, fw, fh}
 	}
 	if v, ok := ov.rasterizer_discard.?; ok {
 		out.rasterizer_discard = v
@@ -251,12 +285,17 @@ set_cap :: proc(ctx: ^Context, cap: GL_Enum, enable: bool) {
 force_refresh_state :: proc(ctx: ^Context) {
 	b := &ctx.backend
 	s := ctx.next_state
-	if s.viewport.use_full_fb {
+	if s.viewport.use_full_fb || s.scissor.use_full_fb {
 		fw, fh := framebuffer_dimensions(ctx, s.framebuffer)
-		s.viewport.x = 0
-		s.viewport.y = 0
-		s.viewport.w = fw
-		s.viewport.h = fh
+		if s.viewport.use_full_fb {
+			s.viewport.x = 0
+			s.viewport.y = 0
+			s.viewport.w = fw
+			s.viewport.h = fh
+		}
+		if s.scissor.use_full_fb {
+			s.scissor.box = Rect{0, 0, fw, fh}
+		}
 	}
 
 	bind_framebuffer_internal(ctx, s.framebuffer)
@@ -315,12 +354,17 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) {
 	cur := &ctx.current_state
 	s := desired_in
 
-	if s.viewport.use_full_fb {
+	if s.viewport.use_full_fb || s.scissor.use_full_fb {
 		fw, fh := framebuffer_dimensions(ctx, s.framebuffer)
-		s.viewport.x = 0
-		s.viewport.y = 0
-		s.viewport.w = fw
-		s.viewport.h = fh
+		if s.viewport.use_full_fb {
+			s.viewport.x = 0
+			s.viewport.y = 0
+			s.viewport.w = fw
+			s.viewport.h = fh
+		}
+		if s.scissor.use_full_fb {
+			s.scissor.box = Rect{0, 0, fw, fh}
+		}
 	}
 
 	if cur.framebuffer != s.framebuffer {

@@ -1,5 +1,6 @@
 package oregl
 
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -40,23 +41,93 @@ Draw_Args :: struct {
 }
 
 Command_Resource :: struct {
-	program_idx:    int,
-	internal_vao:   VAO_Handle,
-	explicit_vao:   VAO_Handle,
-	elements:       Elements_Handle,
-	attributes:     []Attribute_Desc,
-	uniforms:       []Uniform_Binding,
-	uniform_locs:   []i32,
-	ubos:           []UBO_Binding,
-	ubo_indices:    []i32,
-	state:          State_Overrides,
-	primitive:      Maybe(Primitive),
-	count:          Maybe(i32),
-	offset:         Maybe(i32),
-	instances:      Maybe(i32),
-	has_tf:         bool,
-	profile:        bool,
-	stats:          Command_Stats,
+	program_idx:      int,
+	dynamic_prog_idx: int,
+	vert_src:         string,
+	frag_src:         string,
+	defines:          []Shader_Define,
+	tf_varyings:      []string,
+	tf_mode:          Transform_Feedback_Mode,
+	internal_vao:     VAO_Handle,
+	explicit_vao:     VAO_Handle,
+	elements:         Elements_Handle,
+	attributes:       []Attribute_Desc,
+	uniforms:         []Uniform_Binding,
+	uniform_locs:     []i32,
+	ubos:             []UBO_Binding,
+	ubo_indices:      []i32,
+	state:            State_Overrides,
+	primitive:        Maybe(Primitive),
+	count:            Maybe(i32),
+	offset:           Maybe(i32),
+	instances:        Maybe(i32),
+	has_tf:           bool,
+	profile:          bool,
+	stats:            Command_Stats,
+}
+
+clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value {
+	switch v in val {
+	case []f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][2]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][3]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][4]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []i32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][2]i32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][3]i32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][4]i32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []u32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[3, 3]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[4, 4]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32, bool,
+		matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
+		matrix[2, 3]f32, matrix[3, 2]f32, matrix[2, 4]f32, matrix[4, 2]f32, matrix[3, 4]f32, matrix[4, 3]f32,
+		Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle:
+		return val
+	}
+	return val
+}
+
+free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
+	switch v in val {
+	case []f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][2]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][3]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][4]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []i32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][2]i32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][3]i32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][4]i32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []u32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[3, 3]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[4, 4]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32, bool,
+		matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
+		matrix[2, 3]f32, matrix[3, 2]f32, matrix[2, 4]f32, matrix[4, 2]f32, matrix[3, 4]f32, matrix[4, 3]f32,
+		Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle:
+	}
 }
 
 clone_uniform_bindings :: proc(ctx: ^Context, src: []Uniform_Binding) -> []Uniform_Binding {
@@ -67,6 +138,7 @@ clone_uniform_bindings :: proc(ctx: ^Context, src: []Uniform_Binding) -> []Unifo
 	for u, i in src {
 		dst[i] = u
 		dst[i].name = strings.clone(u.name, ctx.allocator)
+		dst[i].value = clone_uniform_value(ctx, u.value)
 	}
 	return dst
 }
@@ -77,6 +149,7 @@ free_uniform_bindings :: proc(ctx: ^Context, list: []Uniform_Binding) {
 	}
 	for u in list {
 		delete(u.name, ctx.allocator)
+		free_uniform_value(ctx, u.value)
 	}
 	delete(list, ctx.allocator)
 }
@@ -149,7 +222,13 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 			set_error(ctx, "failed to create internal command VAO")
 			return {}, false
 		}
-		if !configure_vao_attributes(ctx, gl_vao, prog_idx, desc.attributes, desc.elements) {
+		vres := VAO_Resource{
+			gl_id       = gl_vao,
+			elements    = desc.elements,
+			program_idx = prog_idx,
+			is_internal = true,
+		}
+		if !configure_vao_attributes(ctx, gl_vao, prog_idx, desc.attributes, desc.elements, &vres.bound_ebo_gl, &vres.const_attribs, &vres.const_attrib_count) {
 			ctx.backend.delete_vao(&ctx.backend, gl_vao)
 			if prog_idx >= 0 {
 				program_release(ctx, prog_idx)
@@ -157,11 +236,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 			set_error(ctx, "failed to bind command attributes")
 			return {}, false
 		}
-		vres := VAO_Resource{
-			gl_id       = gl_vao,
-			elements    = desc.elements,
-			is_internal = true,
-		}
+		vres.attributes = clone_attributes(ctx, desc.attributes)
 		internal_vao = VAO_Handle(pool_alloc(&ctx.vaos, vres))
 		ctx.stats.vao_count += 1
 	}
@@ -184,23 +259,50 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		}
 	}
 
+	single_stage := (len(desc.vert) > 0) != (len(desc.frag) > 0)
+	saved_vert := single_stage && len(desc.vert) > 0 ? strings.clone(desc.vert, ctx.allocator) : ""
+	saved_frag := single_stage && len(desc.frag) > 0 ? strings.clone(desc.frag, ctx.allocator) : ""
+	saved_defs: []Shader_Define
+	if single_stage && len(desc.defines) > 0 {
+		saved_defs = make([]Shader_Define, len(desc.defines), ctx.allocator)
+		for d, i in desc.defines {
+			saved_defs[i] = Shader_Define{
+				name  = strings.clone(d.name, ctx.allocator),
+				value = strings.clone(d.value, ctx.allocator),
+			}
+		}
+	}
+	saved_varyings: []string
+	if single_stage && len(desc.tf_varyings) > 0 {
+		saved_varyings = make([]string, len(desc.tf_varyings), ctx.allocator)
+		for v, i in desc.tf_varyings {
+			saved_varyings[i] = strings.clone(v, ctx.allocator)
+		}
+	}
+
 	res := Command_Resource{
-		program_idx  = prog_idx,
-		internal_vao = internal_vao,
-		explicit_vao = desc.vao,
-		elements     = desc.elements,
-		attributes   = clone_attributes(ctx, desc.attributes),
-		uniforms     = uniforms,
-		uniform_locs = uniform_locs,
-		ubos         = ubos,
-		ubo_indices  = ubo_indices,
-		state        = desc.state,
-		primitive    = desc.primitive,
-		count        = desc.count,
-		offset       = desc.offset,
-		instances    = desc.instances,
-		has_tf       = len(desc.tf_varyings) > 0,
-		profile      = desc.profile,
+		program_idx      = prog_idx,
+		dynamic_prog_idx = -1,
+		vert_src         = saved_vert,
+		frag_src         = saved_frag,
+		defines          = saved_defs,
+		tf_varyings      = saved_varyings,
+		tf_mode          = desc.tf_mode,
+		internal_vao     = internal_vao,
+		explicit_vao     = desc.vao,
+		elements         = desc.elements,
+		attributes       = clone_attributes(ctx, desc.attributes),
+		uniforms         = uniforms,
+		uniform_locs     = uniform_locs,
+		ubos             = ubos,
+		ubo_indices      = ubo_indices,
+		state            = desc.state,
+		primitive        = desc.primitive,
+		count            = desc.count,
+		offset           = desc.offset,
+		instances        = desc.instances,
+		has_tf           = len(desc.tf_varyings) > 0,
+		profile          = desc.profile,
 	}
 
 	handle := Command_Handle(pool_alloc(&ctx.commands, res))
@@ -218,6 +320,28 @@ command_destroy :: proc(ctx: ^Context, handle: Command_Handle) {
 	}
 	if res.program_idx >= 0 {
 		program_release(ctx, res.program_idx)
+	}
+	if res.dynamic_prog_idx >= 0 {
+		program_release(ctx, res.dynamic_prog_idx)
+	}
+	if len(res.vert_src) > 0 {
+		delete(res.vert_src, ctx.allocator)
+	}
+	if len(res.frag_src) > 0 {
+		delete(res.frag_src, ctx.allocator)
+	}
+	for d in res.defines {
+		delete(d.name, ctx.allocator)
+		delete(d.value, ctx.allocator)
+	}
+	if len(res.defines) > 0 {
+		delete(res.defines, ctx.allocator)
+	}
+	for v in res.tf_varyings {
+		delete(v, ctx.allocator)
+	}
+	if len(res.tf_varyings) > 0 {
+		delete(res.tf_varyings, ctx.allocator)
 	}
 	free_attributes(ctx, res.attributes)
 	free_uniform_bindings(ctx, res.uniforms)
@@ -266,8 +390,19 @@ restore_commands :: proc(ctx: ^Context) {
 				if vres, vok := pool_get(&ctx.vaos, Handle(cmd.internal_vao)); vok {
 					gl_vao := b.create_vao(b)
 					vres.gl_id = gl_vao
+					vres.bound_ebo_gl = 0
+					vres.const_attrib_count = 0
 					if gl_vao != 0 {
-						configure_vao_attributes(ctx, gl_vao, cmd.program_idx, cmd.attributes, cmd.elements)
+						configure_vao_attributes(
+							ctx,
+							gl_vao,
+							cmd.program_idx,
+							cmd.attributes,
+							cmd.elements,
+							&vres.bound_ebo_gl,
+							&vres.const_attribs,
+							&vres.const_attrib_count,
+						)
 					}
 				}
 			}
@@ -294,12 +429,70 @@ check_texture_feedback_loop :: proc(ctx: ^Context, tex: Texture_Handle) {
 	}
 }
 
+resolve_command_program :: proc(ctx: ^Context, cmd: ^Command_Resource) -> int {
+	if cmd.program_idx >= 0 {
+		return cmd.program_idx
+	}
+	v_src := len(cmd.vert_src) > 0 ? cmd.vert_src : ctx.scoped_vert_src
+	f_src := len(cmd.frag_src) > 0 ? cmd.frag_src : ctx.scoped_frag_src
+	if len(v_src) > 0 && len(f_src) > 0 {
+		if cmd.dynamic_prog_idx >= 0 && cmd.dynamic_prog_idx < len(ctx.programs) {
+			cur := &ctx.programs[cmd.dynamic_prog_idx]
+			if cur.alive && cur.vert_src == v_src && cur.frag_src == f_src &&
+			   cur.tf_mode == cmd.tf_mode &&
+			   defines_equal(cur.defines, cmd.defines) &&
+			   tf_varyings_equal(cur.tf_varyings, cmd.tf_varyings) {
+				return cmd.dynamic_prog_idx
+			}
+		}
+		idx, ok := program_acquire(ctx, v_src, f_src, cmd.tf_varyings, cmd.tf_mode, cmd.defines)
+		if !ok {
+			return -1
+		}
+		if cmd.dynamic_prog_idx >= 0 {
+			program_release(ctx, cmd.dynamic_prog_idx)
+		}
+		cmd.dynamic_prog_idx = idx
+		return idx
+	}
+	return ctx.scoped_program
+}
+
+pin_texture_unit_masked :: proc(ctx: ^Context, tex: Texture_Handle, sampler: Sampler_Handle, pinned_mask: ^u32) -> (i32, bool) {
+	unit, ok := bind_texture_unit(ctx, tex, sampler)
+	if !ok {
+		return -1, false
+	}
+	bit := u32(1) << u32(unit)
+	if (pinned_mask^ & bit) != 0 {
+		if ctx.texture_units[unit].bind_count > 0 {
+			ctx.texture_units[unit].bind_count -= 1
+		}
+	} else {
+		pinned_mask^ |= bit
+	}
+	return unit, true
+}
+
+release_pinned_texture_units :: proc(ctx: ^Context, pinned_mask: u32) {
+	if pinned_mask == 0 {
+		return
+	}
+	for i in 0 ..< MAX_TEXTURE_UNITS {
+		if (pinned_mask & (u32(1) << u32(i))) != 0 {
+			if ctx.texture_units[i].bind_count > 0 {
+				ctx.texture_units[i].bind_count -= 1
+			}
+		}
+	}
+}
+
 upload_uniform_at_loc :: proc(
 	ctx: ^Context,
+	prog_idx: int,
 	loc: i32,
 	u: Uniform_Binding,
-	bound_units: ^[MAX_TEXTURE_UNITS]i32,
-	bound_count: ^int,
+	pinned_mask: ^u32,
 ) {
 	if loc < 0 {
 		return
@@ -368,42 +561,60 @@ upload_uniform_at_loc :: proc(
 	case [][4]i32:
 		b.uniform_4iv(b, loc, v)
 	case []u32:
-		b.uniform_1uiv(b, loc, v)
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_1uiv(b, loc, arr)
 	case []matrix[3, 3]f32:
-		b.uniform_mat3v(b, loc, v)
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat3v(b, loc, arr)
 	case []matrix[4, 4]f32:
-		b.uniform_mat4v(b, loc, v)
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat4v(b, loc, arr)
 	case Texture_Handle:
 		check_texture_feedback_loop(ctx, v)
-		if unit, ok := bind_texture_unit(ctx, v, u.sampler); ok {
+		if unit, ok := pin_texture_unit_masked(ctx, v, u.sampler, pinned_mask); ok {
 			b.uniform_1i(b, loc, unit)
-			if bound_count^ < MAX_TEXTURE_UNITS {
-				bound_units[bound_count^] = unit
-				bound_count^ += 1
-			}
 		}
 	case Framebuffer_Handle:
 		tex := framebuffer_color_texture(ctx, v, 0)
 		if tex.id != 0 {
 			check_texture_feedback_loop(ctx, tex)
-			if unit, ok := bind_texture_unit(ctx, tex, u.sampler); ok {
+			if unit, ok := pin_texture_unit_masked(ctx, tex, u.sampler, pinned_mask); ok {
 				b.uniform_1i(b, loc, unit)
-				if bound_count^ < MAX_TEXTURE_UNITS {
-					bound_units[bound_count^] = unit
-					bound_count^ += 1
-				}
 			}
 		}
 	case Framebuffer_Cube_Handle:
 		tex := framebuffer_cube_color_texture(ctx, v, 0)
 		if tex.id != 0 {
 			check_texture_feedback_loop(ctx, tex)
-			if unit, ok := bind_texture_unit(ctx, tex, u.sampler); ok {
+			if unit, ok := pin_texture_unit_masked(ctx, tex, u.sampler, pinned_mask); ok {
 				b.uniform_1i(b, loc, unit)
-				if bound_count^ < MAX_TEXTURE_UNITS {
-					bound_units[bound_count^] = unit
-					bound_count^ += 1
-				}
 			}
 		}
 	}
@@ -413,48 +624,64 @@ upload_uniform :: proc(
 	ctx: ^Context,
 	prog_idx: int,
 	u: Uniform_Binding,
-	bound_units: ^[MAX_TEXTURE_UNITS]i32,
-	bound_count: ^int,
+	pinned_mask: ^u32,
 ) {
 	loc := program_uniform_location(ctx, prog_idx, u.name)
-	upload_uniform_at_loc(ctx, loc, u, bound_units, bound_count)
+	upload_uniform_at_loc(ctx, prog_idx, loc, u, pinned_mask)
 }
 
-bind_ubo_at_index :: proc(ctx: ^Context, prog_gl: u32, block_idx: i32, ubo: UBO_Binding, next_slot: ^u32) {
+UBO_Slot_Tracker :: struct {
+	blocks: [MAX_UBO_BINDINGS]i32,
+	count:  u32,
+}
+
+bind_ubo_at_index :: proc(ctx: ^Context, prog_gl: u32, block_idx: i32, ubo: UBO_Binding, tracker: ^UBO_Slot_Tracker) {
 	if block_idx < 0 {
-		return
-	}
-	max_slots := u32(ctx.limits.max_ubo_bindings)
-	if next_slot^ >= max_slots {
 		return
 	}
 	buf_res, bok := pool_get(&ctx.buffers, Handle(ubo.buffer))
 	if !bok {
 		return
 	}
+	max_slots := u32(min(ctx.limits.max_ubo_bindings, i32(MAX_UBO_BINDINGS)))
+	slot: u32 = max_slots
+	for i in u32(0) ..< tracker.count {
+		if tracker.blocks[i] == block_idx {
+			slot = i
+			break
+		}
+	}
+	if slot == max_slots {
+		if tracker.count >= max_slots {
+			return
+		}
+		slot = tracker.count
+		tracker.blocks[slot] = block_idx
+		tracker.count += 1
+	}
 	b := &ctx.backend
-	slot := next_slot^
-	next_slot^ += 1
 	b.uniform_block_binding(b, prog_gl, u32(block_idx), slot)
 	if ubo.size > 0 {
 		b.bind_buffer_range(b, GL_UNIFORM_BUFFER, slot, buf_res.gl_id, ubo.offset, ubo.size)
+	} else if ubo.offset > 0 && buf_res.size > ubo.offset {
+		b.bind_buffer_range(b, GL_UNIFORM_BUFFER, slot, buf_res.gl_id, ubo.offset, buf_res.size - ubo.offset)
 	} else {
 		b.bind_buffer_base(b, GL_UNIFORM_BUFFER, slot, buf_res.gl_id)
 	}
 }
 
-bind_ubo_list :: proc(ctx: ^Context, prog_idx: int, ubos: []UBO_Binding, next_slot: ^u32) {
+bind_ubo_list :: proc(ctx: ^Context, prog_idx: int, ubos: []UBO_Binding, tracker: ^UBO_Slot_Tracker) {
 	if len(ubos) == 0 || prog_idx < 0 {
 		return
 	}
 	prog_gl := ctx.programs[prog_idx].gl_id
 	for ubo in ubos {
 		block_idx := program_ubo_index(ctx, prog_idx, ubo.block_name)
-		bind_ubo_at_index(ctx, prog_gl, block_idx, ubo, next_slot)
+		bind_ubo_at_index(ctx, prog_gl, block_idx, ubo, tracker)
 	}
 }
 
-bind_cmd_ubos :: proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, next_slot: ^u32) {
+bind_cmd_ubos :: proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, tracker: ^UBO_Slot_Tracker) {
 	if len(cmd.ubos) == 0 || prog_idx < 0 {
 		return
 	}
@@ -462,7 +689,7 @@ bind_cmd_ubos :: proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, next
 	use_cached := prog_idx == cmd.program_idx && len(cmd.ubo_indices) == len(cmd.ubos)
 	for ubo, i in cmd.ubos {
 		block_idx := use_cached ? cmd.ubo_indices[i] : program_ubo_index(ctx, prog_idx, ubo.block_name)
-		bind_ubo_at_index(ctx, prog_gl, block_idx, ubo, next_slot)
+		bind_ubo_at_index(ctx, prog_gl, block_idx, ubo, tracker)
 	}
 }
 
@@ -472,6 +699,33 @@ state_overrides_empty :: proc(ov: State_Overrides) -> bool {
 	       ov.color_mask == nil && ov.dither == nil && ov.line_width == nil &&
 	       ov.sample == nil && ov.scissor == nil && ov.viewport == nil &&
 	       ov.framebuffer == nil && ov.rasterizer_discard == nil
+}
+
+merge_dynamic_attr :: proc(
+	ctx: ^Context,
+	prog_idx: int,
+	dst: ^[MAX_VERTEX_ATTRIBS]Attribute_Desc,
+	dst_locs: ^[MAX_VERTEX_ATTRIBS]i32,
+	n: ^int,
+	a: Attribute_Desc,
+) {
+	loc := a.location
+	if len(a.name) > 0 && prog_idx >= 0 {
+		loc = program_attrib_location(ctx, prog_idx, a.name)
+	}
+	for i in 0 ..< n^ {
+		same := (loc >= 0 && dst_locs[i] == loc) || (len(a.name) > 0 && dst[i].name == a.name)
+		if same {
+			dst[i] = a
+			dst_locs[i] = loc
+			return
+		}
+	}
+	if n^ < MAX_VERTEX_ATTRIBS {
+		dst[n^] = a
+		dst_locs[n^] = loc
+		n^ += 1
+	}
 }
 
 bind_geometry_for_draw :: proc(
@@ -512,27 +766,25 @@ bind_geometry_for_draw :: proc(
 
 	if has_dynamic_attrs {
 		stack_attrs: [MAX_VERTEX_ATTRIBS]Attribute_Desc
+		stack_locs: [MAX_VERTEX_ATTRIBS]i32
 		n := 0
 		for a in ctx.scoped_attribs {
-			if n < MAX_VERTEX_ATTRIBS {
-				stack_attrs[n] = a
-				n += 1
-			}
+			merge_dynamic_attr(ctx, prog_idx, &stack_attrs, &stack_locs, &n, a)
 		}
-		if cmd_has_unbound_attrs {
-			for a in cmd.attributes {
-				if n < MAX_VERTEX_ATTRIBS {
-					stack_attrs[n] = a
-					n += 1
+		if active_vao.id != 0 {
+			if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+				for a in vres.attributes {
+					merge_dynamic_attr(ctx, prog_idx, &stack_attrs, &stack_locs, &n, a)
 				}
+			}
+		} else if cmd != nil && len(cmd.attributes) > 0 {
+			for a in cmd.attributes {
+				merge_dynamic_attr(ctx, prog_idx, &stack_attrs, &stack_locs, &n, a)
 			}
 		}
 		if args != nil {
 			for a in args.attributes {
-				if n < MAX_VERTEX_ATTRIBS {
-					stack_attrs[n] = a
-					n += 1
-				}
+				merge_dynamic_attr(ctx, prog_idx, &stack_attrs, &stack_locs, &n, a)
 			}
 		}
 		if !bind_scratch_vao_attributes(ctx, prog_idx, stack_attrs[:n], active_elements) {
@@ -544,10 +796,18 @@ bind_geometry_for_draw :: proc(
 			return {}, {}, false
 		}
 		bind_vao_cached(ctx, vres.gl_id)
-		if active_elements.id != 0 && active_elements != vres.elements {
-			if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
-				ctx.backend.bind_buffer(&ctx.backend, GL_ELEMENT_ARRAY_BUFFER, el_res.gl_id)
+		apply_vao_const_attribs(ctx, vres)
+		desired_ebo_gl: u32 = 0
+		if active_elements.id != 0 {
+			el_res, eok := pool_get(&ctx.elements, Handle(active_elements))
+			if !eok {
+				return {}, {}, false
 			}
+			desired_ebo_gl = el_res.gl_id
+		}
+		if desired_ebo_gl != vres.bound_ebo_gl {
+			ctx.backend.bind_buffer(&ctx.backend, GL_ELEMENT_ARRAY_BUFFER, desired_ebo_gl)
+			vres.bound_ebo_gl = desired_ebo_gl
 		}
 	} else {
 		bind_vao_cached(ctx, ctx.empty_vao)
@@ -567,16 +827,16 @@ issue_draw_call :: proc(
 	if p, ok_p := ctx.scoped_primitive.?; ok_p {
 		prim = p
 	}
+	if active_elements.id != 0 {
+		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
+			prim = el_res.primitive
+		}
+	}
 	if active_vao.id != 0 {
 		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
 			if p, ok_p := vres.primitive.?; ok_p {
 				prim = p
 			}
-		}
-	}
-	if active_elements.id != 0 {
-		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
-			prim = el_res.primitive
 		}
 	}
 	if cmd != nil {
@@ -594,16 +854,16 @@ issue_draw_call :: proc(
 	if c, ok_c := ctx.scoped_count.?; ok_c {
 		count = c
 	}
+	if active_elements.id != 0 {
+		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
+			count = el_res.count
+		}
+	}
 	if active_vao.id != 0 {
 		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
 			if c, ok_c := vres.count.?; ok_c {
 				count = c
 			}
-		}
-	}
-	if active_elements.id != 0 {
-		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
-			count = el_res.count
 		}
 	}
 	if cmd != nil {
@@ -639,29 +899,34 @@ issue_draw_call :: proc(
 		}
 	}
 
+	has_instances := false
 	instances: i32 = -1
 	if inst, ok_i := ctx.scoped_instances.?; ok_i {
 		instances = inst
+		has_instances = true
 	}
 	if active_vao.id != 0 {
 		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
 			if inst, ok_i := vres.instances.?; ok_i {
 				instances = inst
+				has_instances = true
 			}
 		}
 	}
 	if cmd != nil {
 		if inst, ok_i := cmd.instances.?; ok_i {
 			instances = inst
+			has_instances = true
 		}
 	}
 	if args != nil {
 		if inst, ok_i := args.instances.?; ok_i {
 			instances = inst
+			has_instances = true
 		}
 	}
 
-	if count <= 0 {
+	if count <= 0 || (has_instances && instances == 0) {
 		return true
 	}
 
@@ -674,13 +939,13 @@ issue_draw_call :: proc(
 		}
 		gl_idx := index_type_to_gl(el_res.index_type)
 		byte_off := uintptr(offset) * uintptr(index_type_size(el_res.index_type))
-		if instances > 0 {
+		if has_instances && instances > 0 {
 			b.draw_elements_instanced(b, gl_mode, count, gl_idx, byte_off, instances)
 		} else {
 			b.draw_elements(b, gl_mode, count, gl_idx, byte_off)
 		}
 	} else {
-		if instances > 0 {
+		if has_instances && instances > 0 {
 			b.draw_arrays_instanced(b, gl_mode, offset, count, instances)
 		} else {
 			b.draw_arrays(b, gl_mode, offset, count)
@@ -706,10 +971,7 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		start_tick = time.tick_now()
 	}
 
-	prog_idx := cmd.program_idx
-	if prog_idx < 0 {
-		prog_idx = ctx.scoped_program
-	}
+	prog_idx := resolve_command_program(ctx, cmd)
 	if prog_idx < 0 || prog_idx >= len(ctx.programs) || !ctx.programs[prog_idx].alive {
 		set_error(ctx, "draw command has no active shader program")
 		return false
@@ -725,32 +987,31 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 	prog := &ctx.programs[prog_idx]
 	use_program_cached(ctx, prog.gl_id)
 
-	bound_units: [MAX_TEXTURE_UNITS]i32
-	bound_count := 0
-	defer release_texture_units(ctx, bound_units[:bound_count])
+	pinned_mask: u32 = 0
+	defer release_pinned_texture_units(ctx, pinned_mask)
 
 	for u in ctx.scoped_uniforms {
-		upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+		upload_uniform(ctx, prog_idx, u, &pinned_mask)
 	}
 	use_cached := prog_idx == cmd.program_idx && len(cmd.uniform_locs) == len(cmd.uniforms)
 	for u, i in cmd.uniforms {
 		if use_cached {
-			upload_uniform_at_loc(ctx, cmd.uniform_locs[i], u, &bound_units, &bound_count)
+			upload_uniform_at_loc(ctx, prog_idx, cmd.uniform_locs[i], u, &pinned_mask)
 		} else {
-			upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+			upload_uniform(ctx, prog_idx, u, &pinned_mask)
 		}
 	}
 	if args != nil {
 		for u in args.uniforms {
-			upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+			upload_uniform(ctx, prog_idx, u, &pinned_mask)
 		}
 	}
 
-	ubo_slot: u32 = 0
-	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_slot)
-	bind_cmd_ubos(ctx, prog_idx, cmd, &ubo_slot)
+	ubo_tracker: UBO_Slot_Tracker
+	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_tracker)
+	bind_cmd_ubos(ctx, prog_idx, cmd, &ubo_tracker)
 	if args != nil {
-		bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_slot)
+		bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_tracker)
 	}
 
 	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, cmd, args)
@@ -799,23 +1060,22 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 	prog := &ctx.programs[prog_idx]
 	use_program_cached(ctx, prog.gl_id)
 
-	bound_units: [MAX_TEXTURE_UNITS]i32
-	bound_count := 0
-	defer release_texture_units(ctx, bound_units[:bound_count])
+	pinned_mask: u32 = 0
+	defer release_pinned_texture_units(ctx, pinned_mask)
 
 	for u in ctx.scoped_uniforms {
-		upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+		upload_uniform(ctx, prog_idx, u, &pinned_mask)
 	}
 	if args != nil {
 		for u in args.uniforms {
-			upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+			upload_uniform(ctx, prog_idx, u, &pinned_mask)
 		}
 	}
 
-	ubo_slot: u32 = 0
-	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_slot)
+	ubo_tracker: UBO_Slot_Tracker
+	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_tracker)
 	if args != nil {
-		bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_slot)
+		bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_tracker)
 	}
 
 	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, nil, args)
@@ -823,7 +1083,29 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 		return false
 	}
 
-	return issue_draw_call(ctx, nil, args, active_vao, active_elements)
+	timer_q: u32 = 0
+	timer_started := false
+	if ctx.profile_scope_depth > 0 {
+		timer_q, timer_started = timer_begin_gpu(ctx)
+	}
+	draw_ok := issue_draw_call(ctx, nil, args, active_vao, active_elements)
+	if timer_started {
+		timer_end_gpu(ctx, timer_q, {}, false)
+	}
+	return draw_ok
+}
+
+draw_batch_count :: proc(ctx: ^Context, handle: Command_Handle, count: int) -> bool {
+	if count <= 0 {
+		return true
+	}
+	stack_items: [64]Draw_Args
+	if count <= len(stack_items) {
+		return draw_batch(ctx, handle, stack_items[:count])
+	}
+	heap_items := make([]Draw_Args, count, ctx.allocator)
+	defer delete(heap_items, ctx.allocator)
+	return draw_batch(ctx, handle, heap_items)
 }
 
 draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool {
@@ -844,10 +1126,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		start_tick = time.tick_now()
 	}
 
-	prog_idx := cmd.program_idx
-	if prog_idx < 0 {
-		prog_idx = ctx.scoped_program
-	}
+	prog_idx := resolve_command_program(ctx, cmd)
 	if prog_idx < 0 || prog_idx >= len(ctx.programs) || !ctx.programs[prog_idx].alive {
 		set_error(ctx, "draw_batch command has no active shader program")
 		return false
@@ -860,25 +1139,27 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 	prog := &ctx.programs[prog_idx]
 	use_program_cached(ctx, prog.gl_id)
 
-	base_units: [MAX_TEXTURE_UNITS]i32
-	base_unit_count := 0
-	defer release_texture_units(ctx, base_units[:base_unit_count])
+	base_pinned_mask: u32 = 0
+	defer release_pinned_texture_units(ctx, base_pinned_mask)
 
-	for u in ctx.scoped_uniforms {
-		upload_uniform(ctx, prog_idx, u, &base_units, &base_unit_count)
-	}
 	use_cached := prog_idx == cmd.program_idx && len(cmd.uniform_locs) == len(cmd.uniforms)
-	for u, i in cmd.uniforms {
-		if use_cached {
-			upload_uniform_at_loc(ctx, cmd.uniform_locs[i], u, &base_units, &base_unit_count)
-		} else {
-			upload_uniform(ctx, prog_idx, u, &base_units, &base_unit_count)
+	upload_base_uniforms := proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, use_cached: bool, mask: ^u32) {
+		for u in ctx.scoped_uniforms {
+			upload_uniform(ctx, prog_idx, u, mask)
+		}
+		for u, i in cmd.uniforms {
+			if use_cached {
+				upload_uniform_at_loc(ctx, prog_idx, cmd.uniform_locs[i], u, mask)
+			} else {
+				upload_uniform(ctx, prog_idx, u, mask)
+			}
 		}
 	}
+	upload_base_uniforms(ctx, prog_idx, cmd, use_cached, &base_pinned_mask)
 
-	base_ubo_slot: u32 = 0
-	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &base_ubo_slot)
-	bind_cmd_ubos(ctx, prog_idx, cmd, &base_ubo_slot)
+	base_ubo_tracker: UBO_Slot_Tracker
+	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &base_ubo_tracker)
+	bind_cmd_ubos(ctx, prog_idx, cmd, &base_ubo_tracker)
 
 	base_vao, base_elements, base_gok := bind_geometry_for_draw(ctx, prog_idx, cmd, nil)
 	if !base_gok {
@@ -887,6 +1168,8 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 
 	prev_had_state_override := false
 	prev_had_geom_override := false
+	prev_had_uniform_override := false
+	prev_had_ubo_override := false
 
 	want_gpu := want_cpu || ctx.profile_scope_depth > 0
 	timer_q: u32 = 0
@@ -911,15 +1194,29 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 			prev_had_state_override = false
 		}
 
-		item_units: [MAX_TEXTURE_UNITS]i32
-		item_unit_count := 0
-		for u in item.uniforms {
-			upload_uniform(ctx, prog_idx, u, &item_units, &item_unit_count)
+		if prev_had_uniform_override {
+			upload_base_uniforms(ctx, prog_idx, cmd, use_cached, &base_pinned_mask)
+			prev_had_uniform_override = false
 		}
 
+		item_pinned_mask: u32 = 0
+		if len(item.uniforms) > 0 {
+			for u in item.uniforms {
+				upload_uniform(ctx, prog_idx, u, &item_pinned_mask)
+			}
+			prev_had_uniform_override = true
+		}
+
+		if prev_had_ubo_override {
+			restored_tracker: UBO_Slot_Tracker
+			bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &restored_tracker)
+			bind_cmd_ubos(ctx, prog_idx, cmd, &restored_tracker)
+			prev_had_ubo_override = false
+		}
 		if len(item.ubos) > 0 {
-			slot := base_ubo_slot
-			bind_ubo_list(ctx, prog_idx, item.ubos, &slot)
+			item_ubo_tracker := base_ubo_tracker
+			bind_ubo_list(ctx, prog_idx, item.ubos, &item_ubo_tracker)
+			prev_had_ubo_override = true
 		}
 
 		has_geom := item.vao != nil || item.elements != nil || len(item.attributes) > 0
@@ -928,7 +1225,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		if has_geom {
 			av, ae, gok := bind_geometry_for_draw(ctx, prog_idx, cmd, item)
 			if !gok {
-				release_texture_units(ctx, item_units[:item_unit_count])
+				release_pinned_texture_units(ctx, item_pinned_mask)
 				return false
 			}
 			active_vao = av
@@ -937,7 +1234,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		} else if prev_had_geom_override {
 			av, ae, gok := bind_geometry_for_draw(ctx, prog_idx, cmd, nil)
 			if !gok {
-				release_texture_units(ctx, item_units[:item_unit_count])
+				release_pinned_texture_units(ctx, item_pinned_mask)
 				return false
 			}
 			active_vao = av
@@ -946,7 +1243,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		}
 
 		draw_ok := issue_draw_call(ctx, cmd, item, active_vao, active_elements)
-		release_texture_units(ctx, item_units[:item_unit_count])
+		release_pinned_texture_units(ctx, item_pinned_mask)
 		if !draw_ok {
 			return false
 		}
@@ -960,6 +1257,9 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 }
 
 scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool {
+	if ctx.context_lost {
+		return false
+	}
 	if ctx.scope_depth >= MAX_SCOPE_DEPTH {
 		set_error(ctx, "scope stack overflow")
 		return false
@@ -974,6 +1274,8 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 	frame^ = Scope_Frame{
 		prev_state          = ctx.next_state,
 		prev_program        = ctx.scoped_program,
+		prev_vert_src       = ctx.scoped_vert_src,
+		prev_frag_src       = ctx.scoped_frag_src,
 		prev_vao            = ctx.scoped_vao,
 		prev_elements       = ctx.scoped_elements,
 		prev_primitive      = ctx.scoped_primitive,
@@ -1002,6 +1304,12 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 	if cmd.program_idx >= 0 {
 		ctx.scoped_program = cmd.program_idx
 	}
+	if len(cmd.vert_src) > 0 {
+		ctx.scoped_vert_src = cmd.vert_src
+	}
+	if len(cmd.frag_src) > 0 {
+		ctx.scoped_frag_src = cmd.frag_src
+	}
 	if cmd.explicit_vao.id != 0 {
 		ctx.scoped_vao = cmd.explicit_vao
 	} else if cmd.internal_vao.id != 0 {
@@ -1025,7 +1333,7 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 
 	append(&ctx.scoped_uniforms, ..cmd.uniforms)
 	append(&ctx.scoped_ubos, ..cmd.ubos)
-	if cmd.internal_vao.id == 0 && len(cmd.attributes) > 0 {
+	if cmd.explicit_vao.id == 0 && cmd.internal_vao.id == 0 && len(cmd.attributes) > 0 {
 		append(&ctx.scoped_attribs, ..cmd.attributes)
 	}
 
@@ -1065,6 +1373,8 @@ scope_end :: proc(ctx: ^Context) {
 
 	ctx.next_state = frame.prev_state
 	ctx.scoped_program = frame.prev_program
+	ctx.scoped_vert_src = frame.prev_vert_src
+	ctx.scoped_frag_src = frame.prev_frag_src
 	ctx.scoped_vao = frame.prev_vao
 	ctx.scoped_elements = frame.prev_elements
 	ctx.scoped_primitive = frame.prev_primitive
@@ -1084,8 +1394,23 @@ scope_end :: proc(ctx: ^Context) {
 		if ctx.profile_scope_depth > 0 {
 			ctx.profile_scope_depth -= 1
 		}
-		timer_push_scope_stat(ctx, frame.profile_cmd, frame.profile_query_start, len(ctx.timer.pending_queries))
+		end_q := len(ctx.timer.pending_queries)
+		if end_q > frame.profile_query_start {
+			append(&ctx.timer.pending_stats, Pending_Timer_Stat{
+				cmd         = frame.profile_cmd,
+				start_query = frame.profile_query_start,
+				end_query   = end_q,
+				sum_ns      = frame.profile_sum_ns,
+				disjoint    = frame.profile_disjoint,
+			})
+		} else if frame.profile_had_gpu && !frame.profile_disjoint {
+			if scmd, ok := pool_get(&ctx.commands, Handle(frame.profile_cmd)); ok {
+				scmd.stats.gpu_time_ns += frame.profile_sum_ns
+				scmd.stats.gpu_samples += 1
+			}
+		}
 		if scmd, ok := pool_get(&ctx.commands, Handle(frame.profile_cmd)); ok {
+			scmd.stats.draw_count += 1
 			scmd.stats.cpu_time_ns += i64(time.tick_since(frame.profile_start_tick))
 		}
 	}

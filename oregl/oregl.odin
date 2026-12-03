@@ -38,6 +38,8 @@ GPU_Timer_State :: struct {
 Scope_Frame :: struct {
 	prev_state:          Pipeline_State,
 	prev_program:        int,
+	prev_vert_src:       string,
+	prev_frag_src:       string,
 	prev_vao:            VAO_Handle,
 	prev_elements:       Elements_Handle,
 	prev_primitive:      Maybe(Primitive),
@@ -50,6 +52,9 @@ Scope_Frame :: struct {
 	profile_active:      bool,
 	profile_cmd:         Command_Handle,
 	profile_query_start: int,
+	profile_sum_ns:      u64,
+	profile_disjoint:    bool,
+	profile_had_gpu:     bool,
 	profile_start_tick:  time.Tick,
 }
 
@@ -88,6 +93,8 @@ Context :: struct {
 	scope_stack:     [MAX_SCOPE_DEPTH]Scope_Frame,
 	scope_depth:     int,
 	scoped_program:  int,
+	scoped_vert_src: string,
+	scoped_frag_src: string,
 	scoped_vao:      VAO_Handle,
 	scoped_elements: Elements_Handle,
 	scoped_primitive: Maybe(Primitive),
@@ -123,9 +130,9 @@ Read_Options :: struct {
 	y:           i32,
 	width:       i32,
 	height:      i32,
-	framebuffer: Framebuffer_Handle,
+	framebuffer: Maybe(Framebuffer_Handle),
 	attachment:  i32,
-	format:      Texture_Format,
+	format:      Maybe(Texture_Format),
 }
 
 Blit_Options :: struct {
@@ -232,6 +239,7 @@ query_limits :: proc(ctx: ^Context) {
 		max_color_attachments    = min(b.get_integer(b, GL_MAX_COLOR_ATTACHMENTS), i32(MAX_COLOR_ATTACHMENTS)),
 		max_ubo_bindings         = min(b.get_integer(b, GL_MAX_UNIFORM_BUFFER_BINDINGS), i32(MAX_UBO_BINDINGS)),
 		max_samples              = b.get_integer(b, GL_MAX_SAMPLES),
+		max_tf_separate_attribs  = b.get_integer(b, GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS),
 		max_anisotropy           = 1.0,
 		color_buffer_float       = b.enable_extension(b, "EXT_color_buffer_float"),
 		texture_float_linear     = b.enable_extension(b, "OES_texture_float_linear"),
@@ -252,6 +260,9 @@ query_limits :: proc(ctx: ^Context) {
 	}
 	if ctx.limits.max_color_attachments <= 0 {
 		ctx.limits.max_color_attachments = 1
+	}
+	if ctx.limits.max_tf_separate_attribs <= 0 {
+		ctx.limits.max_tf_separate_attribs = 4
 	}
 }
 
@@ -402,17 +413,19 @@ resize :: proc(ctx: ^Context, width, height: i32) {
 	}
 	ctx.width = width
 	ctx.height = height
-	if ctx.backend.kind == .Mock {
-		ms := mock_state(ctx)
-		if ms != nil {
-			ms.width = width
-			ms.height = height
-		}
+	if ctx.backend.set_drawing_buffer_size != nil {
+		ctx.backend.set_drawing_buffer_size(&ctx.backend, width, height)
 	}
-	if ctx.next_state.viewport.use_full_fb && ctx.next_state.framebuffer.id == 0 {
-		ctx.next_state.viewport.w = width
-		ctx.next_state.viewport.h = height
-		ctx.state_dirty = true
+	if ctx.next_state.framebuffer.id == 0 {
+		if ctx.next_state.viewport.use_full_fb {
+			ctx.next_state.viewport.w = width
+			ctx.next_state.viewport.h = height
+			ctx.state_dirty = true
+		}
+		if ctx.next_state.scissor.use_full_fb {
+			ctx.next_state.scissor.box = Rect{0, 0, width, height}
+			ctx.state_dirty = true
+		}
 	}
 }
 
@@ -433,14 +446,24 @@ poll :: proc(ctx: ^Context) {
 		sync_pipeline_state(ctx, ctx.next_state)
 		ctx.state_dirty = false
 	}
+	_ = poll_timers(ctx)
 }
 
 refresh :: proc(ctx: ^Context) {
+	b := &ctx.backend
 	ctx.current_program = 0
 	ctx.current_vao = 0
+	ctx.scratch_attrib_mask = 0
 	ctx.active_tex_unit = -1
+	max_units := int(ctx.limits.max_texture_units)
+	for i in 0 ..< max_units {
+		b.bind_sampler(b, i32(i), 0)
+	}
 	for i in 0 ..< len(ctx.texture_units) {
 		ctx.texture_units[i] = {}
+	}
+	if ctx.empty_vao != 0 {
+		bind_vao_cached(ctx, ctx.empty_vao)
 	}
 	force_refresh_state(ctx)
 }
@@ -518,9 +541,13 @@ current_framebuffer_size :: proc(ctx: ^Context) -> (i32, i32) {
 	return framebuffer_dimensions(ctx, ctx.next_state.framebuffer)
 }
 
-clear_depth_stencil :: proc(ctx: ^Context, fb: Framebuffer_Handle, depth: f32, stencil: i32) {
+clear_depth_stencil :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), depth: f32, stencil: i32) {
+	target_fb := ctx.next_state.framebuffer
+	if v, has := fb.?; has {
+		target_fb = v
+	}
 	target_state := ctx.next_state
-	target_state.framebuffer = fb
+	target_state.framebuffer = target_fb
 	target_state.depth.mask = true
 	target_state.stencil.mask_front = 0xFFFFFFFF
 	target_state.stencil.mask_back = 0xFFFFFFFF
@@ -686,8 +713,11 @@ query_destroy :: proc(ctx: ^Context, handle: Query_Handle) {
 	if !ok {
 		return
 	}
-	if res.active && res.target == .Time_Elapsed {
-		ctx.timer.gpu_query_active = false
+	if res.active {
+		ctx.backend.end_query(&ctx.backend, query_target_to_gl(res.target))
+		if res.target == .Time_Elapsed {
+			ctx.timer.gpu_query_active = false
+		}
 	}
 	if res.gl_id != 0 {
 		ctx.backend.delete_query(&ctx.backend, res.gl_id)
@@ -820,6 +850,29 @@ poll_timers :: proc(ctx: ^Context) -> int {
 		}
 	}
 	runtime.resize_dynamic_array(&t.pending_stats, s_ptr)
+
+	for i in 0 ..< ctx.scope_depth {
+		frame := &ctx.scope_stack[i]
+		if !frame.profile_active {
+			continue
+		}
+		start := frame.profile_query_start
+		if start < 0 {
+			start = 0
+		}
+		if start > n {
+			start = n
+		}
+		if n > start {
+			frame.profile_had_gpu = true
+			if disjoint {
+				frame.profile_disjoint = true
+			}
+			frame.profile_sum_ns += t.time_sum_buf[n] - t.time_sum_buf[start]
+		}
+		frame.profile_query_start = t.query_ptr_buf[start]
+	}
+
 	return len(t.pending_queries)
 }
 
@@ -890,9 +943,13 @@ clear :: proc(ctx: ^Context, opts: Clear_Options) {
 	ctx.state_dirty = true
 }
 
-clear_color_attachment_f32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attachment: i32, color: [4]f32) {
+clear_color_attachment_f32 :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), attachment: i32, color: [4]f32) {
+	target_fb := ctx.next_state.framebuffer
+	if v, has := fb.?; has {
+		target_fb = v
+	}
 	target_state := ctx.next_state
-	target_state.framebuffer = fb
+	target_state.framebuffer = target_fb
 	target_state.color_mask = {true, true, true, true}
 	sync_pipeline_state(ctx, target_state)
 	c := color
@@ -900,9 +957,13 @@ clear_color_attachment_f32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attach
 	ctx.state_dirty = true
 }
 
-clear_color_attachment_i32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attachment: i32, color: [4]i32) {
+clear_color_attachment_i32 :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), attachment: i32, color: [4]i32) {
+	target_fb := ctx.next_state.framebuffer
+	if v, has := fb.?; has {
+		target_fb = v
+	}
 	target_state := ctx.next_state
-	target_state.framebuffer = fb
+	target_state.framebuffer = target_fb
 	target_state.color_mask = {true, true, true, true}
 	sync_pipeline_state(ctx, target_state)
 	c := color
@@ -910,9 +971,13 @@ clear_color_attachment_i32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attach
 	ctx.state_dirty = true
 }
 
-clear_color_attachment_u32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attachment: i32, color: [4]u32) {
+clear_color_attachment_u32 :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), attachment: i32, color: [4]u32) {
+	target_fb := ctx.next_state.framebuffer
+	if v, has := fb.?; has {
+		target_fb = v
+	}
 	target_state := ctx.next_state
-	target_state.framebuffer = fb
+	target_state.framebuffer = target_fb
 	target_state.color_mask = {true, true, true, true}
 	sync_pipeline_state(ctx, target_state)
 	c := color
@@ -920,28 +985,61 @@ clear_color_attachment_u32 :: proc(ctx: ^Context, fb: Framebuffer_Handle, attach
 	ctx.state_dirty = true
 }
 
+f32_to_f16_bits :: proc(v: f32) -> u16 {
+	bits := transmute(u32)v
+	sign := u16((bits >> 16) & 0x8000)
+	exp := i32((bits >> 23) & 0xFF) - 127 + 15
+	mant := bits & 0x7FFFFF
+	if exp <= 0 {
+		if exp < -10 {
+			return sign
+		}
+		mant = (mant | 0x800000) >> u32(1 - exp)
+		return sign | u16((mant + 0x1000) >> 13)
+	}
+	if exp >= 31 {
+		if mant != 0 {
+			return sign | 0x7E00
+		}
+		return sign | 0x7C00
+	}
+	return sign | u16(exp << 10) | u16((mant + 0x1000) >> 13)
+}
+
 read_pixels :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool {
-	fw, fh := framebuffer_dimensions(ctx, opts.framebuffer)
+	target_fb := ctx.next_state.framebuffer
+	if fb, has := opts.framebuffer.?; has {
+		target_fb = fb
+	}
+
+	fw, fh := framebuffer_dimensions(ctx, target_fb)
 	w := opts.width > 0 ? opts.width : fw - opts.x
 	h := opts.height > 0 ? opts.height : fh - opts.y
 	if w <= 0 || h <= 0 {
 		return false
 	}
 
-	fmt_to_use := opts.format
-	if opts.framebuffer.id != 0 {
-		if fb_res, ok := pool_get(&ctx.framebuffers, Handle(opts.framebuffer)); ok {
-			att := opts.attachment
-			if att >= 0 && int(att) < fb_res.color_count {
-				if tex_res, tok := pool_get(&ctx.textures, Handle(fb_res.color_textures[att])); tok {
-					if opts.format == .RGBA8 && tex_res.format != .RGBA8 {
-						fmt_to_use = tex_res.format
-					}
-				}
-			}
-		} else {
+	fmt_to_use := Texture_Format.RGBA8
+	fb_gl_id: u32 = 0
+	if target_fb.id != 0 {
+		fb_res, ok := pool_get(&ctx.framebuffers, Handle(target_fb))
+		if !ok {
 			return false
 		}
+		att := opts.attachment
+		if att < 0 || int(att) >= fb_res.color_count {
+			set_error(ctx, "read_pixels attachment index out of range")
+			return false
+		}
+		fb_gl_id = fb_res.gl_id
+		if tex_res, tok := pool_get(&ctx.textures, Handle(fb_res.color_textures[att])); tok {
+			fmt_to_use = tex_res.format
+		} else if rb_res, rok := pool_get(&ctx.renderbuffers, Handle(fb_res.color_rbs[att])); rok {
+			fmt_to_use = rb_res.format
+		}
+	}
+	if f, has_f := opts.format.?; has_f {
+		fmt_to_use = f
 	}
 
 	info := texture_format_info(fmt_to_use)
@@ -952,34 +1050,78 @@ read_pixels :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool {
 	}
 
 	b := &ctx.backend
-	fb_gl_id: u32 = 0
-	if opts.framebuffer.id != 0 {
-		fb_res, _ := pool_get(&ctx.framebuffers, Handle(opts.framebuffer))
-		fb_gl_id = fb_res.gl_id
+	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, fb_gl_id)
+	defer {
+		cur_fb_id: u32 = 0
+		if ctx.current_state.framebuffer.id != 0 {
+			if cur_fb, ok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); ok {
+				cur_fb_id = cur_fb.gl_id
+			}
+		}
+		b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_id)
 	}
 
-	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, fb_gl_id)
 	if fb_gl_id != 0 {
 		b.read_buffer(b, GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(opts.attachment)))
 	} else {
 		b.read_buffer(b, GL_BACK)
 	}
 	b.pixel_store_i(b, GL_PACK_ALIGNMENT, 1)
-	b.read_pixels(b, opts.x, opts.y, w, h, info.format, info.pixel_type, dst[:needed])
 
-	cur_fb_id: u32 = 0
-	if ctx.current_state.framebuffer.id != 0 {
-		if cur_fb, ok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); ok {
-			cur_fb_id = cur_fb.gl_id
+	webgl_direct := !ctx.limits.is_webgl2 ||
+		(info.format == GL_RGBA && (info.pixel_type == GL_UNSIGNED_BYTE || info.pixel_type == GL_FLOAT)) ||
+		(info.format == GL_RGBA_INTEGER && (info.pixel_type == GL_INT || info.pixel_type == GL_UNSIGNED_INT))
+
+	if webgl_direct {
+		b.read_pixels(b, opts.x, opts.y, w, h, info.format, info.pixel_type, dst[:needed])
+		return true
+	}
+
+	pixel_count := int(w) * int(h)
+	ch := int(info.channels)
+	if info.is_integer {
+		tmp := make([]byte, pixel_count * 16, ctx.allocator)
+		defer delete(tmp, ctx.allocator)
+		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA_INTEGER, info.pixel_type, tmp)
+		stride := ch * 4
+		for p in 0 ..< pixel_count {
+			copy(dst[p * stride:p * stride + stride], tmp[p * 16:p * 16 + stride])
+		}
+	} else if info.is_float {
+		tmp := make([][4]f32, pixel_count, ctx.allocator)
+		defer delete(tmp, ctx.allocator)
+		tmp_bytes := ([^]byte)(raw_data(tmp))[:pixel_count * 16]
+		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA, GL_FLOAT, tmp_bytes)
+		if info.pixel_type == GL_HALF_FLOAT {
+			out_u16 := ([^]u16)(raw_data(dst))[:pixel_count * ch]
+			for p in 0 ..< pixel_count {
+				for c in 0 ..< ch {
+					out_u16[p * ch + c] = f32_to_f16_bits(tmp[p][c])
+				}
+			}
+		} else if info.pixel_type == GL_FLOAT {
+			stride := ch * 4
+			for p in 0 ..< pixel_count {
+				copy(dst[p * stride:p * stride + stride], tmp_bytes[p * 16:p * 16 + stride])
+			}
+		} else {
+			b.read_pixels(b, opts.x, opts.y, w, h, info.format, info.pixel_type, dst[:needed])
+		}
+	} else {
+		tmp := make([]byte, pixel_count * 4, ctx.allocator)
+		defer delete(tmp, ctx.allocator)
+		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp)
+		for p in 0 ..< pixel_count {
+			copy(dst[p * ch:p * ch + ch], tmp[p * 4:p * 4 + ch])
 		}
 	}
-	b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_id)
 	return true
 }
 
 blit_framebuffer :: proc(ctx: ^Context, opts: Blit_Options) -> bool {
 	src_gl: u32 = 0
 	dst_gl: u32 = 0
+	src_is_int := false
 
 	if opts.src_fbo.id != 0 {
 		res, ok := pool_get(&ctx.framebuffers, Handle(opts.src_fbo))
@@ -987,6 +1129,13 @@ blit_framebuffer :: proc(ctx: ^Context, opts: Blit_Options) -> bool {
 			return false
 		}
 		src_gl = res.gl_id
+		if res.color_count > 0 {
+			if tex_res, tok := pool_get(&ctx.textures, Handle(res.color_textures[0])); tok {
+				src_is_int = texture_format_info(tex_res.format).is_integer
+			} else if rb_res, rok := pool_get(&ctx.renderbuffers, Handle(res.color_rbs[0])); rok {
+				src_is_int = texture_format_info(rb_res.format).is_integer
+			}
+		}
 	}
 	if opts.dst_fbo.id != 0 {
 		res, ok := pool_get(&ctx.framebuffers, Handle(opts.dst_fbo))
@@ -1020,12 +1169,25 @@ blit_framebuffer :: proc(ctx: ^Context, opts: Blit_Options) -> bool {
 	}
 
 	flt := GL_NEAREST
-	if opts.filter == .Linear && mask == GL_COLOR_BUFFER_BIT {
+	if opts.filter == .Linear && mask == GL_COLOR_BUFFER_BIT && !src_is_int {
 		flt = GL_LINEAR
 	}
 
 	b := &ctx.backend
+	had_scissor := ctx.current_state.scissor.enable
+	if had_scissor {
+		b.disable(b, GL_SCISSOR_TEST)
+	}
+	defer if had_scissor {
+		b.enable(b, GL_SCISSOR_TEST)
+	}
+
 	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, src_gl)
+	if src_gl != 0 {
+		b.read_buffer(b, GL_COLOR_ATTACHMENT0)
+	} else {
+		b.read_buffer(b, GL_BACK)
+	}
 	b.bind_framebuffer(b, GL_DRAW_FRAMEBUFFER, dst_gl)
 	b.blit_framebuffer(b, sr.x, sr.y, sr.x + sr.w, sr.y + sr.h, dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, mask, flt)
 

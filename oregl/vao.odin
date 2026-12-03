@@ -1,14 +1,23 @@
 package oregl
 
+Const_Attrib_Entry :: struct {
+	loc:   u32,
+	value: [4]f32,
+}
+
 VAO_Resource :: struct {
-	gl_id:      u32,
-	elements:   Elements_Handle,
-	attributes: []Attribute_Desc,
-	primitive:  Maybe(Primitive),
-	count:      Maybe(i32),
-	offset:     Maybe(i32),
-	instances:  Maybe(i32),
-	is_internal: bool,
+	gl_id:              u32,
+	elements:           Elements_Handle,
+	bound_ebo_gl:       u32,
+	attributes:         []Attribute_Desc,
+	const_attribs:      [MAX_VERTEX_ATTRIBS]Const_Attrib_Entry,
+	const_attrib_count: int,
+	program_idx:        int,
+	primitive:          Maybe(Primitive),
+	count:              Maybe(i32),
+	offset:             Maybe(i32),
+	instances:          Maybe(i32),
+	is_internal:        bool,
 }
 
 VAO_Desc :: struct {
@@ -28,11 +37,62 @@ bind_vao_cached :: proc(ctx: ^Context, gl_id: u32) {
 	}
 }
 
-configure_vao_attributes :: proc(ctx: ^Context, vao_gl: u32, prog_idx: int, attrs: []Attribute_Desc, elems: Elements_Handle) -> bool {
+apply_vao_const_attribs :: proc(ctx: ^Context, vres: ^VAO_Resource) {
+	if vres.const_attrib_count <= 0 {
+		return
+	}
+	b := &ctx.backend
+	for i in 0 ..< vres.const_attrib_count {
+		c := vres.const_attribs[i]
+		b.vertex_attrib_4f(b, c.loc, c.value[0], c.value[1], c.value[2], c.value[3])
+	}
+}
+
+configure_vao_attributes :: proc(
+	ctx: ^Context,
+	vao_gl: u32,
+	prog_idx: int,
+	attrs: []Attribute_Desc,
+	elems: Elements_Handle,
+	out_ebo_gl: ^u32 = nil,
+	out_consts: ^[MAX_VERTEX_ATTRIBS]Const_Attrib_Entry = nil,
+	out_const_count: ^int = nil,
+) -> bool {
+	for attr in attrs {
+		if _, has_const := attr.constant.?; has_const {
+			continue
+		}
+		loc := attr.location
+		if len(attr.name) > 0 && prog_idx >= 0 {
+			loc = program_attrib_location(ctx, prog_idx, attr.name)
+		}
+		if loc < 0 {
+			continue
+		}
+		if _, bok := pool_get(&ctx.buffers, Handle(attr.buffer)); !bok {
+			return false
+		}
+	}
+
+	ebo_gl: u32 = 0
+	if elems.id != 0 {
+		el_res, eok := pool_get(&ctx.elements, Handle(elems))
+		if !eok {
+			return false
+		}
+		ebo_gl = el_res.gl_id
+	}
+
 	b := &ctx.backend
 	b.bind_vao(b, vao_gl)
 	ctx.current_vao = vao_gl
+	defer {
+		b.bind_buffer(b, GL_ARRAY_BUFFER, 0)
+		b.bind_vao(b, ctx.empty_vao)
+		ctx.current_vao = ctx.empty_vao
+	}
 
+	const_count := 0
 	for attr in attrs {
 		loc := attr.location
 		if len(attr.name) > 0 && prog_idx >= 0 {
@@ -45,6 +105,20 @@ configure_vao_attributes :: proc(ctx: ^Context, vao_gl: u32, prog_idx: int, attr
 		if c, has_const := attr.constant.?; has_const {
 			b.disable_vertex_attrib(b, u32(loc))
 			b.vertex_attrib_4f(b, u32(loc), c[0], c[1], c[2], c[3])
+			if out_consts != nil {
+				updated := false
+				for ci in 0 ..< const_count {
+					if out_consts[ci].loc == u32(loc) {
+						out_consts[ci].value = c
+						updated = true
+						break
+					}
+				}
+				if !updated && const_count < MAX_VERTEX_ATTRIBS {
+					out_consts[const_count] = Const_Attrib_Entry{loc = u32(loc), value = c}
+					const_count += 1
+				}
+			}
 			continue
 		}
 
@@ -64,22 +138,44 @@ configure_vao_attributes :: proc(ctx: ^Context, vao_gl: u32, prog_idx: int, attr
 		b.vertex_attrib_divisor(b, u32(loc), attr.divisor)
 	}
 
-	b.bind_buffer(b, GL_ARRAY_BUFFER, 0)
+	if ebo_gl != 0 {
+		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, ebo_gl)
+	}
+	if out_ebo_gl != nil {
+		out_ebo_gl^ = ebo_gl
+	}
+	if out_const_count != nil {
+		out_const_count^ = const_count
+	}
+	return true
+}
 
+bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attribute_Desc, elems: Elements_Handle) -> bool {
+	for attr in attrs {
+		if _, has_const := attr.constant.?; has_const {
+			continue
+		}
+		loc := attr.location
+		if len(attr.name) > 0 && prog_idx >= 0 {
+			loc = program_attrib_location(ctx, prog_idx, attr.name)
+		}
+		if loc < 0 || loc >= MAX_VERTEX_ATTRIBS {
+			continue
+		}
+		if _, bok := pool_get(&ctx.buffers, Handle(attr.buffer)); !bok {
+			return false
+		}
+	}
+
+	ebo_gl: u32 = 0
 	if elems.id != 0 {
 		el_res, eok := pool_get(&ctx.elements, Handle(elems))
 		if !eok {
 			return false
 		}
-		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, el_res.gl_id)
+		ebo_gl = el_res.gl_id
 	}
 
-	b.bind_vao(b, ctx.empty_vao)
-	ctx.current_vao = ctx.empty_vao
-	return true
-}
-
-bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attribute_Desc, elems: Elements_Handle) -> bool {
 	b := &ctx.backend
 	bind_vao_cached(ctx, ctx.scratch_vao)
 
@@ -95,9 +191,10 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 
 		bit := u32(1) << u32(loc)
 		if c, has_const := attr.constant.?; has_const {
-			if (ctx.scratch_attrib_mask & bit) != 0 {
+			if ((ctx.scratch_attrib_mask | new_mask) & bit) != 0 {
 				b.disable_vertex_attrib(b, u32(loc))
 			}
+			new_mask &= ~bit
 			b.vertex_attrib_4f(b, u32(loc), c[0], c[1], c[2], c[3])
 			continue
 		}
@@ -128,17 +225,7 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 	ctx.scratch_attrib_mask = new_mask
 
 	b.bind_buffer(b, GL_ARRAY_BUFFER, 0)
-
-	if elems.id != 0 {
-		el_res, eok := pool_get(&ctx.elements, Handle(elems))
-		if !eok {
-			return false
-		}
-		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, el_res.gl_id)
-	} else {
-		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
-	}
-
+	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, ebo_gl)
 	return true
 }
 
@@ -150,21 +237,22 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 		return {}, false
 	}
 
-	if !configure_vao_attributes(ctx, gl_id, -1, desc.attributes, desc.elements) {
+	res := VAO_Resource{
+		gl_id       = gl_id,
+		elements    = desc.elements,
+		program_idx = -1,
+		primitive   = desc.primitive,
+		count       = desc.count,
+		offset      = desc.offset,
+		instances   = desc.instances,
+	}
+	if !configure_vao_attributes(ctx, gl_id, -1, desc.attributes, desc.elements, &res.bound_ebo_gl, &res.const_attribs, &res.const_attrib_count) {
 		b.delete_vao(b, gl_id)
 		set_error(ctx, "invalid buffer or elements in VAO")
 		return {}, false
 	}
 
-	res := VAO_Resource{
-		gl_id      = gl_id,
-		elements   = desc.elements,
-		attributes = clone_attributes(ctx, desc.attributes),
-		primitive  = desc.primitive,
-		count      = desc.count,
-		offset     = desc.offset,
-		instances  = desc.instances,
-	}
+	res.attributes = clone_attributes(ctx, desc.attributes)
 	handle := VAO_Handle(pool_alloc(&ctx.vaos, res))
 	ctx.stats.vao_count += 1
 	return handle, true
@@ -178,8 +266,19 @@ restore_vaos :: proc(ctx: ^Context) {
 		}
 		gl_id := b.create_vao(b)
 		slot.item.gl_id = gl_id
+		slot.item.bound_ebo_gl = 0
+		slot.item.const_attrib_count = 0
 		if gl_id != 0 {
-			configure_vao_attributes(ctx, gl_id, -1, slot.item.attributes, slot.item.elements)
+			configure_vao_attributes(
+				ctx,
+				gl_id,
+				slot.item.program_idx,
+				slot.item.attributes,
+				slot.item.elements,
+				&slot.item.bound_ebo_gl,
+				&slot.item.const_attribs,
+				&slot.item.const_attrib_count,
+			)
 		}
 	}
 }

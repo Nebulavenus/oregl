@@ -114,6 +114,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			case GL_MAX_COLOR_ATTACHMENTS:       return 8
 			case GL_MAX_UNIFORM_BUFFER_BINDINGS: return 16
 			case GL_MAX_SAMPLES:                 return 4
+			case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: return 4
 			}
 			return 0
 		},
@@ -133,6 +134,11 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
 			s := cast(^Mock_Backend_State)b.data
 			return s.width, s.height
+		},
+		set_drawing_buffer_size = proc(b: ^GL_Backend, w, h: i32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.width = w
+			s.height = h
 		},
 
 		enable = proc(b: ^GL_Backend, cap: GL_Enum) {
@@ -256,6 +262,22 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
 			(cast(^Mock_Backend_State)b.data).compressed_tex_calls += 1
+		},
+		compressed_tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, size: int, data: rawptr) {
+			(cast(^Mock_Backend_State)b.data).compressed_tex_calls += 1
+		},
+		compressed_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			(cast(^Mock_Backend_State)b.data).compressed_tex_calls += 1
+		},
+		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			s := cast(^Mock_Backend_State)b.data
+			s.compressed_tex_calls += 1
+			s.pbo_unpack_calls += 1
+		},
+		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			s := cast(^Mock_Backend_State)b.data
+			s.compressed_tex_calls += 1
+			s.pbo_unpack_calls += 1
 		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {},
 

@@ -144,6 +144,7 @@ TF_Ping_Pong :: struct {
 	buffer_count:     int,
 	vaos:             [2]VAO_Handle,
 	program_idx:      int,
+	has_program:      bool,
 	current:          int,
 	element_count:    i32,
 	element_stride:   int,
@@ -196,8 +197,9 @@ ping_pong_create :: proc(ctx: ^Context, desc: Ping_Pong_Desc) -> (Ping_Pong, boo
 	if count <= 0 {
 		count = 1
 	}
-	if count > MAX_COLOR_ATTACHMENTS {
-		count = MAX_COLOR_ATTACHMENTS
+	max_color := min(MAX_COLOR_ATTACHMENTS, int(ctx.limits.max_color_attachments), int(ctx.limits.max_draw_buffers))
+	if count > max_color {
+		count = max_color
 	}
 
 	fmt := desc.format
@@ -327,7 +329,7 @@ ping_pong_readback_f32 :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []f32, attach
 }
 
 compute_pass_create :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_Pass, bool) {
-	blend_state := Blend_State{enable = false}
+	blend_state := blend_disabled()
 	if bs, has_b := desc.blend.?; has_b {
 		blend_state = bs
 	}
@@ -345,6 +347,7 @@ compute_pass_create :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_
 			blend              = blend_state,
 			stencil            = Stencil_State{enable = false},
 			cull               = Cull_State{enable = false, face = .Back},
+			color_mask         = [4]bool{true, true, true, true},
 			scissor            = Scissor_State{enable = false},
 			rasterizer_discard = false,
 		},
@@ -545,7 +548,8 @@ reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture
 
 	cur_tex := input_tex
 	cur_w, cur_h := texture_size(ctx, input_tex)
-	if cur_w <= 0 || cur_h <= 0 {
+	if cur_w <= 0 || cur_h <= 0 || cur_w != red.width || cur_h != red.height {
+		set_error(ctx, "reduction_run input texture size does not match pyramid dimensions")
 		return {}, false
 	}
 
@@ -563,22 +567,42 @@ reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture
 
 	last_fb := red.levels[len(red.levels) - 1]
 	result: [4]f32
-	if !read_pixels(ctx, Read_Options{
-		x           = 0,
-		y           = 0,
-		width       = 1,
-		height      = 1,
-		framebuffer = last_fb,
-		attachment  = 0,
-		format      = .RGBA32F,
-	}, slice.to_bytes(result[:])) {
-		return {}, false
+	rinfo := texture_format_info(red.format)
+	if rinfo.is_float {
+		if !read_pixels(ctx, Read_Options{
+			x           = 0,
+			y           = 0,
+			width       = 1,
+			height      = 1,
+			framebuffer = last_fb,
+			attachment  = 0,
+			format      = .RGBA32F,
+		}, slice.to_bytes(result[:])) {
+			return {}, false
+		}
+	} else {
+		px: [4]u8
+		if !read_pixels(ctx, Read_Options{
+			x           = 0,
+			y           = 0,
+			width       = 1,
+			height      = 1,
+			framebuffer = last_fb,
+			attachment  = 0,
+			format      = .RGBA8,
+		}, px[:]) {
+			return {}, false
+		}
+		for c in 0 ..< 4 {
+			result[c] = f32(px[c]) / 255.0
+		}
 	}
 
 	if red.op == .Avg {
-		denom := f32(red.width * red.height)
+		denom := f64(red.width) * f64(red.height)
 		if denom > 0 {
-			result /= denom
+			inv := f32(1.0 / denom)
+			result *= inv
 		}
 	}
 
@@ -598,17 +622,29 @@ reduction_destroy :: proc(ctx: ^Context, red: ^Reduction_Pyramid) {
 }
 
 tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_Pong, bool) {
-	is_separate := desc.mode == .Separate && len(desc.separate_strides) > 0
+	is_separate := desc.mode == .Separate
 	if desc.element_count <= 0 || len(desc.varyings) == 0 {
 		set_error(ctx, "invalid transform feedback ping-pong descriptor")
 		return {}, false
 	}
-	if !is_separate && desc.element_stride <= 0 {
+	if is_separate {
+		max_sep := min(MAX_TF_BUFFERS, int(ctx.limits.max_tf_separate_attribs))
+		if len(desc.separate_strides) != len(desc.varyings) || len(desc.varyings) > max_sep {
+			set_error(ctx, "invalid separate transform feedback strides or varying count")
+			return {}, false
+		}
+		for s in desc.separate_strides {
+			if s <= 0 {
+				set_error(ctx, "separate transform feedback stride must be positive")
+				return {}, false
+			}
+		}
+	} else if desc.element_stride <= 0 {
 		set_error(ctx, "invalid transform feedback element stride")
 		return {}, false
 	}
 
-	buf_count := is_separate ? min(len(desc.separate_strides), MAX_TF_BUFFERS) : 1
+	buf_count := is_separate ? len(desc.separate_strides) : 1
 	prog_idx, pok := program_acquire(ctx, desc.vert, GPGPU_DUMMY_FRAG, desc.varyings, desc.mode)
 	if !pok {
 		return {}, false
@@ -617,6 +653,7 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 	tf := TF_Ping_Pong{
 		buffer_count   = buf_count,
 		program_idx    = prog_idx,
+		has_program    = true,
 		current        = 0,
 		element_count  = desc.element_count,
 		element_stride = desc.element_stride,
@@ -667,7 +704,6 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 				attrs[ai].buffer = tf.separate_buffers[side][buf_slot]
 				if len(a.name) > 0 {
 					attrs[ai].location = program_attrib_location(ctx, prog_idx, a.name)
-					attrs[ai].name = ""
 				}
 			}
 			v, vok := vao_create(ctx, VAO_Desc{
@@ -678,6 +714,9 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 			if !vok {
 				failed = true
 				break
+			}
+			if vres, vr_ok := pool_get(&ctx.vaos, Handle(v)); vr_ok {
+				vres.program_idx = prog_idx
 			}
 			tf.vaos[side] = v
 		}
@@ -698,7 +737,7 @@ tf_ping_pong_step :: proc(
 	ubos: []UBO_Binding = nil,
 	count: i32 = -1,
 ) -> bool {
-	if ctx.context_lost || tf == nil || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
+	if ctx.context_lost || tf == nil || !tf.has_program || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
 		return false
 	}
 	prog := &ctx.programs[tf.program_idx]
@@ -706,8 +745,12 @@ tf_ping_pong_step :: proc(
 		return false
 	}
 
+	if count > tf.element_count {
+		set_error(ctx, "tf_ping_pong_step count exceeds element_count")
+		return false
+	}
 	n := count > 0 ? count : tf.element_count
-	if n <= 0 {
+	if count == 0 || n <= 0 {
 		return true
 	}
 
@@ -733,18 +776,18 @@ tf_ping_pong_step :: proc(
 
 	use_program_cached(ctx, prog.gl_id)
 
-	bound_units: [MAX_TEXTURE_UNITS]i32
-	bound_count := 0
-	defer release_texture_units(ctx, bound_units[:bound_count])
+	pinned_mask: u32 = 0
+	defer release_pinned_texture_units(ctx, pinned_mask)
 
 	for u in uniforms {
-		upload_uniform(ctx, tf.program_idx, u, &bound_units, &bound_count)
+		upload_uniform(ctx, tf.program_idx, u, &pinned_mask)
 	}
-	ubo_slot: u32 = 0
-	bind_ubo_list(ctx, tf.program_idx, ubos, &ubo_slot)
+	ubo_tracker: UBO_Slot_Tracker
+	bind_ubo_list(ctx, tf.program_idx, ubos, &ubo_tracker)
 
 	b := &ctx.backend
 	bind_vao_cached(ctx, read_vao.gl_id)
+	apply_vao_const_attribs(ctx, read_vao)
 	for bi in 0 ..< tf.buffer_count {
 		b.bind_buffer_base(b, GL_TRANSFORM_FEEDBACK_BUFFER, u32(bi), write_gl_ids[bi])
 	}
@@ -801,10 +844,10 @@ tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 			}
 		}
 	}
-	if tf.program_idx >= 0 {
+	if tf.has_program && tf.program_idx >= 0 {
 		program_release(ctx, tf.program_idx)
 	}
-	tf^ = {program_idx = -1}
+	tf^ = {}
 }
 
 ping_pong_3d_create :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pong_3D, bool) {
@@ -1024,6 +1067,15 @@ async_readback_begin :: proc(
 	}
 
 	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, fb_gl)
+	defer {
+		cur_fb_gl: u32 = 0
+		if ctx.current_state.framebuffer.id != 0 {
+			if cfb, cok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); cok {
+				cur_fb_gl = cfb.gl_id
+			}
+		}
+		b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_gl)
+	}
 	if fb_gl != 0 {
 		b.read_buffer(b, GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(attachment)))
 	} else {
@@ -1035,14 +1087,6 @@ async_readback_begin :: proc(
 		return false
 	}
 	rb.fences[slot] = b.fence_sync(b)
-
-	cur_fb_gl: u32 = 0
-	if ctx.current_state.framebuffer.id != 0 {
-		if cfb, cok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); cok {
-			cur_fb_gl = cfb.gl_id
-		}
-	}
-	b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_gl)
 
 	rb.tail = (rb.tail + 1) % ASYNC_READBACK_SLOTS
 	if rb.count < ASYNC_READBACK_SLOTS {

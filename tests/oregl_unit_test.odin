@@ -235,8 +235,13 @@ test_gpgpu_mock_invariants_and_stress :: proc(t: ^testing.T) {
 	red, rok := oregl.reduction_create(ctx, 13, 7, .Sum, .RGBA32F)
 	testing.expect(t, rok)
 	testing.expect_value(t, len(red.levels), 4)
-	_, rrun_ok := oregl.reduction_run(ctx, &red, oregl.ping_pong_read_texture(ctx, &pp, 0))
+	_, rrun_mismatch := oregl.reduction_run(ctx, &red, oregl.ping_pong_read_texture(ctx, &pp, 0))
+	testing.expect(t, !rrun_mismatch)
+	red_tex, rtok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 13, height = 7, format = .RGBA32F})
+	testing.expect(t, rtok)
+	_, rrun_ok := oregl.reduction_run(ctx, &red, red_tex)
 	testing.expect(t, rrun_ok)
+	oregl.texture_destroy(ctx, red_tex)
 	oregl.reduction_destroy(ctx, &red)
 
 	varyings := [1]string{"v_out"}
@@ -738,5 +743,194 @@ test_samplers_and_gpu_profiling_mock :: proc(t: ^testing.T) {
 	oregl.command_destroy(ctx, dual_cmd)
 	oregl.texture_destroy(ctx, tex)
 	oregl.sampler_destroy(ctx, s1)
+	oregl.destroy(ctx)
+}
+
+@(test)
+test_audit_regressions_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 320, height = 240})
+	testing.expect(t, ok)
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	verts := [3][2]f32{{-1, -1}, {1, -1}, {0, 1}}
+	vbuf, vok := oregl.buffer_create_slice(ctx, verts[:], .Array, .Static_Draw, true)
+	el1, e1ok := oregl.elements_create_u16(ctx, []u16{0, 1, 2}, .Triangles, .Dynamic_Draw, true)
+	el2, e2ok := oregl.elements_create_u8(ctx, []u8{0, 1, 2}, .Triangles, .Static_Draw, true)
+	testing.expect(t, vok && e1ok && e2ok)
+	testing.expect_value(t, oregl.elements_count(ctx, el2), i32(3))
+	testing.expect_value(t, oregl.elements_size(ctx, el2), 3)
+	testing.expect(t, oregl.buffer_update_slice(ctx, vbuf, verts[:]))
+	testing.expect(t, oregl.elements_update_slice(ctx, el1, []u16{0, 2, 1}))
+	testing.expect(t, oregl.elements_subdata_slice(ctx, el1, []u16{1}))
+
+	attrs := [1]oregl.Attribute_Desc{{name = "a_pos", buffer = vbuf, size = 2, type = .F32}}
+	cmd_idx, ciok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert       = MOCK_VERT,
+		frag       = MOCK_FRAG,
+		attributes = attrs[:],
+		elements   = el1,
+	})
+	testing.expect(t, ciok)
+	testing.expect(t, oregl.draw(ctx, cmd_idx))
+	vao_after_draw := ctx.current_vao
+	testing.expect(t, vao_after_draw != 0 && vao_after_draw != ctx.empty_vao)
+
+	testing.expect(t, oregl.elements_subdata(ctx, el1, slice.to_bytes([]u16{0, 1, 2})))
+	testing.expect_value(t, ctx.current_vao, ctx.empty_vao)
+
+	el_override_args := oregl.Draw_Args{elements = el2}
+	testing.expect(t, oregl.draw(ctx, cmd_idx, &el_override_args))
+	testing.expect(t, oregl.draw(ctx, cmd_idx))
+
+	inst0 := oregl.Draw_Args{instances = i32(0)}
+	draws_before := ms.draw_elements_calls + ms.draw_instanced_calls
+	testing.expect(t, oregl.draw(ctx, cmd_idx, &inst0))
+	testing.expect_value(t, ms.draw_elements_calls + ms.draw_instanced_calls, draws_before)
+
+	batch_draws_before := ms.draw_elements_calls
+	testing.expect(t, oregl.draw_batch_count(ctx, cmd_idx, 5))
+	testing.expect_value(t, ms.draw_elements_calls, batch_draws_before + 5)
+
+	tex, tok := oregl.texture_create(ctx, oregl.Texture_Desc{target = .Tex_3D, width = 4, height = 4, depth = 2, format = .RGBA8})
+	testing.expect(t, tok)
+	tw, th, td := oregl.texture_dimensions(ctx, tex)
+	testing.expect(t, tw == 4 && th == 4 && td == 2)
+	many_u: [40]oregl.Uniform_Binding
+	for i in 0 ..< len(many_u) {
+		many_u[i] = oregl.Uniform_Binding{name = "u_tex", value = tex}
+	}
+	many_args := oregl.Draw_Args{uniforms = many_u[:]}
+	testing.expect(t, oregl.draw(ctx, cmd_idx, &many_args))
+	for i in 0 ..< int(ctx.limits.max_texture_units) {
+		testing.expect_value(t, ctx.texture_units[i].bind_count, 0)
+	}
+
+	stack_arr := [2]f32{1.0, 2.0}
+	arr_u := [1]oregl.Uniform_Binding{{name = "u_arr", value = stack_arr[:]}}
+	arr_cmd, acok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, uniforms = arr_u[:], count = 3})
+	testing.expect(t, acok)
+	stack_arr[0] = 99.0
+	if cres, cok := oregl.pool_get(&ctx.commands, oregl.Handle(arr_cmd)); cok {
+		if cloned, is_f32 := cres.uniforms[0].value.([]f32); is_f32 {
+			testing.expect_value(t, cloned[0], f32(1.0))
+		} else {
+			testing.expect(t, false, "expected cloned []f32 uniform")
+		}
+	}
+
+	ws_vert := "\n  #version 300 es\nin vec2 a_pos;\nvoid main(){gl_Position=vec4(a_pos,0.0,1.0);}\n"
+	wgl_src := oregl.prepare_shader_source(ws_vert, .WebGL2, context.allocator)
+	defer delete(wgl_src)
+	testing.expect(t, strings.has_prefix(wgl_src, "#version 300 es"))
+
+	no_ver_frag := "uniform sampler3D u_vol; out vec4 o_c; void main(){o_c=vec4(1.0);}"
+	wgl_hdr := oregl.prepare_shader_source(no_ver_frag, .WebGL2, context.allocator)
+	defer delete(wgl_hdr)
+	testing.expect(t, strings.contains(wgl_hdr, "precision highp sampler3D;"))
+	testing.expect(t, strings.contains(wgl_hdr, "precision highp isampler2D;"))
+
+	inline_prec := "#version 300 es\nprecision highp float; out vec4 o_c;\nvoid main(){o_c=vec4(1.0);}"
+	gl33_src := oregl.prepare_shader_source(inline_prec, .OpenGL, context.allocator)
+	defer delete(gl33_src)
+	testing.expect(t, strings.contains(gl33_src, "out vec4 o_c;"))
+	testing.expect(t, !strings.contains(gl33_src, "precision highp float;"))
+
+	vert_scope, vsok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, count = 3})
+	frag_cmd, fcok := oregl.command_create(ctx, oregl.Command_Desc{frag = MOCK_FRAG})
+	testing.expect(t, vsok && fcok)
+	testing.expect(t, oregl.scope_begin(ctx, vert_scope))
+	testing.expect(t, oregl.draw(ctx, frag_cmd))
+	oregl.scope_end(ctx)
+
+	prof_scope, psok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		profile = true,
+	})
+	testing.expect(t, psok)
+	ms.mock_query_available = true
+	ms.mock_query_result_u64 = 50_000
+	testing.expect(t, oregl.scope_begin(ctx, prof_scope))
+	testing.expect(t, oregl.draw_scoped(ctx))
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	testing.expect(t, oregl.draw_scoped(ctx))
+	oregl.scope_end(ctx)
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	pst := oregl.command_stats(ctx, prof_scope)
+	testing.expect_value(t, pst.gpu_samples, u64(1))
+	testing.expect_value(t, pst.gpu_time_ns, u64(100_000))
+	testing.expect_value(t, pst.draw_count, u64(1))
+
+	active_q, aqok := oregl.query_create(ctx, .Time_Elapsed)
+	testing.expect(t, aqok)
+	end_q_before := ms.end_query_calls
+	testing.expect(t, oregl.query_begin(ctx, active_q))
+	oregl.query_destroy(ctx, active_q)
+	testing.expect_value(t, ms.end_query_calls, end_q_before + 1)
+
+	tb, tbok := oregl.transient_buffer_create(ctx, 128)
+	testing.expect(t, tbok)
+	_, off1, a1ok := oregl.transient_alloc(ctx, &tb, []byte{1, 2, 3, 4}, 12)
+	_, off2, a2ok := oregl.transient_alloc(ctx, &tb, []byte{1, 2, 3, 4}, 12)
+	testing.expect(t, a1ok && a2ok)
+	testing.expect_value(t, off1, uintptr(0))
+	testing.expect_value(t, off2, uintptr(12))
+	oregl.transient_destroy(ctx, &tb)
+
+	zero_tf: oregl.TF_Ping_Pong
+	prog_count_before := ctx.stats.program_count
+	oregl.tf_ping_pong_destroy(ctx, &zero_tf)
+	testing.expect_value(t, ctx.stats.program_count, prog_count_before)
+
+	fb_small, fsok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 64, height = 32, color_format = .RGBA8})
+	testing.expect(t, fsok)
+	custom_vp_scope, cvok := oregl.command_create(ctx, oregl.Command_Desc{
+		state = oregl.State_Overrides{
+			viewport       = oregl.viewport_state(10, 10, 100, 100),
+			scissor        = oregl.scissor_state(10, 10, 100, 100, true),
+			polygon_offset = oregl.polygon_offset_state(true, 1.0, 1.0),
+			sample         = oregl.sample_state(false, false, 1.0, false),
+		},
+	})
+	fbo_cmd, fbok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		state = oregl.State_Overrides{framebuffer = fb_small},
+	})
+	testing.expect(t, cvok && fbok)
+	testing.expect(t, oregl.scope_begin(ctx, custom_vp_scope))
+	testing.expect(t, oregl.draw(ctx, fbo_cmd))
+	testing.expect_value(t, ctx.current_state.viewport.w, i32(64))
+	testing.expect_value(t, ctx.current_state.viewport.h, i32(32))
+	testing.expect_value(t, ctx.current_state.scissor.box.w, i32(64))
+	testing.expect_value(t, ctx.current_state.scissor.box.h, i32(32))
+	oregl.scope_end(ctx)
+
+	_ = oregl.viewport_full_fb()
+	rb, rbok := oregl.renderbuffer_create(ctx, oregl.Renderbuffer_Desc{width = 16, height = 8, format = .Depth24})
+	testing.expect(t, rbok)
+	rw, rh := oregl.renderbuffer_size(ctx, rb)
+	testing.expect(t, rw == 16 && rh == 8)
+	cube, cbok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{radius = 32, depth = false, stencil = true})
+	testing.expect(t, cbok)
+	testing.expect_value(t, oregl.framebuffer_cube_radius(ctx, cube), i32(32))
+
+	oregl.framebuffer_cube_destroy(ctx, cube)
+	oregl.renderbuffer_destroy(ctx, rb)
+	oregl.command_destroy(ctx, fbo_cmd)
+	oregl.command_destroy(ctx, custom_vp_scope)
+	oregl.framebuffer_destroy(ctx, fb_small)
+	oregl.command_destroy(ctx, prof_scope)
+	oregl.command_destroy(ctx, frag_cmd)
+	oregl.command_destroy(ctx, vert_scope)
+	oregl.command_destroy(ctx, arr_cmd)
+	oregl.texture_destroy(ctx, tex)
+	oregl.command_destroy(ctx, cmd_idx)
+	oregl.elements_destroy(ctx, el2)
+	oregl.elements_destroy(ctx, el1)
+	oregl.buffer_destroy(ctx, vbuf)
 	oregl.destroy(ctx)
 }

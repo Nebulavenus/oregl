@@ -1,20 +1,23 @@
 package oregl
 
 import "base:runtime"
+import "core:fmt"
+import "core:strconv"
 import "core:strings"
 
 Program_Entry :: struct {
-	alive:          bool,
-	ref_count:      int,
-	gl_id:          u32,
-	vert_src:       string,
-	frag_src:       string,
-	defines:        []Shader_Define,
-	tf_varyings:    []string,
-	tf_mode:        Transform_Feedback_Mode,
-	uniform_locs:   map[string]i32,
-	attrib_locs:    map[string]i32,
-	ubo_indices:    map[string]i32,
+	alive:              bool,
+	ref_count:          int,
+	gl_id:              u32,
+	vert_src:           string,
+	frag_src:           string,
+	defines:            []Shader_Define,
+	tf_varyings:        []string,
+	tf_mode:            Transform_Feedback_Mode,
+	uniform_locs:       map[string]i32,
+	uniform_array_lens: map[string]i32,
+	attrib_locs:        map[string]i32,
+	ubo_indices:        map[string]i32,
 }
 
 write_shader_defines :: proc(b: ^strings.Builder, defines: []Shader_Define) {
@@ -43,7 +46,7 @@ prepare_shader_source :: proc(
 
 	if backend_kind == .WebGL2 {
 		if has_version && len(defines) == 0 {
-			return strings.clone(src, allocator)
+			return strings.clone(trimmed, allocator)
 		}
 		b := strings.builder_make(allocator)
 		if has_version {
@@ -60,7 +63,7 @@ prepare_shader_source :: proc(
 		} else {
 			strings.write_string(&b, "#version 300 es\n")
 			write_shader_defines(&b, defines)
-			strings.write_string(&b, "precision highp float;\nprecision highp int;\n")
+			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\n")
 			strings.write_string(&b, src)
 		}
 		return strings.to_string(b)
@@ -82,11 +85,24 @@ prepare_shader_source :: proc(
 
 	it := rest
 	for line in strings.split_lines_iterator(&it) {
-		lt := strings.trim_left_space(line)
-		if strings.has_prefix(lt, "precision ") && strings.has_suffix(strings.trim_right_space(lt), ";") {
+		cur := line
+		stripped_any := false
+		for {
+			lt := strings.trim_left_space(cur)
+			if !(strings.has_prefix(lt, "precision ") || strings.has_prefix(lt, "precision\t")) {
+				break
+			}
+			semi := strings.index_byte(lt, ';')
+			if semi < 0 {
+				break
+			}
+			cur = lt[semi + 1:]
+			stripped_any = true
+		}
+		if stripped_any && len(strings.trim_space(cur)) == 0 {
 			continue
 		}
-		strings.write_string(&b, line)
+		strings.write_string(&b, cur)
 		strings.write_byte(&b, '\n')
 	}
 
@@ -244,9 +260,10 @@ program_acquire :: proc(
 		defines      = cloned_defines,
 		tf_varyings  = cloned_varyings,
 		tf_mode      = tf_mode,
-		uniform_locs = make(map[string]i32, 16, ctx.allocator),
-		attrib_locs  = make(map[string]i32, 8, ctx.allocator),
-		ubo_indices  = make(map[string]i32, 4, ctx.allocator),
+		uniform_locs       = make(map[string]i32, 16, ctx.allocator),
+		uniform_array_lens = make(map[string]i32, 8, ctx.allocator),
+		attrib_locs        = make(map[string]i32, 8, ctx.allocator),
+		ubo_indices        = make(map[string]i32, 4, ctx.allocator),
 	}
 
 	ctx.stats.program_count += 1
@@ -267,6 +284,10 @@ clear_program_location_maps :: proc(ctx: ^Context, entry: ^Program_Entry) {
 		delete(k, ctx.allocator)
 	}
 	runtime.clear_map(&entry.uniform_locs)
+	for k in entry.uniform_array_lens {
+		delete(k, ctx.allocator)
+	}
+	runtime.clear_map(&entry.uniform_array_lens)
 	for k in entry.attrib_locs {
 		delete(k, ctx.allocator)
 	}
@@ -319,6 +340,7 @@ destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	}
 	clear_program_location_maps(ctx, entry)
 	delete(entry.uniform_locs)
+	delete(entry.uniform_array_lens)
 	delete(entry.attrib_locs)
 	delete(entry.ubo_indices)
 	entry^ = {}
@@ -354,6 +376,68 @@ program_uniform_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> 
 	key := strings.clone(name, ctx.allocator)
 	entry.uniform_locs[key] = loc
 	return loc
+}
+
+program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
+	if !ctx.limits.is_webgl2 || prog_idx < 0 || prog_idx >= len(ctx.programs) {
+		return 0
+	}
+	entry := &ctx.programs[prog_idx]
+	if !entry.alive || entry.gl_id == 0 {
+		return 0
+	}
+	if cached, found := entry.uniform_array_lens[name]; found {
+		return cached
+	}
+
+	base := name
+	start_idx := 0
+	if len(name) > 2 && name[len(name) - 1] == ']' {
+		lb := strings.last_index_byte(name, '[')
+		if lb >= 0 {
+			if parsed, ok := strconv.parse_int(name[lb + 1:len(name) - 1]); ok && parsed >= 0 {
+				start_idx = parsed
+				base = name[:lb]
+			}
+		}
+	}
+
+	probe_buf: [256]byte
+	probe_loc := proc(b: ^GL_Backend, prog: u32, base_name: string, idx: int, buf: []byte) -> i32 {
+		s := fmt.bprintf(buf, "%s[%d]", base_name, idx)
+		return b.get_uniform_location(b, prog, s)
+	}
+
+	b := &ctx.backend
+	if probe_loc(b, entry.gl_id, base, start_idx, probe_buf[:]) < 0 {
+		key := strings.clone(name, ctx.allocator)
+		entry.uniform_array_lens[key] = 0
+		return 0
+	}
+
+	lo := 1
+	hi := 1
+	for hi < 4096 {
+		if probe_loc(b, entry.gl_id, base, start_idx + hi, probe_buf[:]) < 0 {
+			break
+		}
+		lo = hi + 1
+		hi *= 2
+	}
+	r := hi
+	for lo < r {
+		mid := lo + (r - lo) / 2
+		if probe_loc(b, entry.gl_id, base, start_idx + mid, probe_buf[:]) >= 0 {
+			lo = mid + 1
+		} else {
+			r = mid
+		}
+	}
+
+	count := i32(lo)
+	key := strings.clone(name, ctx.allocator)
+	entry.uniform_array_lens[key] = count
+	return count
 }
 
 program_attrib_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {

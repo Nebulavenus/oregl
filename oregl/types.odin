@@ -104,7 +104,8 @@ GL_INT            :: GL_Enum(0x1404)
 GL_UNSIGNED_INT   :: GL_Enum(0x1405)
 GL_FLOAT          :: GL_Enum(0x1406)
 GL_HALF_FLOAT     :: GL_Enum(0x140B)
-GL_UNSIGNED_INT_24_8 :: GL_Enum(0x84FA)
+GL_UNSIGNED_INT_24_8           :: GL_Enum(0x84FA)
+GL_UNSIGNED_INT_10F_11F_11F_REV :: GL_Enum(0x8C3B)
 
 GL_ARRAY_BUFFER              :: GL_Enum(0x8892)
 GL_ELEMENT_ARRAY_BUFFER      :: GL_Enum(0x8893)
@@ -172,6 +173,7 @@ GL_RGB_INTEGER     :: GL_Enum(0x8D98)
 GL_RGBA_INTEGER    :: GL_Enum(0x8D99)
 GL_DEPTH_COMPONENT :: GL_Enum(0x1902)
 GL_DEPTH_STENCIL   :: GL_Enum(0x84F9)
+GL_STENCIL_INDEX   :: GL_Enum(0x1901)
 
 GL_R8                 :: GL_Enum(0x8229)
 GL_RG8                :: GL_Enum(0x822B)
@@ -254,8 +256,9 @@ GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS :: GL_Enum(0x8B4D)
 GL_MAX_VERTEX_ATTRIBS           :: GL_Enum(0x8869)
 GL_MAX_DRAW_BUFFERS             :: GL_Enum(0x8824)
 GL_MAX_COLOR_ATTACHMENTS        :: GL_Enum(0x8CDF)
-GL_MAX_UNIFORM_BUFFER_BINDINGS  :: GL_Enum(0x8A2F)
-GL_MAX_SAMPLES                  :: GL_Enum(0x8D57)
+GL_MAX_UNIFORM_BUFFER_BINDINGS           :: GL_Enum(0x8A2F)
+GL_MAX_SAMPLES                           :: GL_Enum(0x8D57)
+GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS :: GL_Enum(0x8C8B)
 
 Backend_Kind :: enum {
 	Auto,
@@ -492,7 +495,7 @@ texture_format_info :: proc(fmt: Texture_Format) -> Format_Info {
 	case .RGBA32F:
 		return {GL_RGBA32F, GL_RGBA, GL_FLOAT, 4, 16, true, false, false, false, false}
 	case .R11F_G11F_B10F:
-		return {GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, 3, 4, true, false, false, false, false}
+		return {GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV, 3, 4, true, false, false, false, false}
 	case .R32I:
 		return {GL_R32I, GL_RED_INTEGER, GL_INT, 1, 4, false, true, false, false, false}
 	case .RG32I:
@@ -514,7 +517,7 @@ texture_format_info :: proc(fmt: Texture_Format) -> Format_Info {
 	case .Depth24_Stencil8:
 		return {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 1, 4, false, false, true, true, false}
 	case .Stencil8:
-		return {GL_STENCIL_INDEX8, GL_STENCIL, GL_UNSIGNED_BYTE, 1, 1, false, false, false, true, false}
+		return {GL_STENCIL_INDEX8, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, 1, 1, false, false, false, true, false}
 	case .ETC2_RGB8:
 		return {GL_COMPRESSED_RGB8_ETC2, GL_RGB, GL_UNSIGNED_BYTE, 3, 1, false, false, false, false, true}
 	case .ETC2_RGBA8:
@@ -799,8 +802,9 @@ Rect :: struct {
 }
 
 Scissor_State :: struct {
-	enable: bool,
-	box:    Rect,
+	enable:      bool,
+	box:         Rect,
+	use_full_fb: bool,
 }
 
 Viewport_State :: struct {
@@ -924,6 +928,7 @@ Limits :: struct {
 	max_color_attachments:     i32,
 	max_ubo_bindings:          i32,
 	max_samples:               i32,
+	max_tf_separate_attribs:   i32,
 	max_anisotropy:            f32,
 	color_buffer_float:        bool,
 	texture_float_linear:      bool,
@@ -964,10 +969,10 @@ Init_Options :: struct {
 	width:             i32,
 	height:            i32,
 	pixel_ratio:       f32,
-	antialias:         bool,
-	depth:             bool,
+	antialias:         Maybe(bool),
+	depth:             Maybe(bool),
 	stencil:           bool,
-	alpha:             bool,
+	alpha:             Maybe(bool),
 	preserve_drawing:  bool,
 	profile:           bool,
 }
