@@ -1012,7 +1012,12 @@ vec3 evalDirectLightingUnified(ivec2 px, bool useRestir, vec3 p, vec3 n, vec3 vi
 
 	float ndl = dot(n, uSunDir);
 	if (ndl > 0.0 && uSunDir.y > 0.01) {
-		vec3 jitter = normalize(uSunDir + (vec3(rand(), rand(), rand()) - 0.5) * 0.045);
+		vec3 sUp = abs(uSunDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+		vec3 sTx = normalize(cross(sUp, uSunDir));
+		vec3 sTy = cross(uSunDir, sTx);
+		float sr = sqrt(rand()) * 0.026;
+		float sa = rand() * 6.2831853;
+		vec3 jitter = normalize(uSunDir + (sTx * cos(sa) + sTy * sin(sa)) * sr);
 		Hit sh = traceScene(p + n * 0.035, jitter, true, false, 35.0);
 		if (sh.t >= 34.9) {
 			vec3 halfV = normalize(uSunDir + viewDir);
@@ -1085,8 +1090,22 @@ vec3 evalDirectLightingUnified(ivec2 px, bool useRestir, vec3 p, vec3 n, vec3 vi
 			vec3 lDir = toL / dist;
 			float lNdl = max(dot(n, lDir), 0.0);
 			if (lNdl > 0.0) {
-				float maxT = max(0.01, dist - 0.36);
-				Hit sh = traceScene(p + n * 0.035, lDir, true, false, maxT);
+				float lightRadius = min(0.20, dist * 0.28);
+				vec3 lUp = abs(lDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+				vec3 lTx = normalize(cross(lUp, lDir));
+				vec3 lTy = cross(lDir, lTx);
+				float lr = sqrt(rand()) * lightRadius;
+				float la = rand() * 6.2831853;
+				vec3 samplePos = l0.xyz + (lTx * cos(la) + lTy * sin(la)) * lr;
+				vec3 toS = samplePos - p;
+				float sDist = length(toS);
+				vec3 sDir = toS / max(sDist, 0.0001);
+				if (dot(sDir, n) <= 0.01) {
+					sDir = lDir;
+					sDist = dist;
+				}
+				float maxT = max(0.01, sDist - 0.36);
+				Hit sh = traceScene(p + n * 0.035, sDir, true, false, maxT);
 				if (sh.t >= maxT - 0.01) {
 					float atten = l1.w / (1.0 + d2 * 0.65);
 					direct += albedo * (1.0 - metal * 0.7) * l1.rgb * lNdl * atten * weightScale;
