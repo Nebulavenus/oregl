@@ -6,6 +6,7 @@ import "core:time"
 Command_Desc :: struct {
 	vert:        string,
 	frag:        string,
+	defines:     []Shader_Define,
 	tf_varyings: []string,
 	tf_mode:     Transform_Feedback_Mode,
 
@@ -129,7 +130,7 @@ free_attributes :: proc(ctx: ^Context, list: []Attribute_Desc) {
 command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bool) {
 	prog_idx := -1
 	if len(desc.vert) > 0 && len(desc.frag) > 0 {
-		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode)
+		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode, desc.defines)
 		if !ok {
 			return {}, false
 		}
@@ -155,8 +156,9 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 			return {}, false
 		}
 		vres := VAO_Resource{
-			gl_id    = gl_vao,
-			elements = desc.elements,
+			gl_id       = gl_vao,
+			elements    = desc.elements,
+			is_internal = true,
 		}
 		internal_vao = VAO_Handle(pool_alloc(&ctx.vaos, vres))
 		ctx.stats.vao_count += 1
@@ -231,6 +233,37 @@ command_stats :: proc(ctx: ^Context, handle: Command_Handle) -> Command_Stats {
 		return res.stats
 	}
 	return {}
+}
+
+restore_commands :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.commands.slots {
+		if !slot.alive {
+			continue
+		}
+		cmd := &slot.item
+		if cmd.program_idx >= 0 {
+			for u, i in cmd.uniforms {
+				if i < len(cmd.uniform_locs) {
+					cmd.uniform_locs[i] = program_uniform_location(ctx, cmd.program_idx, u.name)
+				}
+			}
+			for u, i in cmd.ubos {
+				if i < len(cmd.ubo_indices) {
+					cmd.ubo_indices[i] = program_ubo_index(ctx, cmd.program_idx, u.block_name)
+				}
+			}
+			if cmd.internal_vao.id != 0 {
+				if vres, vok := pool_get(&ctx.vaos, Handle(cmd.internal_vao)); vok {
+					gl_vao := b.create_vao(b)
+					vres.gl_id = gl_vao
+					if gl_vao != 0 {
+						configure_vao_attributes(ctx, gl_vao, cmd.program_idx, cmd.attributes, cmd.elements)
+					}
+				}
+			}
+		}
+	}
 }
 
 check_texture_feedback_loop :: proc(ctx: ^Context, tex: Texture_Handle) {

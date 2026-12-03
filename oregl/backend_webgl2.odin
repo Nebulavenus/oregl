@@ -5,6 +5,16 @@ import "base:runtime"
 import "core:strings"
 import webgl "vendor:wasm/WebGL"
 
+foreign import webgl2_raw "webgl2"
+
+@(default_calling_convention = "contextless")
+foreign webgl2_raw {
+	@(link_name = "GetSyncParameter")
+	_wgl2_get_sync_parameter :: proc(sync: webgl.Sync, pname: webgl.Enum) -> webgl.Enum ---
+	@(link_name = "GetQueryParameter")
+	_wgl2_get_query_parameter :: proc(query: webgl.Query, pname: webgl.Enum) -> u32 ---
+}
+
 WebGL2_State :: struct {
 	allocator: runtime.Allocator,
 	log_buf:   [2048]byte,
@@ -228,6 +238,16 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
 			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
 		},
+		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
+			webgl.TexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, rawptr(byte_offset))
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
+		},
+		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
+			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, rawptr(byte_offset))
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
+		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			webgl.CopyTexSubImage2D(webgl.Enum(target), level, xoffset, yoffset, x, y, w, h)
 		},
@@ -313,11 +333,66 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		blit_framebuffer = proc(b: ^GL_Backend, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1: i32, mask: u32, filter: GL_Enum) {
 			webgl.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, webgl.Enum(filter))
 		},
+		invalidate_framebuffer = proc(b: ^GL_Backend, target: GL_Enum, attachments: []GL_Enum) {
+			if len(attachments) == 0 {
+				return
+			}
+			tmp: [MAX_COLOR_ATTACHMENTS + 2]webgl.Enum
+			n := min(len(attachments), len(tmp))
+			for i in 0 ..< n {
+				tmp[i] = webgl.Enum(attachments[i])
+			}
+			webgl.InvalidateFramebuffer(webgl.Enum(target), tmp[:n])
+		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {
 			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), len(dst), raw_data(dst))
 		},
 		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
-			return false
+			webgl.BindBuffer(webgl.PIXEL_PACK_BUFFER, webgl.Buffer(pbo_id))
+			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, nil)
+			webgl.BindBuffer(webgl.PIXEL_PACK_BUFFER, 0)
+			return true
+		},
+
+		fence_sync = proc(b: ^GL_Backend) -> Sync_Id {
+			s := webgl.FenceSync(webgl.Enum(GL_SYNC_GPU_COMMANDS_COMPLETE), 0)
+			webgl.Flush()
+			return Sync_Id(u32(s))
+		},
+		client_wait_sync = proc(b: ^GL_Backend, id: Sync_Id, timeout_ns: u64) -> bool {
+			if id == 0 {
+				return true
+			}
+			sync := webgl.Sync(u32(id))
+			webgl.ClientWaitSync(sync, 0, 0)
+			status := _wgl2_get_sync_parameter(sync, webgl.SYNC_STATUS)
+			return status == webgl.SIGNALED
+		},
+		delete_sync = proc(b: ^GL_Backend, id: Sync_Id) {
+			if id != 0 {
+				webgl.DeleteSync(webgl.Sync(u32(id)))
+			}
+		},
+
+		create_query = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateQuery())
+		},
+		delete_query = proc(b: ^GL_Backend, id: u32) {
+			if id != 0 {
+				webgl.DeleteQuery(webgl.Query(id))
+			}
+		},
+		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			webgl.BeginQuery(webgl.Enum(target), webgl.Query(id))
+		},
+		end_query = proc(b: ^GL_Backend, target: GL_Enum) {
+			webgl.EndQuery(webgl.Enum(target))
+		},
+		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
+			return _wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT_AVAILABLE)) != 0
+		},
+		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
+			return _wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT))
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {

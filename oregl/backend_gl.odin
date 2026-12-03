@@ -266,6 +266,16 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
 			gl.TexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), u32(pixel_type), data)
 		},
+		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
+			gl.TexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), u32(pixel_type), rawptr(byte_offset))
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
+		},
+		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
+			gl.TexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), u32(pixel_type), rawptr(byte_offset))
+			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
+		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			gl.CopyTexSubImage2D(u32(target), level, xoffset, yoffset, x, y, w, h)
 		},
@@ -359,6 +369,17 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		blit_framebuffer = proc(b: ^GL_Backend, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1: i32, mask: u32, filter: GL_Enum) {
 			gl.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, u32(filter))
 		},
+		invalidate_framebuffer = proc(b: ^GL_Backend, target: GL_Enum, attachments: []GL_Enum) {
+			if gl.impl_InvalidateFramebuffer == nil || len(attachments) == 0 {
+				return
+			}
+			tmp: [MAX_COLOR_ATTACHMENTS + 2]u32
+			n := min(len(attachments), len(tmp))
+			for i in 0 ..< n {
+				tmp[i] = u32(attachments[i])
+			}
+			gl.InvalidateFramebuffer(u32(target), i32(n), &tmp[0])
+		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {
 			if len(dst) > 0 {
 				gl.ReadPixels(x, y, w, h, u32(fmt), u32(pixel_type), raw_data(dst))
@@ -369,6 +390,54 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.ReadPixels(x, y, w, h, u32(fmt), u32(pixel_type), nil)
 			gl.BindBuffer(gl.PIXEL_PACK_BUFFER, 0)
 			return true
+		},
+
+		fence_sync = proc(b: ^GL_Backend) -> Sync_Id {
+			s := gl.FenceSync(u32(GL_SYNC_GPU_COMMANDS_COMPLETE), 0)
+			gl.Flush()
+			return Sync_Id(uintptr(s))
+		},
+		client_wait_sync = proc(b: ^GL_Backend, id: Sync_Id, timeout_ns: u64) -> bool {
+			if id == 0 {
+				return true
+			}
+			res := gl.ClientWaitSync(gl.sync_t(uintptr(id)), GL_SYNC_FLUSH_COMMANDS_BIT, timeout_ns)
+			return res == u32(GL_ALREADY_SIGNALED) || res == u32(GL_CONDITION_SATISFIED)
+		},
+		delete_sync = proc(b: ^GL_Backend, id: Sync_Id) {
+			if id != 0 {
+				gl.DeleteSync(gl.sync_t(uintptr(id)))
+			}
+		},
+
+		create_query = proc(b: ^GL_Backend) -> u32 {
+			id: u32
+			gl.GenQueries(1, &id)
+			return id
+		},
+		delete_query = proc(b: ^GL_Backend, id: u32) {
+			if id != 0 {
+				v := id
+				gl.DeleteQueries(1, &v)
+			}
+		},
+		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			t := target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE ? GL_ANY_SAMPLES_PASSED : target
+			gl.BeginQuery(u32(t), id)
+		},
+		end_query = proc(b: ^GL_Backend, target: GL_Enum) {
+			t := target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE ? GL_ANY_SAMPLES_PASSED : target
+			gl.EndQuery(u32(t))
+		},
+		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
+			val: u32
+			gl.GetQueryObjectuiv(id, u32(GL_QUERY_RESULT_AVAILABLE), &val)
+			return val != 0
+		},
+		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
+			val: u32
+			gl.GetQueryObjectuiv(id, u32(GL_QUERY_RESULT), &val)
+			return val
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {

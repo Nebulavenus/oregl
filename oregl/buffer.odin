@@ -3,17 +3,20 @@ package oregl
 import "core:slice"
 
 Buffer_Resource :: struct {
-	gl_id:  u32,
-	target: Buffer_Target,
-	usage:  Buffer_Usage,
-	size:   int,
+	gl_id:      u32,
+	target:     Buffer_Target,
+	usage:      Buffer_Usage,
+	size:       int,
+	persistent: bool,
+	cpu_data:   []byte,
 }
 
 Buffer_Desc :: struct {
-	target: Buffer_Target,
-	usage:  Buffer_Usage,
-	size:   int,
-	data:   []byte,
+	target:     Buffer_Target,
+	usage:      Buffer_Usage,
+	size:       int,
+	data:       []byte,
+	persistent: bool,
 }
 
 Elements_Resource :: struct {
@@ -23,6 +26,8 @@ Elements_Resource :: struct {
 	primitive:  Primitive,
 	count:      i32,
 	size:       int,
+	persistent: bool,
+	cpu_data:   []byte,
 }
 
 Elements_Desc :: struct {
@@ -31,6 +36,14 @@ Elements_Desc :: struct {
 	primitive:  Primitive,
 	count:      i32,
 	data:       []byte,
+	persistent: bool,
+}
+
+Transient_Buffer :: struct {
+	buffer:   Buffer_Handle,
+	target:   Buffer_Target,
+	capacity: int,
+	offset:   int,
 }
 
 buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool) {
@@ -60,11 +73,21 @@ buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool)
 	}
 	b.bind_buffer(b, gl_target, 0)
 
+	cpu_copy: []byte
+	if desc.persistent && byte_size > 0 {
+		cpu_copy = make([]byte, byte_size, ctx.allocator)
+		if len(desc.data) > 0 {
+			copy(cpu_copy[:len(desc.data)], desc.data)
+		}
+	}
+
 	res := Buffer_Resource{
-		gl_id  = gl_id,
-		target = desc.target,
-		usage  = desc.usage,
-		size   = byte_size,
+		gl_id      = gl_id,
+		target     = desc.target,
+		usage      = desc.usage,
+		size       = byte_size,
+		persistent = desc.persistent,
+		cpu_data   = cpu_copy,
 	}
 	h := Buffer_Handle(pool_alloc(&ctx.buffers, res))
 	ctx.stats.buffer_count += 1
@@ -103,6 +126,16 @@ buffer_update :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, usage:
 
 	ctx.stats.buffer_bytes += len(data) - res.size
 	res.size = len(data)
+	if res.persistent {
+		if len(res.cpu_data) > 0 {
+			delete(res.cpu_data, ctx.allocator)
+			res.cpu_data = nil
+		}
+		if len(data) > 0 {
+			res.cpu_data = make([]byte, len(data), ctx.allocator)
+			copy(res.cpu_data, data)
+		}
+	}
 	return true
 }
 
@@ -124,6 +157,9 @@ buffer_subdata :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, byte_
 	b.bind_buffer(b, gl_target, res.gl_id)
 	b.buffer_sub_data(b, gl_target, byte_offset, len(data), raw_data(data))
 	b.bind_buffer(b, gl_target, 0)
+	if res.persistent && len(res.cpu_data) >= int(byte_offset) + len(data) {
+		copy(res.cpu_data[int(byte_offset):int(byte_offset) + len(data)], data)
+	}
 	return true
 }
 
@@ -189,6 +225,9 @@ buffer_destroy :: proc(ctx: ^Context, handle: Buffer_Handle) {
 	if res.gl_id != 0 {
 		ctx.backend.delete_buffer(&ctx.backend, res.gl_id)
 	}
+	if len(res.cpu_data) > 0 {
+		delete(res.cpu_data, ctx.allocator)
+	}
 	ctx.stats.buffer_count -= 1
 	ctx.stats.buffer_bytes -= res.size
 }
@@ -219,6 +258,14 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 	}
 	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
 
+	cpu_copy: []byte
+	if desc.persistent && byte_size > 0 {
+		cpu_copy = make([]byte, byte_size, ctx.allocator)
+		if len(desc.data) > 0 {
+			copy(cpu_copy[:len(desc.data)], desc.data)
+		}
+	}
+
 	res := Elements_Resource{
 		gl_id      = gl_id,
 		usage      = desc.usage,
@@ -226,6 +273,8 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 		primitive  = desc.primitive,
 		count      = count,
 		size       = byte_size,
+		persistent = desc.persistent,
+		cpu_data   = cpu_copy,
 	}
 	h := Elements_Handle(pool_alloc(&ctx.elements, res))
 	ctx.stats.elements_count += 1
@@ -286,6 +335,16 @@ elements_update :: proc(
 	ctx.stats.buffer_bytes += len(data) - res.size
 	res.size = len(data)
 	res.count = new_count
+	if res.persistent {
+		if len(res.cpu_data) > 0 {
+			delete(res.cpu_data, ctx.allocator)
+			res.cpu_data = nil
+		}
+		if len(data) > 0 {
+			res.cpu_data = make([]byte, len(data), ctx.allocator)
+			copy(res.cpu_data, data)
+		}
+	}
 	return true
 }
 
@@ -305,6 +364,9 @@ elements_subdata :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, b
 	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, res.gl_id)
 	b.buffer_sub_data(b, GL_ELEMENT_ARRAY_BUFFER, byte_offset, len(data), raw_data(data))
 	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+	if res.persistent && len(res.cpu_data) >= int(byte_offset) + len(data) {
+		copy(res.cpu_data[int(byte_offset):int(byte_offset) + len(data)], data)
+	}
 	return true
 }
 
@@ -316,6 +378,112 @@ elements_destroy :: proc(ctx: ^Context, handle: Elements_Handle) {
 	if res.gl_id != 0 {
 		ctx.backend.delete_buffer(&ctx.backend, res.gl_id)
 	}
+	if len(res.cpu_data) > 0 {
+		delete(res.cpu_data, ctx.allocator)
+	}
 	ctx.stats.elements_count -= 1
 	ctx.stats.buffer_bytes -= res.size
+}
+
+transient_buffer_create :: proc(ctx: ^Context, capacity_bytes: int, target: Buffer_Target = .Array) -> (Transient_Buffer, bool) {
+	if capacity_bytes <= 0 {
+		return {}, false
+	}
+	buf, ok := buffer_create(ctx, Buffer_Desc{
+		target = target,
+		usage  = .Stream_Draw,
+		size   = capacity_bytes,
+	})
+	if !ok {
+		return {}, false
+	}
+	return Transient_Buffer{
+		buffer   = buf,
+		target   = target,
+		capacity = capacity_bytes,
+		offset   = 0,
+	}, true
+}
+
+transient_alloc :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []byte, align: int = 16) -> (Buffer_Handle, uintptr, bool) {
+	if tb == nil || tb.buffer.id == 0 || len(data) == 0 {
+		return {}, 0, false
+	}
+	a := align > 1 ? align : 1
+	aligned_off := (tb.offset + a - 1) & ~(a - 1)
+	if aligned_off + len(data) > tb.capacity {
+		set_error(ctx, "transient_buffer capacity exceeded")
+		return {}, 0, false
+	}
+	if !buffer_subdata(ctx, tb.buffer, data, uintptr(aligned_off)) {
+		return {}, 0, false
+	}
+	tb.offset = aligned_off + len(data)
+	return tb.buffer, uintptr(aligned_off), true
+}
+
+transient_alloc_slice :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []$T, align: int = 16) -> (Buffer_Handle, uintptr, bool) {
+	return transient_alloc(ctx, tb, slice.to_bytes(data), align)
+}
+
+transient_reset :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
+	if tb == nil || tb.buffer.id == 0 {
+		return
+	}
+	res, ok := pool_get(&ctx.buffers, Handle(tb.buffer))
+	if ok {
+		b := &ctx.backend
+		gl_target := buffer_target_to_gl(res.target)
+		b.bind_buffer(b, gl_target, res.gl_id)
+		b.buffer_data(b, gl_target, tb.capacity, nil, GL_STREAM_DRAW)
+		b.bind_buffer(b, gl_target, 0)
+	}
+	tb.offset = 0
+}
+
+transient_destroy :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
+	if tb == nil {
+		return
+	}
+	if tb.buffer.id != 0 {
+		buffer_destroy(ctx, tb.buffer)
+	}
+	tb^ = {}
+}
+
+restore_buffers_and_elements :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.buffers.slots {
+		if !slot.alive {
+			continue
+		}
+		buf := &slot.item
+		gl_id := b.create_buffer(b)
+		buf.gl_id = gl_id
+		if gl_id == 0 {
+			continue
+		}
+		gl_target := buffer_target_to_gl(buf.target)
+		gl_usage := buffer_usage_to_gl(buf.usage)
+		b.bind_buffer(b, gl_target, gl_id)
+		data_ptr := (buf.persistent && len(buf.cpu_data) > 0) ? raw_data(buf.cpu_data) : nil
+		b.buffer_data(b, gl_target, buf.size, data_ptr, gl_usage)
+		b.bind_buffer(b, gl_target, 0)
+	}
+
+	for &slot in ctx.elements.slots {
+		if !slot.alive {
+			continue
+		}
+		el := &slot.item
+		gl_id := b.create_buffer(b)
+		el.gl_id = gl_id
+		if gl_id == 0 {
+			continue
+		}
+		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, gl_id)
+		data_ptr := (el.persistent && len(el.cpu_data) > 0) ? raw_data(el.cpu_data) : nil
+		b.buffer_data(b, GL_ELEMENT_ARRAY_BUFFER, el.size, data_ptr, buffer_usage_to_gl(el.usage))
+		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+	}
 }

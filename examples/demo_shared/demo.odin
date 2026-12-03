@@ -453,11 +453,45 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 	defer oregl.reduction_destroy(ctx, &red)
 
 	sum_vec, ok4 := oregl.reduction_run(ctx, &red, oregl.ping_pong_read_texture(ctx, &pp, 0))
+
+	pbo_ok := false
+	if arb, arb_ok := oregl.async_readback_create(ctx, 1, 1, .RGBA32F); arb_ok {
+		defer oregl.async_readback_destroy(ctx, &arb)
+		last_fb := red.levels[len(red.levels) - 1]
+		if oregl.async_readback_begin(ctx, &arb, last_fb) {
+			f := oregl.fence_create(ctx)
+			_ = oregl.fence_wait(ctx, f)
+			oregl.fence_destroy(ctx, f)
+			pbo_vec: [4]f32
+			if oregl.async_readback_poll(ctx, &arb, slice.to_bytes(pbo_vec[:])) || oregl.async_readback_read(ctx, &arb, slice.to_bytes(pbo_vec[:])) {
+				pbo_ok = abs(pbo_vec[0] - sum_vec[0]) < 0.01 && abs(pbo_vec[1] - sum_vec[1]) < 0.01
+			}
+		}
+	}
+
+	unpack_ok := false
+	unpack_seed := [1][4]f32{{6.25, 0.0, 0.0, 1.0}}
+	if upbo, upok := oregl.buffer_create_slice(ctx, unpack_seed[:], .Pixel_Unpack, .Static_Draw); upok {
+		defer oregl.buffer_destroy(ctx, upbo)
+		if utex, utok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 1, height = 1, format = .RGBA32F, min_filter = .Nearest, mag_filter = .Nearest}); utok {
+			defer oregl.texture_destroy(ctx, utex)
+			if oregl.texture_subimage_from_buffer(ctx, utex, upbo, 0, 0, 0, 1, 1) {
+				if ufb, ufb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 1, height = 1, colors = {{texture = utex}}}); ufb_ok {
+					defer oregl.framebuffer_destroy(ctx, ufb)
+					u_read: [4]f32
+					if oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = ufb, format = .RGBA32F}, slice.to_bytes(u_read[:])) {
+						unpack_ok = abs(u_read[0] - 6.25) < 0.01
+					}
+				}
+			}
+		}
+	}
+
 	gl_err = u32(oregl.get_error(ctx))
 	reduced_sum = sum_vec[0]
 	expected_r := f32(16) * (1.0 + 4.0 * 0.5)
 	expected_g := f32(16) * (2.0 + 4.0 * 1.0)
 	ok_r := abs(sum_vec[0] - expected_r) < 0.01
 	ok_g := abs(sum_vec[1] - expected_g) < 0.01
-	return ok4 && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
+	return ok4 && pbo_ok && unpack_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
 }

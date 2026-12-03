@@ -16,6 +16,8 @@ Mock_Backend_State :: struct {
 	live_vaos:           int,
 	live_shaders:        int,
 	live_programs:       int,
+	live_syncs:          int,
+	live_queries:        int,
 	enable_calls:        int,
 	disable_calls:       int,
 	viewport_calls:      int,
@@ -33,9 +35,13 @@ Mock_Backend_State :: struct {
 	copy_tex_calls:      int,
 	compressed_tex_calls: int,
 	pbo_read_calls:      int,
+	pbo_unpack_calls:    int,
+	invalidate_calls:    int,
 	tf_begin_calls:      int,
 	tf_end_calls:        int,
 	vao_create_calls:    int,
+	mock_sync_ready:     bool,
+	mock_query_result:   u32,
 	last_program:        u32,
 	last_fbo:            u32,
 	last_vao:            u32,
@@ -62,6 +68,8 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.width = opts.width > 0 ? opts.width : 800
 	state.height = opts.height > 0 ? opts.height : 600
 	state.next_id = 1
+	state.mock_sync_ready = true
+	state.mock_query_result = 1
 	state.enabled_caps = make(map[GL_Enum]bool, 16, allocator)
 
 	return GL_Backend{
@@ -218,6 +226,12 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
+		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			(cast(^Mock_Backend_State)b.data).pbo_unpack_calls += 1
+		},
+		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			(cast(^Mock_Backend_State)b.data).pbo_unpack_calls += 1
+		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			(cast(^Mock_Backend_State)b.data).copy_tex_calls += 1
 		},
@@ -297,10 +311,53 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			s.blit_calls += 1
 		},
+		invalidate_framebuffer = proc(b: ^GL_Backend, target: GL_Enum, attachments: []GL_Enum) {
+			(cast(^Mock_Backend_State)b.data).invalidate_calls += 1
+		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {},
 		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
 			(cast(^Mock_Backend_State)b.data).pbo_read_calls += 1
 			return true
+		},
+
+		fence_sync = proc(b: ^GL_Backend) -> Sync_Id {
+			s := cast(^Mock_Backend_State)b.data
+			id := s.next_id
+			s.next_id += 1
+			s.live_syncs += 1
+			return Sync_Id(id)
+		},
+		client_wait_sync = proc(b: ^GL_Backend, id: Sync_Id, timeout_ns: u64) -> bool {
+			s := cast(^Mock_Backend_State)b.data
+			return s.mock_sync_ready
+		},
+		delete_sync = proc(b: ^GL_Backend, id: Sync_Id) {
+			s := cast(^Mock_Backend_State)b.data
+			if id != 0 {
+				s.live_syncs -= 1
+			}
+		},
+
+		create_query = proc(b: ^GL_Backend) -> u32 {
+			s := cast(^Mock_Backend_State)b.data
+			id := s.next_id
+			s.next_id += 1
+			s.live_queries += 1
+			return id
+		},
+		delete_query = proc(b: ^GL_Backend, id: u32) {
+			s := cast(^Mock_Backend_State)b.data
+			if id != 0 {
+				s.live_queries -= 1
+			}
+		},
+		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {},
+		end_query = proc(b: ^GL_Backend, target: GL_Enum) {},
+		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
+			return true
+		},
+		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
+			return (cast(^Mock_Backend_State)b.data).mock_query_result
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {

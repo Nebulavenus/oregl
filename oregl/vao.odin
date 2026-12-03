@@ -1,12 +1,14 @@
 package oregl
 
 VAO_Resource :: struct {
-	gl_id:     u32,
-	elements:  Elements_Handle,
-	primitive: Maybe(Primitive),
-	count:     Maybe(i32),
-	offset:    Maybe(i32),
-	instances: Maybe(i32),
+	gl_id:      u32,
+	elements:   Elements_Handle,
+	attributes: []Attribute_Desc,
+	primitive:  Maybe(Primitive),
+	count:      Maybe(i32),
+	offset:     Maybe(i32),
+	instances:  Maybe(i32),
+	is_internal: bool,
 }
 
 VAO_Desc :: struct {
@@ -155,16 +157,31 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	}
 
 	res := VAO_Resource{
-		gl_id     = gl_id,
-		elements  = desc.elements,
-		primitive = desc.primitive,
-		count     = desc.count,
-		offset    = desc.offset,
-		instances = desc.instances,
+		gl_id      = gl_id,
+		elements   = desc.elements,
+		attributes = clone_attributes(ctx, desc.attributes),
+		primitive  = desc.primitive,
+		count      = desc.count,
+		offset     = desc.offset,
+		instances  = desc.instances,
 	}
 	handle := VAO_Handle(pool_alloc(&ctx.vaos, res))
 	ctx.stats.vao_count += 1
 	return handle, true
+}
+
+restore_vaos :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.vaos.slots {
+		if !slot.alive || slot.item.is_internal {
+			continue
+		}
+		gl_id := b.create_vao(b)
+		slot.item.gl_id = gl_id
+		if gl_id != 0 {
+			configure_vao_attributes(ctx, gl_id, -1, slot.item.attributes, slot.item.elements)
+		}
+	}
 }
 
 vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle) {
@@ -178,5 +195,6 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle) {
 	if res.gl_id != 0 {
 		ctx.backend.delete_vao(&ctx.backend, res.gl_id)
 	}
+	free_attributes(ctx, res.attributes)
 	ctx.stats.vao_count -= 1
 }

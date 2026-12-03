@@ -51,9 +51,15 @@ Framebuffer_Resource :: struct {
 	color_textures:  [MAX_COLOR_ATTACHMENTS]Texture_Handle,
 	color_rbs:       [MAX_COLOR_ATTACHMENTS]Renderbuffer_Handle,
 	color_owned:     [MAX_COLOR_ATTACHMENTS]bool,
+	color_levels:    [MAX_COLOR_ATTACHMENTS]i32,
+	color_layers:    [MAX_COLOR_ATTACHMENTS]i32,
+	color_faces:     [MAX_COLOR_ATTACHMENTS]i32,
 	draw_bufs:       [MAX_COLOR_ATTACHMENTS]GL_Enum,
 	depth_texture:   Texture_Handle,
 	depth_rb:        Renderbuffer_Handle,
+	depth_level:     i32,
+	depth_layer:     i32,
+	depth_face:      i32,
 	depth_owned:     bool,
 	has_depth:       bool,
 	has_stencil:     bool,
@@ -236,6 +242,9 @@ framebuffer_create :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Framebuffe
 				}
 				texture_inc_ref(ctx, att.texture)
 				res.color_textures[i] = att.texture
+				res.color_levels[i] = att.level
+				res.color_layers[i] = att.layer
+				res.color_faces[i] = att.face
 				res.color_owned[i] = false
 			} else if att.renderbuffer.id != 0 {
 				rb, rok := pool_get(&ctx.renderbuffers, Handle(att.renderbuffer))
@@ -297,6 +306,9 @@ framebuffer_create :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Framebuffe
 			if attach_texture_to_fbo(ctx, att_enum, desc.depth_attachment.texture, desc.depth_attachment.level, desc.depth_attachment.layer, desc.depth_attachment.face) {
 				texture_inc_ref(ctx, desc.depth_attachment.texture)
 				res.depth_texture = desc.depth_attachment.texture
+				res.depth_level = desc.depth_attachment.level
+				res.depth_layer = desc.depth_attachment.layer
+				res.depth_face = desc.depth_attachment.face
 				res.depth_owned = false
 				res.has_depth = true
 				res.has_stencil = desc.stencil
@@ -719,4 +731,73 @@ framebuffer_cube_destroy :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle) {
 	if res.depth_rb.id != 0 {
 		renderbuffer_destroy(ctx, res.depth_rb)
 	}
+}
+
+restore_renderbuffers :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.renderbuffers.slots {
+		if !slot.alive {
+			continue
+		}
+		rb := &slot.item
+		gl_id := b.create_renderbuffer(b)
+		rb.gl_id = gl_id
+		if gl_id != 0 {
+			info := texture_format_info(rb.format)
+			b.bind_renderbuffer(b, gl_id)
+			if rb.samples > 0 {
+				b.renderbuffer_storage_multisample(b, rb.samples, info.internal_format, rb.width, rb.height)
+			} else {
+				b.renderbuffer_storage(b, info.internal_format, rb.width, rb.height)
+			}
+			b.bind_renderbuffer(b, 0)
+		}
+	}
+}
+
+restore_framebuffers :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.framebuffers.slots {
+		if !slot.alive {
+			continue
+		}
+		fb := &slot.item
+		gl_id := b.create_framebuffer(b)
+		fb.gl_id = gl_id
+		if gl_id == 0 {
+			continue
+		}
+		b.bind_framebuffer(b, GL_FRAMEBUFFER, gl_id)
+		for i in 0 ..< fb.color_count {
+			att_enum := GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(i))
+			if fb.color_textures[i].id != 0 {
+				attach_texture_to_fbo(ctx, att_enum, fb.color_textures[i], fb.color_levels[i], fb.color_layers[i], fb.color_faces[i])
+			} else if fb.color_rbs[i].id != 0 {
+				if rb, ok := pool_get(&ctx.renderbuffers, Handle(fb.color_rbs[i])); ok {
+					b.framebuffer_renderbuffer(b, GL_FRAMEBUFFER, att_enum, rb.gl_id)
+				}
+			}
+		}
+		if fb.depth_texture.id != 0 {
+			att_enum := fb.has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT
+			attach_texture_to_fbo(ctx, att_enum, fb.depth_texture, fb.depth_level, fb.depth_layer, fb.depth_face)
+		} else if fb.depth_rb.id != 0 {
+			att_enum := GL_DEPTH_ATTACHMENT
+			if fb.has_depth && fb.has_stencil {
+				att_enum = GL_DEPTH_STENCIL_ATTACHMENT
+			} else if !fb.has_depth && fb.has_stencil {
+				att_enum = GL_STENCIL_ATTACHMENT
+			}
+			if rb, ok := pool_get(&ctx.renderbuffers, Handle(fb.depth_rb)); ok {
+				b.framebuffer_renderbuffer(b, GL_FRAMEBUFFER, att_enum, rb.gl_id)
+			}
+		}
+		if fb.color_count > 0 {
+			b.draw_buffers(b, fb.draw_bufs[:fb.color_count], false)
+		} else {
+			none := [1]GL_Enum{GL_NONE}
+			b.draw_buffers(b, none[:], false)
+		}
+	}
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
 }

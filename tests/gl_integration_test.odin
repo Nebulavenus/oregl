@@ -676,5 +676,101 @@ void main() {
 	testing.expect(t, math.abs(pbo_out1[0][0] - 7.0) < 0.001)
 	testing.expect(t, math.abs(pbo_out2[0][0] - 11.0) < 0.001)
 
+	oregl.clear_color_attachment_f32(ctx, ext_fb, 0, {21.0, 22.0, 23.0, 1.0})
+	testing.expect(t, oregl.async_readback_begin(ctx, &arb, ext_fb))
+	f_wait := oregl.fence_create(ctx)
+	testing.expect(t, oregl.fence_wait(ctx, f_wait))
+	oregl.fence_destroy(ctx, f_wait)
+	poll_out: [4][4]f32
+	testing.expect(t, oregl.async_readback_poll(ctx, &arb, slice.to_bytes(poll_out[:])))
+	testing.expect(t, math.abs(poll_out[0][0] - 21.0) < 0.001)
+
+	unpack_src := [4][4]f32{
+		{5.5, 6.5, 7.5, 1.0},
+		{5.5, 6.5, 7.5, 1.0},
+		{5.5, 6.5, 7.5, 1.0},
+		{5.5, 6.5, 7.5, 1.0},
+	}
+	upbo, upok := oregl.buffer_create_slice(ctx, unpack_src[:], .Pixel_Unpack, .Static_Draw)
+	testing.expect(t, upok)
+	defer oregl.buffer_destroy(ctx, upbo)
+
+	utex, utok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width = 2, height = 2, format = .RGBA32F, min_filter = .Nearest, mag_filter = .Nearest,
+	})
+	testing.expect(t, utok)
+	defer oregl.texture_destroy(ctx, utex)
+
+	testing.expect(t, oregl.texture_subimage_from_buffer(ctx, utex, upbo, 0, 0, 0, 2, 2))
+	u_ut := [1]oregl.Uniform_Binding{{name = "u_tex", value = utex}}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, copy_pass, ext_fb, u_ut[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 2, framebuffer = ext_fb, format = .RGBA32F}, slice.to_bytes(ext_out[:])))
+	testing.expect(t, math.abs(ext_out[0][0] - 5.5) < 0.001 && math.abs(ext_out[0][2] - 7.5) < 0.001)
+
+	tf_q, tfq_ok := oregl.query_create(ctx, .Transform_Feedback_Primitives_Written)
+	testing.expect(t, tfq_ok)
+	defer oregl.query_destroy(ctx, tf_q)
+	testing.expect(t, oregl.query_begin(ctx, tf_q))
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf, tf_u[:]))
+	testing.expect(t, oregl.query_end(ctx, tf_q))
+	prim_written, pw_ok := oregl.query_result(ctx, tf_q)
+	testing.expect(t, pw_ok && prim_written == 16)
+
+	def_frag := `#version 300 es
+precision highp float;
+out vec4 o_out;
+void main() {
+#ifdef MULTIPLIER
+	o_out = vec4(MULTIPLIER, 0.0, 0.0, 1.0);
+#else
+	o_out = vec4(1.0, 0.0, 0.0, 1.0);
+#endif
+}
+`
+	defs1 := [1]oregl.Shader_Define{{name = "MULTIPLIER", value = "4.25"}}
+	dp1, dp1_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = def_frag, defines = defs1[:]})
+	dp2, dp2_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = def_frag})
+	testing.expect(t, dp1_ok && dp2_ok)
+	defer oregl.compute_pass_destroy(ctx, &dp1)
+	defer oregl.compute_pass_destroy(ctx, &dp2)
+
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, dp1, ext_fb))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 2, framebuffer = ext_fb, format = .RGBA32F}, slice.to_bytes(ext_out[:])))
+	testing.expect(t, math.abs(ext_out[0][0] - 4.25) < 0.001)
+
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, dp2, ext_fb))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 2, framebuffer = ext_fb, format = .RGBA32F}, slice.to_bytes(ext_out[:])))
+	testing.expect(t, math.abs(ext_out[0][0] - 1.0) < 0.001)
+
+	tb, tb_ok := oregl.transient_buffer_create(ctx, 256)
+	testing.expect(t, tb_ok)
+	defer oregl.transient_destroy(ctx, &tb)
+
+	tb_buf, tb_off, tba_ok := oregl.transient_alloc_slice(ctx, &tb, quad[:])
+	testing.expect(t, tba_ok)
+	tb_cmd, tbc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = solid_vert,
+		frag  = solid_frag,
+		count = 6,
+		state = oregl.State_Overrides{
+			framebuffer = fb8,
+			depth       = oregl.depth_state(enable = false, mask = false),
+		},
+	})
+	testing.expect(t, tbc_ok)
+	defer oregl.command_destroy(ctx, tb_cmd)
+
+	oregl.clear_depth_stencil(ctx, fb8, 1.0, 0)
+	tb_attrs := [1]oregl.Attribute_Desc{
+		{name = "a_pos", buffer = tb_buf, size = 2, type = .F32, stride = size_of([2]f32), offset = tb_off},
+	}
+	tb_u := [1]oregl.Uniform_Binding{{name = "u_color", value = [4]f32{0.0, 0.0, 1.0, 1.0}}}
+	tb_args := oregl.Draw_Args{attributes = tb_attrs[:], uniforms = tb_u[:]}
+	testing.expect(t, oregl.draw(ctx, tb_cmd, &tb_args))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 16, height = 16, framebuffer = fb8, format = .RGBA8}, pixels[:]))
+	testing.expect_value(t, pixels[left_idx + 2], 255)
+	oregl.framebuffer_invalidate(ctx, fb8, false, true, false)
+	oregl.transient_reset(ctx, &tb)
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

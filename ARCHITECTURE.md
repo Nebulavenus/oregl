@@ -15,13 +15,13 @@ oregl/
 │   ├── backend_mock.odin      # Recording mock backend for deterministic unit tests
 │   ├── oregl.odin             # Context lifecycle, limits, stats, clear, read, blit, poll, refresh
 │   ├── state.odin             # Pipeline_State, State_Overrides, dirty diffing, scope stack
-│   ├── shader.odin            # Shader/program dedup cache, GLSL 300 es <-> 330 core adapter, reflection
-│   ├── buffer.odin            # Buffer & Elements (VBO, EBO, UBO, Transform Feedback, subdata, copy)
-│   ├── texture.odin           # Texture (2D, Cube, 2D Array, 3D, compressed), Sampler, copyTex, unit cache
-│   ├── framebuffer.odin       # Renderbuffer, Framebuffer (MRT, depth/stencil, layered, MSAA), Framebuffer_Cube
-│   ├── vao.odin               # Hardware VAO + scratch_vao for zero-alloc dynamic attribute bindings
+│   ├── shader.odin            # Shader/program dedup cache, #define variants, GLSL 300 es <-> 330 core adapter, context restore
+│   ├── buffer.odin            # Buffer, Elements (persistent shadow copy), Transient_Buffer streaming ring, UBO, TF
+│   ├── texture.odin           # Texture (2D, Cube, 2D Array, 3D, compressed), PBO unpack upload, Sampler, copyTex, unit cache
+│   ├── framebuffer.odin       # Renderbuffer, Framebuffer (MRT, depth/stencil, layered, MSAA, invalidate), Framebuffer_Cube
+│   ├── vao.odin               # Hardware VAO + scratch_vao for zero-alloc dynamic attribute bindings + restore
 │   ├── command.odin           # Compiled Command, hoisted draw_batch, draw_scoped, scope_begin/end, profiling
-│   └── gpgpu.odin             # Compute emulation: Ping_Pong, Ping_Pong_3D, Compute_Pass, Reduction_Pyramid, TF_Ping_Pong (interleaved & SOA), Async_Readback
+│   └── gpgpu.odin             # Compute emulation: Ping_Pong, Ping_Pong_3D, Compute_Pass, Reduction_Pyramid, TF_Ping_Pong (interleaved & SOA), FenceSync Async_Readback
 ├── tests/                     # Boundary & invariant test suite (`package oregl_tests`)
 │   ├── oregl_unit_test.odin   # Deterministic mock-backend contract & leak tests
 │   └── gl_integration_test.odin # #+build !js — Real SDL3 + OpenGL 3.3 Core GPU verification
@@ -68,8 +68,13 @@ Every GPU object (`Buffer_Handle`, `Elements_Handle`, `Texture_Handle`, `Sampler
 2. **Vertex Buffer Compute (`TF_Ping_Pong`)**:
    - Uses WebGL2 / GL 3.3 **Transform Feedback** with `RASTERIZER_DISCARD` in both `Interleaved` and multi-buffer `Separate` (SOA) modes to transform input VBOs directly into output VBOs on the GPU.
    - Automatically unbinds all `TRANSFORM_FEEDBACK_BUFFER` slots after each step to satisfy WebGL2 simultaneous-binding validation.
-3. **Async PBO Readback (`Async_Readback`)**:
-   - 2-slot `PIXEL_PACK_BUFFER` FIFO ring (`async_readback_begin` / `async_readback_ready_count` / `async_readback_read`) with native PBO transfers on Desktop OpenGL and safe staging fallback on WebGL2 (`odin.js`).
+3. **Async PBO Readback (`Async_Readback` + `Fence_Sync`)**:
+   - 2-slot `PIXEL_PACK_BUFFER` FIFO ring paired with `Fence_Sync` (`async_readback_begin` / `async_readback_is_ready` / `async_readback_poll` / `async_readback_read`) using native PBO transfers and non-blocking readiness polling on both Desktop OpenGL 3.3 Core and WebGL2 (via local patched `examples/wasm/odin.js`).
+   - Direct GPU-to-texture uploads via `PIXEL_UNPACK_BUFFER` (`texture_subimage_from_buffer`) and hardware queries (`Query_Handle`: occlusion & `Transform_Feedback_Primitives_Written`).
+
+### 5. Context-Loss Recovery (`notify_context_lost` / `notify_context_restored`)
+- Buffers and elements with `persistent = true` retain a CPU shadow copy freed on destroy.
+- `notify_context_restored` automatically re-enables extensions, recreates internal VAOs, recompiles live programs, rebuilds buffers/elements/textures/samplers/renderbuffers/framebuffers/VAOs/commands/queries, refreshes GL state, and fires `on_context_restored`.
 
 ## Coding Conventions
 - Imperative, procedural Odin code; explicit `^Context` parameter; no hidden global mutable state.

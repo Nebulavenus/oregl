@@ -3,6 +3,12 @@ package oregl
 import "base:runtime"
 import "core:strings"
 
+Query_Resource :: struct {
+	gl_id:  u32,
+	target: Query_Target,
+	active: bool,
+}
+
 Texture_Unit_Slot :: struct {
 	tex_gl_id:  u32,
 	target:     GL_Enum,
@@ -77,7 +83,8 @@ Context :: struct {
 	framebuffer_cubes: Pool(Framebuffer_Cube_Resource),
 	vaos:              Pool(VAO_Resource),
 	commands:          Pool(Command_Resource),
-	programs:        [dynamic]Program_Entry,
+	queries:           Pool(Query_Resource),
+	programs:          [dynamic]Program_Entry,
 }
 
 Clear_Options :: struct {
@@ -163,6 +170,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	pool_init(&ctx.framebuffer_cubes, allocator)
 	pool_init(&ctx.vaos, allocator)
 	pool_init(&ctx.commands, allocator)
+	pool_init(&ctx.queries, allocator)
 	ctx.programs = make([dynamic]Program_Entry, allocator)
 	ctx.scoped_uniforms = make([dynamic]Uniform_Binding, allocator)
 	ctx.scoped_ubos = make([dynamic]UBO_Binding, allocator)
@@ -219,6 +227,14 @@ query_limits :: proc(ctx: ^Context) {
 destroy :: proc(ctx: ^Context) {
 	if ctx == nil {
 		return
+	}
+
+	for i in 0 ..< len(ctx.queries.slots) {
+		slot := &ctx.queries.slots[i]
+		if slot.alive {
+			h := Query_Handle{id = u32(i + 1), gen = slot.gen}
+			query_destroy(ctx, h)
+		}
 	}
 
 	for i in 0 ..< len(ctx.commands.slots) {
@@ -309,6 +325,7 @@ destroy :: proc(ctx: ^Context) {
 		ctx.empty_vao = 0
 	}
 
+	pool_destroy(&ctx.queries)
 	pool_destroy(&ctx.commands)
 	pool_destroy(&ctx.framebuffer_cubes)
 	pool_destroy(&ctx.framebuffers)
@@ -396,6 +413,20 @@ set_context_callbacks :: proc(ctx: ^Context, on_lost, on_restored: Context_Callb
 
 notify_context_lost :: proc(ctx: ^Context) {
 	ctx.context_lost = true
+	if ctx.backend.kind == .Mock {
+		if ms := mock_state(ctx); ms != nil {
+			ms.live_buffers = 0
+			ms.live_textures = 0
+			ms.live_samplers = 0
+			ms.live_renderbuffers = 0
+			ms.live_framebuffers = 0
+			ms.live_vaos = 0
+			ms.live_shaders = 0
+			ms.live_programs = 0
+			ms.live_syncs = 0
+			ms.live_queries = 0
+		}
+	}
 	if ctx.on_context_lost != nil {
 		ctx.on_context_lost(ctx, ctx.callback_user_data)
 	}
@@ -403,9 +434,202 @@ notify_context_lost :: proc(ctx: ^Context) {
 
 notify_context_restored :: proc(ctx: ^Context) {
 	ctx.context_lost = false
+	_ = ctx.backend.get_error(&ctx.backend)
+	query_limits(ctx)
+
+	ctx.empty_vao = ctx.backend.create_vao(&ctx.backend)
+	ctx.scratch_vao = ctx.backend.create_vao(&ctx.backend)
+	ctx.scratch_attrib_mask = 0
+
+	restore_programs(ctx)
+	restore_buffers_and_elements(ctx)
+	restore_textures_and_samplers(ctx)
+	restore_renderbuffers(ctx)
+	restore_framebuffers(ctx)
+	restore_vaos(ctx)
+	restore_commands(ctx)
+	restore_queries(ctx)
+
 	refresh(ctx)
 	if ctx.on_context_restored != nil {
 		ctx.on_context_restored(ctx, ctx.callback_user_data)
+	}
+}
+
+current_viewport :: proc(ctx: ^Context) -> Rect {
+	vp := ctx.next_state.viewport
+	if vp.use_full_fb {
+		fw, fh := framebuffer_dimensions(ctx, ctx.next_state.framebuffer)
+		return Rect{0, 0, fw, fh}
+	}
+	return Rect{vp.x, vp.y, vp.w, vp.h}
+}
+
+current_framebuffer_size :: proc(ctx: ^Context) -> (i32, i32) {
+	return framebuffer_dimensions(ctx, ctx.next_state.framebuffer)
+}
+
+clear_depth_stencil :: proc(ctx: ^Context, fb: Framebuffer_Handle, depth: f32, stencil: i32) {
+	target_state := ctx.next_state
+	target_state.framebuffer = fb
+	target_state.depth.mask = true
+	target_state.stencil.mask_front = 0xFFFFFFFF
+	target_state.stencil.mask_back = 0xFFFFFFFF
+	sync_pipeline_state(ctx, target_state)
+	ctx.backend.clear_buffer_fi(&ctx.backend, GL_DEPTH_STENCIL, 0, depth, stencil)
+	ctx.state_dirty = true
+}
+
+framebuffer_invalidate :: proc(ctx: ^Context, fb: Framebuffer_Handle, color: bool = false, depth: bool = true, stencil: bool = true) {
+	atts: [MAX_COLOR_ATTACHMENTS + 2]GL_Enum
+	n := 0
+	if fb.id == 0 {
+		if color {
+			atts[n] = GL_COLOR
+			n += 1
+		}
+		if depth {
+			atts[n] = GL_DEPTH
+			n += 1
+		}
+		if stencil {
+			atts[n] = GL_STENCIL
+			n += 1
+		}
+	} else {
+		res, ok := pool_get(&ctx.framebuffers, Handle(fb))
+		if !ok {
+			return
+		}
+		if color {
+			for i in 0 ..< res.color_count {
+				atts[n] = GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(i))
+				n += 1
+			}
+		}
+		if depth && stencil && res.has_depth && res.has_stencil {
+			atts[n] = GL_DEPTH_STENCIL_ATTACHMENT
+			n += 1
+		} else {
+			if depth && res.has_depth {
+				atts[n] = GL_DEPTH_ATTACHMENT
+				n += 1
+			}
+			if stencil && res.has_stencil {
+				atts[n] = GL_STENCIL_ATTACHMENT
+				n += 1
+			}
+		}
+	}
+	if n == 0 {
+		return
+	}
+
+	b := &ctx.backend
+	fb_gl: u32 = 0
+	if fb.id != 0 {
+		if res, ok := pool_get(&ctx.framebuffers, Handle(fb)); ok {
+			fb_gl = res.gl_id
+		}
+	}
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, fb_gl)
+	b.invalidate_framebuffer(b, GL_FRAMEBUFFER, atts[:n])
+
+	cur_fb_gl: u32 = 0
+	if ctx.current_state.framebuffer.id != 0 {
+		if cur_fb, ok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); ok {
+			cur_fb_gl = cur_fb.gl_id
+		}
+	}
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_gl)
+}
+
+fence_create :: proc(ctx: ^Context) -> Sync_Id {
+	return ctx.backend.fence_sync(&ctx.backend)
+}
+
+fence_is_signaled :: proc(ctx: ^Context, id: Sync_Id) -> bool {
+	return ctx.backend.client_wait_sync(&ctx.backend, id, 0)
+}
+
+fence_wait :: proc(ctx: ^Context, id: Sync_Id, timeout_ns: u64 = 1_000_000_000) -> bool {
+	return ctx.backend.client_wait_sync(&ctx.backend, id, timeout_ns)
+}
+
+fence_destroy :: proc(ctx: ^Context, id: Sync_Id) {
+	ctx.backend.delete_sync(&ctx.backend, id)
+}
+
+query_create :: proc(ctx: ^Context, target: Query_Target = .Any_Samples_Passed) -> (Query_Handle, bool) {
+	gl_id := ctx.backend.create_query(&ctx.backend)
+	if gl_id == 0 {
+		set_error(ctx, "failed to create GL query")
+		return {}, false
+	}
+	res := Query_Resource{
+		gl_id  = gl_id,
+		target = target,
+	}
+	h := Query_Handle(pool_alloc(&ctx.queries, res))
+	ctx.stats.query_count += 1
+	return h, true
+}
+
+query_begin :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok || res.active {
+		return false
+	}
+	ctx.backend.begin_query(&ctx.backend, query_target_to_gl(res.target), res.gl_id)
+	res.active = true
+	return true
+}
+
+query_end :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok || !res.active {
+		return false
+	}
+	ctx.backend.end_query(&ctx.backend, query_target_to_gl(res.target))
+	res.active = false
+	return true
+}
+
+query_result_available :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok || res.active {
+		return false
+	}
+	return ctx.backend.get_query_result_available(&ctx.backend, res.gl_id)
+}
+
+query_result :: proc(ctx: ^Context, handle: Query_Handle) -> (u32, bool) {
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok || res.active {
+		return 0, false
+	}
+	return ctx.backend.get_query_result(&ctx.backend, res.gl_id), true
+}
+
+query_destroy :: proc(ctx: ^Context, handle: Query_Handle) {
+	res, ok := pool_free(&ctx.queries, Handle(handle))
+	if !ok {
+		return
+	}
+	if res.gl_id != 0 {
+		ctx.backend.delete_query(&ctx.backend, res.gl_id)
+	}
+	ctx.stats.query_count -= 1
+}
+
+restore_queries :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	for &slot in ctx.queries.slots {
+		if !slot.alive {
+			continue
+		}
+		slot.item.gl_id = b.create_query(b)
+		slot.item.active = false
 	}
 }
 

@@ -100,6 +100,7 @@ Ping_Pong :: struct {
 
 Compute_Pass_Desc :: struct {
 	frag:     string,
+	defines:  []Shader_Define,
 	uniforms: []Uniform_Binding,
 	ubos:     []UBO_Binding,
 	blend:    Maybe(Blend_State),
@@ -174,8 +175,7 @@ ASYNC_READBACK_SLOTS :: 2
 
 Async_Readback :: struct {
 	pbos:      [ASYNC_READBACK_SLOTS]Buffer_Handle,
-	staging:   [ASYNC_READBACK_SLOTS][]byte,
-	used_pbo:  [ASYNC_READBACK_SLOTS]bool,
+	fences:    [ASYNC_READBACK_SLOTS]Sync_Id,
 	head:      int,
 	tail:      int,
 	count:     int,
@@ -335,6 +335,7 @@ compute_pass_create :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_
 	cmd, ok := command_create(ctx, Command_Desc{
 		vert      = GPGPU_FULLSCREEN_VERT,
 		frag      = desc.frag,
+		defines   = desc.defines,
 		uniforms  = desc.uniforms,
 		ubos      = desc.ubos,
 		primitive = .Triangles,
@@ -980,7 +981,6 @@ async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture
 			return {}, false
 		}
 		rb.pbos[i] = pbo
-		rb.staging[i] = make([]byte, byte_size, ctx.allocator)
 	}
 
 	return rb, true
@@ -1015,6 +1015,11 @@ async_readback_begin :: proc(
 
 	info := texture_format_info(rb.format)
 	b := &ctx.backend
+	if rb.fences[slot] != 0 {
+		b.delete_sync(b, rb.fences[slot])
+		rb.fences[slot] = 0
+	}
+
 	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, fb_gl)
 	if fb_gl != 0 {
 		b.read_buffer(b, GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(attachment)))
@@ -1023,12 +1028,10 @@ async_readback_begin :: proc(
 	}
 	b.pixel_store_i(b, GL_PACK_ALIGNMENT, 1)
 
-	if b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, info.format, info.pixel_type) {
-		rb.used_pbo[slot] = true
-	} else {
-		b.read_pixels(b, x, y, rb.width, rb.height, info.format, info.pixel_type, rb.staging[slot])
-		rb.used_pbo[slot] = false
+	if !b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, info.format, info.pixel_type) {
+		return false
 	}
+	rb.fences[slot] = b.fence_sync(b)
 
 	cur_fb_gl: u32 = 0
 	if ctx.current_state.framebuffer.id != 0 {
@@ -1054,18 +1057,35 @@ async_readback_ready_count :: proc(rb: ^Async_Readback) -> int {
 	return rb.count
 }
 
+async_readback_is_ready :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool {
+	if rb == nil || rb.count <= 0 {
+		return false
+	}
+	fence := rb.fences[rb.head]
+	if fence == 0 {
+		return true
+	}
+	return ctx.backend.client_wait_sync(&ctx.backend, fence, 0)
+}
+
+async_readback_poll :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
+	if !async_readback_is_ready(ctx, rb) {
+		return false
+	}
+	return async_readback_read(ctx, rb, dst)
+}
+
 async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
 	if rb == nil || rb.count <= 0 || len(dst) < rb.byte_size {
 		return false
 	}
 
 	slot := rb.head
-	ok := true
-	if rb.used_pbo[slot] {
-		ok = buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
-	} else {
-		copy(dst[:rb.byte_size], rb.staging[slot])
+	if rb.fences[slot] != 0 {
+		ctx.backend.delete_sync(&ctx.backend, rb.fences[slot])
+		rb.fences[slot] = 0
 	}
+	ok := buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
 
 	rb.head = (rb.head + 1) % ASYNC_READBACK_SLOTS
 	rb.count -= 1
@@ -1077,11 +1097,11 @@ async_readback_destroy :: proc(ctx: ^Context, rb: ^Async_Readback) {
 		return
 	}
 	for i in 0 ..< ASYNC_READBACK_SLOTS {
+		if rb.fences[i] != 0 {
+			ctx.backend.delete_sync(&ctx.backend, rb.fences[i])
+		}
 		if rb.pbos[i].id != 0 {
 			buffer_destroy(ctx, rb.pbos[i])
-		}
-		if len(rb.staging[i]) > 0 {
-			delete(rb.staging[i], ctx.allocator)
 		}
 	}
 	rb^ = {}

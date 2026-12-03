@@ -476,3 +476,103 @@ test_phase2_to_4_mock_contracts :: proc(t: ^testing.T) {
 
 	oregl.destroy(ctx)
 }
+
+@(test)
+test_phase5_to_7_mock_invariants :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 320, height = 240})
+	testing.expect(t, ok)
+
+	ms := oregl.mock_state(ctx)
+
+	vp := oregl.current_viewport(ctx)
+	testing.expect_value(t, vp.w, 320)
+	testing.expect_value(t, vp.h, 240)
+	fw, fh := oregl.current_framebuffer_size(ctx)
+	testing.expect_value(t, fw, 320)
+	testing.expect_value(t, fh, 240)
+
+	rb, rbok := oregl.async_readback_create(ctx, 2, 2, .RGBA32F)
+	testing.expect(t, rbok)
+	ms.mock_sync_ready = false
+	testing.expect(t, oregl.async_readback_begin(ctx, &rb, {}))
+	testing.expect_value(t, ms.live_syncs, 1)
+	dst_bytes: [2 * 2 * 16]u8
+	testing.expect(t, !oregl.async_readback_poll(ctx, &rb, dst_bytes[:]), "poll must not block when fence not signaled")
+	testing.expect_value(t, oregl.async_readback_ready_count(&rb), 1)
+	ms.mock_sync_ready = true
+	testing.expect(t, oregl.async_readback_poll(ctx, &rb, dst_bytes[:]), "poll should succeed once fence signaled")
+	testing.expect_value(t, oregl.async_readback_ready_count(&rb), 0)
+	testing.expect_value(t, ms.live_syncs, 0)
+	oregl.async_readback_destroy(ctx, &rb)
+
+	pbuf, pbok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target     = .Pixel_Unpack,
+		usage      = .Static_Draw,
+		size       = 64,
+		persistent = true,
+	})
+	testing.expect(t, pbok)
+	tex, tok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 2, height = 2, format = .RGBA32F})
+	testing.expect(t, tok)
+	testing.expect(t, oregl.texture_subimage_from_buffer(ctx, tex, pbuf, 0, 0, 0, 2, 2))
+	testing.expect_value(t, ms.pbo_unpack_calls, 1)
+
+	q, qok := oregl.query_create(ctx, .Transform_Feedback_Primitives_Written)
+	testing.expect(t, qok)
+	ms.mock_query_result = 42
+	testing.expect(t, oregl.query_begin(ctx, q))
+	testing.expect(t, oregl.query_end(ctx, q))
+	testing.expect(t, oregl.query_result_available(ctx, q))
+	qval, qrok := oregl.query_result(ctx, q)
+	testing.expect(t, qrok && qval == 42)
+
+	tb, tbok := oregl.transient_buffer_create(ctx, 64)
+	testing.expect(t, tbok)
+	v1 := [4]f32{1, 2, 3, 4}
+	_, off1, a1ok := oregl.transient_alloc_slice(ctx, &tb, v1[:], 16)
+	_, off2, a2ok := oregl.transient_alloc_slice(ctx, &tb, v1[:], 16)
+	testing.expect(t, a1ok && a2ok && off1 == 0 && off2 == 16)
+	big: [64]u8
+	_, _, ov_ok := oregl.transient_alloc(ctx, &tb, big[:])
+	testing.expect(t, !ov_ok, "transient overflow should fail cleanly")
+	oregl.transient_reset(ctx, &tb)
+	_, off3, a3ok := oregl.transient_alloc_slice(ctx, &tb, v1[:], 16)
+	testing.expect(t, a3ok && off3 == 0)
+	oregl.transient_destroy(ctx, &tb)
+
+	defs_a := [1]oregl.Shader_Define{{name = "SCALE", value = "2.0"}}
+	defs_b := [1]oregl.Shader_Define{{name = "SCALE", value = "3.0"}}
+	src_a := oregl.prepare_shader_source(MOCK_FRAG, .WebGL2, context.allocator, defs_a[:])
+	defer delete(src_a)
+	testing.expect(t, strings.contains(src_a, "#define SCALE 2.0\n"))
+
+	c1, c1ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, defines = defs_a[:], count = 3})
+	c2, c2ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, defines = defs_a[:], count = 3})
+	c3, c3ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, defines = defs_b[:], count = 3})
+	testing.expect(t, c1ok && c2ok && c3ok)
+	testing.expect_value(t, ctx.stats.program_count, 2)
+
+	fb, fok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 16, height = 16, color_format = .RGBA8, depth = true})
+	testing.expect(t, fok)
+	oregl.framebuffer_invalidate(ctx, fb, false, true, false)
+	testing.expect_value(t, ms.invalidate_calls, 1)
+
+	oregl.notify_context_lost(ctx)
+	testing.expect_value(t, ms.live_programs, 0)
+	testing.expect_value(t, ms.live_buffers, 0)
+	oregl.notify_context_restored(ctx)
+	testing.expect_value(t, ms.live_programs, 2)
+	testing.expect_value(t, ms.live_buffers, 1)
+	testing.expect_value(t, ms.live_framebuffers, 1)
+	testing.expect_value(t, ms.live_queries, 1)
+	testing.expect(t, oregl.draw(ctx, c1), "draw after full context restore should succeed")
+
+	oregl.command_destroy(ctx, c1)
+	oregl.command_destroy(ctx, c2)
+	oregl.command_destroy(ctx, c3)
+	oregl.framebuffer_destroy(ctx, fb)
+	oregl.query_destroy(ctx, q)
+	oregl.texture_destroy(ctx, tex)
+	oregl.buffer_destroy(ctx, pbuf)
+	oregl.destroy(ctx)
+}

@@ -54,11 +54,15 @@ function Ensure-WebDir {
     if (-not (Test-Path $WebDir)) {
         New-Item -ItemType Directory -Path $WebDir -Force | Out-Null
     }
-    $odinRoot = Get-OdinRoot
-    if ($odinRoot) {
-        $odinJs = Join-Path $odinRoot "core/sys/wasm/js/odin.js"
-        if (Test-Path $odinJs) {
-            Copy-Item $odinJs "$WebDir/odin.js" -Force
+    if (Test-Path "examples/wasm/odin.js") {
+        Copy-Item "examples/wasm/odin.js" "$WebDir/odin.js" -Force
+    } else {
+        $odinRoot = Get-OdinRoot
+        if ($odinRoot) {
+            $odinJs = Join-Path $odinRoot "core/sys/wasm/js/odin.js"
+            if (Test-Path $odinJs) {
+                Copy-Item $odinJs "$WebDir/odin.js" -Force
+            }
         }
     }
     if (Test-Path "examples/wasm/index.html") {

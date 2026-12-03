@@ -14,8 +14,10 @@ Framebuffer_Handle      :: distinct Handle
 Framebuffer_Cube_Handle :: distinct Handle
 VAO_Handle              :: distinct Handle
 Command_Handle          :: distinct Handle
+Query_Handle            :: distinct Handle
 
 GL_Enum :: distinct u32
+Sync_Id :: distinct u64
 
 MAX_COLOR_ATTACHMENTS :: 8
 MAX_TEXTURE_UNITS     :: 32
@@ -225,6 +227,19 @@ GL_ACTIVE_UNIFORM_BLOCKS :: GL_Enum(0x8A36)
 GL_INTERLEAVED_ATTRIBS :: GL_Enum(0x8C8C)
 GL_SEPARATE_ATTRIBS    :: GL_Enum(0x8C8D)
 
+GL_ANY_SAMPLES_PASSED                      :: GL_Enum(0x8C2F)
+GL_ANY_SAMPLES_PASSED_CONSERVATIVE         :: GL_Enum(0x8D6A)
+GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN   :: GL_Enum(0x8C88)
+GL_QUERY_RESULT                            :: GL_Enum(0x8866)
+GL_QUERY_RESULT_AVAILABLE                  :: GL_Enum(0x8867)
+
+GL_SYNC_GPU_COMMANDS_COMPLETE :: GL_Enum(0x9117)
+GL_SYNC_FLUSH_COMMANDS_BIT    :: u32(0x00000001)
+GL_ALREADY_SIGNALED           :: GL_Enum(0x911A)
+GL_TIMEOUT_EXPIRED            :: GL_Enum(0x911B)
+GL_CONDITION_SATISFIED        :: GL_Enum(0x911C)
+GL_WAIT_FAILED                :: GL_Enum(0x911D)
+
 GL_MAX_TEXTURE_SIZE             :: GL_Enum(0x0D33)
 GL_MAX_CUBE_MAP_TEXTURE_SIZE    :: GL_Enum(0x851C)
 GL_MAX_3D_TEXTURE_SIZE          :: GL_Enum(0x8073)
@@ -411,6 +426,26 @@ Front_Face :: enum {
 Transform_Feedback_Mode :: enum {
 	Interleaved,
 	Separate,
+}
+
+Query_Target :: enum {
+	Any_Samples_Passed,
+	Any_Samples_Passed_Conservative,
+	Transform_Feedback_Primitives_Written,
+}
+
+Shader_Define :: struct {
+	name:  string,
+	value: string,
+}
+
+query_target_to_gl :: proc(t: Query_Target) -> GL_Enum {
+	switch t {
+	case .Any_Samples_Passed:                    return GL_ANY_SAMPLES_PASSED
+	case .Any_Samples_Passed_Conservative:       return GL_ANY_SAMPLES_PASSED_CONSERVATIVE
+	case .Transform_Feedback_Primitives_Written: return GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN
+	}
+	return GL_ANY_SAMPLES_PASSED
 }
 
 Format_Info :: struct {
@@ -889,6 +924,7 @@ Stats :: struct {
 	vao_count:          int,
 	program_count:      int,
 	command_count:      int,
+	query_count:        int,
 	draw_calls:         u64,
 	state_changes:      u64,
 	buffer_bytes:       int,
