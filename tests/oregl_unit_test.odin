@@ -918,6 +918,21 @@ test_audit_regressions_mock :: proc(t: ^testing.T) {
 	testing.expect(t, cbok)
 	testing.expect_value(t, oregl.framebuffer_cube_radius(ctx, cube), i32(32))
 
+	prev_wgl := ctx.limits.is_webgl2
+	ctx.limits.is_webgl2 = true
+	wgl_arb, warb_ok := oregl.async_readback_create(ctx, 2, 2, .R32F)
+	testing.expect(t, warb_ok)
+	testing.expect(t, wgl_arb.needs_repack)
+	testing.expect_value(t, wgl_arb.byte_size, 16)
+	testing.expect_value(t, wgl_arb.pbo_byte_size, 64)
+	testing.expect_value(t, wgl_arb.transfer_format, oregl.GL_RGBA)
+	testing.expect_value(t, wgl_arb.transfer_type, oregl.GL_FLOAT)
+	testing.expect(t, oregl.async_readback_begin(ctx, &wgl_arb, fb_small))
+	r32_dst: [4]f32
+	testing.expect(t, oregl.async_readback_read(ctx, &wgl_arb, slice.to_bytes(r32_dst[:])))
+	oregl.async_readback_destroy(ctx, &wgl_arb)
+	ctx.limits.is_webgl2 = prev_wgl
+
 	oregl.framebuffer_cube_destroy(ctx, cube)
 	oregl.renderbuffer_destroy(ctx, rb)
 	oregl.command_destroy(ctx, fbo_cmd)

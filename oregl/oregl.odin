@@ -1006,6 +1006,95 @@ f32_to_f16_bits :: proc(v: f32) -> u16 {
 	return sign | u16(exp << 10) | u16((mant + 0x1000) >> 13)
 }
 
+Readback_Transfer :: struct {
+	gl_format:    GL_Enum,
+	gl_type:      GL_Enum,
+	bpp:          i32,
+	needs_repack: bool,
+}
+
+resolve_readback_transfer :: proc(ctx: ^Context, fmt: Texture_Format) -> Readback_Transfer {
+	info := texture_format_info(fmt)
+	if !ctx.limits.is_webgl2 {
+		return Readback_Transfer{
+			gl_format    = info.format,
+			gl_type      = info.pixel_type,
+			bpp          = info.bytes_per_pixel,
+			needs_repack = false,
+		}
+	}
+	webgl_direct := (info.format == GL_RGBA && (info.pixel_type == GL_UNSIGNED_BYTE || info.pixel_type == GL_FLOAT)) ||
+		(info.format == GL_RGBA_INTEGER && (info.pixel_type == GL_INT || info.pixel_type == GL_UNSIGNED_INT))
+	if webgl_direct {
+		return Readback_Transfer{
+			gl_format    = info.format,
+			gl_type      = info.pixel_type,
+			bpp          = info.bytes_per_pixel,
+			needs_repack = false,
+		}
+	}
+	if info.is_integer {
+		return Readback_Transfer{
+			gl_format    = GL_RGBA_INTEGER,
+			gl_type      = info.pixel_type,
+			bpp          = 16,
+			needs_repack = true,
+		}
+	}
+	if info.is_float && (info.pixel_type == GL_FLOAT || info.pixel_type == GL_HALF_FLOAT) {
+		return Readback_Transfer{
+			gl_format    = GL_RGBA,
+			gl_type      = GL_FLOAT,
+			bpp          = 16,
+			needs_repack = true,
+		}
+	}
+	if !info.is_float && !info.is_depth && !info.is_stencil && !info.is_compressed {
+		return Readback_Transfer{
+			gl_format    = GL_RGBA,
+			gl_type      = GL_UNSIGNED_BYTE,
+			bpp          = 4,
+			needs_repack = true,
+		}
+	}
+	return Readback_Transfer{
+		gl_format    = info.format,
+		gl_type      = info.pixel_type,
+		bpp          = info.bytes_per_pixel,
+		needs_repack = false,
+	}
+}
+
+repack_readback_pixels :: proc(fmt: Texture_Format, pixel_count: int, src: []byte, dst: []byte) {
+	info := texture_format_info(fmt)
+	ch := int(info.channels)
+	if info.is_integer {
+		stride := ch * 4
+		for p in 0 ..< pixel_count {
+			copy(dst[p * stride:p * stride + stride], src[p * 16:p * 16 + stride])
+		}
+	} else if info.is_float {
+		if info.pixel_type == GL_HALF_FLOAT {
+			src_f32 := ([^][4]f32)(raw_data(src))[:pixel_count]
+			out_u16 := ([^]u16)(raw_data(dst))[:pixel_count * ch]
+			for p in 0 ..< pixel_count {
+				for c in 0 ..< ch {
+					out_u16[p * ch + c] = f32_to_f16_bits(src_f32[p][c])
+				}
+			}
+		} else {
+			stride := ch * 4
+			for p in 0 ..< pixel_count {
+				copy(dst[p * stride:p * stride + stride], src[p * 16:p * 16 + stride])
+			}
+		}
+	} else {
+		for p in 0 ..< pixel_count {
+			copy(dst[p * ch:p * ch + ch], src[p * 4:p * 4 + ch])
+		}
+	}
+}
+
 read_pixels :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool {
 	target_fb := ctx.next_state.framebuffer
 	if fb, has := opts.framebuffer.?; has {
@@ -1068,53 +1157,17 @@ read_pixels :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool {
 	}
 	b.pixel_store_i(b, GL_PACK_ALIGNMENT, 1)
 
-	webgl_direct := !ctx.limits.is_webgl2 ||
-		(info.format == GL_RGBA && (info.pixel_type == GL_UNSIGNED_BYTE || info.pixel_type == GL_FLOAT)) ||
-		(info.format == GL_RGBA_INTEGER && (info.pixel_type == GL_INT || info.pixel_type == GL_UNSIGNED_INT))
-
-	if webgl_direct {
-		b.read_pixels(b, opts.x, opts.y, w, h, info.format, info.pixel_type, dst[:needed])
+	xfer := resolve_readback_transfer(ctx, fmt_to_use)
+	if !xfer.needs_repack {
+		b.read_pixels(b, opts.x, opts.y, w, h, xfer.gl_format, xfer.gl_type, dst[:needed])
 		return true
 	}
 
 	pixel_count := int(w) * int(h)
-	ch := int(info.channels)
-	if info.is_integer {
-		tmp := make([]byte, pixel_count * 16, ctx.allocator)
-		defer delete(tmp, ctx.allocator)
-		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA_INTEGER, info.pixel_type, tmp)
-		stride := ch * 4
-		for p in 0 ..< pixel_count {
-			copy(dst[p * stride:p * stride + stride], tmp[p * 16:p * 16 + stride])
-		}
-	} else if info.is_float {
-		tmp := make([][4]f32, pixel_count, ctx.allocator)
-		defer delete(tmp, ctx.allocator)
-		tmp_bytes := ([^]byte)(raw_data(tmp))[:pixel_count * 16]
-		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA, GL_FLOAT, tmp_bytes)
-		if info.pixel_type == GL_HALF_FLOAT {
-			out_u16 := ([^]u16)(raw_data(dst))[:pixel_count * ch]
-			for p in 0 ..< pixel_count {
-				for c in 0 ..< ch {
-					out_u16[p * ch + c] = f32_to_f16_bits(tmp[p][c])
-				}
-			}
-		} else if info.pixel_type == GL_FLOAT {
-			stride := ch * 4
-			for p in 0 ..< pixel_count {
-				copy(dst[p * stride:p * stride + stride], tmp_bytes[p * 16:p * 16 + stride])
-			}
-		} else {
-			b.read_pixels(b, opts.x, opts.y, w, h, info.format, info.pixel_type, dst[:needed])
-		}
-	} else {
-		tmp := make([]byte, pixel_count * 4, ctx.allocator)
-		defer delete(tmp, ctx.allocator)
-		b.read_pixels(b, opts.x, opts.y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp)
-		for p in 0 ..< pixel_count {
-			copy(dst[p * ch:p * ch + ch], tmp[p * 4:p * 4 + ch])
-		}
-	}
+	tmp := make([]byte, pixel_count * int(xfer.bpp), ctx.allocator)
+	defer delete(tmp, ctx.allocator)
+	b.read_pixels(b, opts.x, opts.y, w, h, xfer.gl_format, xfer.gl_type, tmp)
+	repack_readback_pixels(fmt_to_use, pixel_count, tmp, dst[:needed])
 	return true
 }
 

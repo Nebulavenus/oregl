@@ -469,6 +469,22 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 		}
 	}
 
+	r32f_pbo_ok := false
+	if rfb, rfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 1, height = 1, color_format = .R32F}); rfb_ok {
+		defer oregl.framebuffer_destroy(ctx, rfb)
+		oregl.clear_color_attachment_f32(ctx, rfb, 0, [4]f32{7.5, 0, 0, 1})
+		if rarb, rarb_ok := oregl.async_readback_create(ctx, 1, 1, .R32F); rarb_ok {
+			defer oregl.async_readback_destroy(ctx, &rarb)
+			if oregl.async_readback_begin(ctx, &rarb, rfb) {
+				r_val: [1]f32
+				if oregl.async_readback_read(ctx, &rarb, slice.to_bytes(r_val[:])) {
+					r32f_pbo_ok = abs(r_val[0] - 7.5) < 0.01
+				}
+			}
+		}
+	}
+	pbo_ok = pbo_ok && r32f_pbo_ok
+
 	unpack_ok := false
 	unpack_seed := [1][4]f32{{6.25, 0.0, 0.0, 1.0}}
 	if upbo, upok := oregl.buffer_create_slice(ctx, unpack_seed[:], .Pixel_Unpack, .Static_Draw); upok {

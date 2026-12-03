@@ -175,15 +175,20 @@ Ping_Pong_3D :: struct {
 ASYNC_READBACK_SLOTS :: 2
 
 Async_Readback :: struct {
-	pbos:      [ASYNC_READBACK_SLOTS]Buffer_Handle,
-	fences:    [ASYNC_READBACK_SLOTS]Sync_Id,
-	head:      int,
-	tail:      int,
-	count:     int,
-	width:     i32,
-	height:    i32,
-	format:    Texture_Format,
-	byte_size: int,
+	pbos:            [ASYNC_READBACK_SLOTS]Buffer_Handle,
+	fences:          [ASYNC_READBACK_SLOTS]Sync_Id,
+	head:            int,
+	tail:            int,
+	count:           int,
+	width:           i32,
+	height:          i32,
+	format:          Texture_Format,
+	byte_size:       int,
+	pbo_byte_size:   int,
+	transfer_format: GL_Enum,
+	transfer_type:   GL_Enum,
+	needs_repack:    bool,
+	scratch:         []byte,
 }
 
 ping_pong_create :: proc(ctx: ^Context, desc: Ping_Pong_Desc) -> (Ping_Pong, bool) {
@@ -1007,26 +1012,36 @@ async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture
 		return {}, false
 	}
 	info := texture_format_info(format)
+	xfer := resolve_readback_transfer(ctx, format)
 	byte_size := int(width) * int(height) * int(info.bytes_per_pixel)
+	pbo_byte_size := int(width) * int(height) * int(xfer.bpp)
 
 	rb := Async_Readback{
-		width     = width,
-		height    = height,
-		format    = format,
-		byte_size = byte_size,
+		width           = width,
+		height          = height,
+		format          = format,
+		byte_size       = byte_size,
+		pbo_byte_size   = pbo_byte_size,
+		transfer_format = xfer.gl_format,
+		transfer_type   = xfer.gl_type,
+		needs_repack    = xfer.needs_repack,
 	}
 
 	for i in 0 ..< ASYNC_READBACK_SLOTS {
 		pbo, pok := buffer_create(ctx, Buffer_Desc{
 			target = .Pixel_Pack,
 			usage  = .Stream_Read,
-			size   = byte_size,
+			size   = pbo_byte_size,
 		})
 		if !pok {
 			async_readback_destroy(ctx, &rb)
 			return {}, false
 		}
 		rb.pbos[i] = pbo
+	}
+
+	if rb.needs_repack && pbo_byte_size > 0 {
+		rb.scratch = make([]byte, pbo_byte_size, ctx.allocator)
 	}
 
 	return rb, true
@@ -1059,7 +1074,6 @@ async_readback_begin :: proc(
 		fb_gl = fb_res.gl_id
 	}
 
-	info := texture_format_info(rb.format)
 	b := &ctx.backend
 	if rb.fences[slot] != 0 {
 		b.delete_sync(b, rb.fences[slot])
@@ -1083,7 +1097,7 @@ async_readback_begin :: proc(
 	}
 	b.pixel_store_i(b, GL_PACK_ALIGNMENT, 1)
 
-	if !b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, info.format, info.pixel_type) {
+	if !b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, rb.transfer_format, rb.transfer_type) {
 		return false
 	}
 	rb.fences[slot] = b.fence_sync(b)
@@ -1132,7 +1146,15 @@ async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> 
 		ctx.backend.delete_sync(&ctx.backend, rb.fences[slot])
 		rb.fences[slot] = 0
 	}
-	ok := buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
+	ok: bool
+	if rb.needs_repack && len(rb.scratch) >= rb.pbo_byte_size {
+		ok = buffer_read(ctx, rb.pbos[slot], rb.scratch[:rb.pbo_byte_size], 0)
+		if ok {
+			repack_readback_pixels(rb.format, int(rb.width) * int(rb.height), rb.scratch[:rb.pbo_byte_size], dst[:rb.byte_size])
+		}
+	} else {
+		ok = buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
+	}
 
 	rb.head = (rb.head + 1) % ASYNC_READBACK_SLOTS
 	rb.count -= 1
@@ -1150,6 +1172,9 @@ async_readback_destroy :: proc(ctx: ^Context, rb: ^Async_Readback) {
 		if rb.pbos[i].id != 0 {
 			buffer_destroy(ctx, rb.pbos[i])
 		}
+	}
+	if len(rb.scratch) > 0 {
+		delete(rb.scratch, ctx.allocator)
 	}
 	rb^ = {}
 }
