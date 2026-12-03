@@ -277,7 +277,202 @@ test_gpgpu_mock_invariants_and_stress :: proc(t: ^testing.T) {
 	testing.expect_value(t, ms.live_textures, 0)
 	testing.expect_value(t, ms.live_framebuffers, 0)
 	testing.expect_value(t, ms.live_programs, 0)
-	testing.expect_value(t, ms.live_vaos, 1)
+	testing.expect_value(t, ms.live_vaos, 2)
+
+	oregl.destroy(ctx)
+}
+
+@(test)
+test_phase1_batch_hoisting_scratch_vao_and_helpers :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 640, height = 480})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	ms := oregl.mock_state(ctx)
+	oregl.set_profiling(ctx, true)
+
+	verts := [6]f32{-1, -1, 1, -1, 0, 1}
+	vbo, vok := oregl.buffer_create_slice(ctx, verts[:])
+	testing.expect(t, vok)
+
+	attrs := [1]oregl.Attribute_Desc{
+		{name = "a_pos", buffer = vbo, size = 2, type = .F32, stride = 8, offset = 0},
+	}
+	static_u := [1]oregl.Uniform_Binding{{name = "u_static", value = f32(1.0)}}
+	cmd, cok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert       = MOCK_VERT,
+		frag       = MOCK_FRAG,
+		attributes = attrs[:],
+		uniforms   = static_u[:],
+		count      = 3,
+		state = oregl.State_Overrides{
+			depth = oregl.depth_state(enable = true),
+			blend = oregl.blend_alpha(),
+		},
+	})
+	testing.expect(t, cok)
+	testing.expect(t, oregl.depth_state().mask)
+	testing.expect(t, oregl.depth_state().range_far == 1.0)
+	testing.expect(t, oregl.blend_additive().enable)
+	testing.expect(t, !oregl.blend_disabled().enable)
+
+	prog_before := ms.use_program_calls
+	vao_binds_before := ms.bind_vao_calls
+	items: [5]oregl.Draw_Args
+	per_u: [5][1]oregl.Uniform_Binding
+	for i in 0 ..< 5 {
+		per_u[i][0] = {name = "u_color", value = [4]f32{f32(i), 0, 0, 1}}
+		items[i] = oregl.Draw_Args{uniforms = per_u[i][:]}
+	}
+	testing.expect(t, oregl.draw_batch(ctx, cmd, items[:]))
+	testing.expect_value(t, ms.draw_arrays_calls, 5)
+	testing.expect_value(t, ms.use_program_calls - prog_before, 1)
+	testing.expect_value(t, ms.bind_vao_calls - vao_binds_before, 1)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd).draw_count, 5)
+
+	dyn_cmd, dcok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+	})
+	testing.expect(t, dcok)
+
+	vao_creates_before := ms.vao_create_calls
+	dyn_args := oregl.Draw_Args{attributes = attrs[:]}
+	for _ in 0 ..< 10 {
+		testing.expect(t, oregl.draw(ctx, dyn_cmd, &dyn_args))
+	}
+	testing.expect_value(t, ms.vao_create_calls, vao_creates_before)
+
+	scope_cmd, sok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		state = oregl.State_Overrides{
+			cull    = oregl.cull_state(true, .Front),
+			scissor = oregl.scissor_state(0, 0, 100, 100),
+		},
+	})
+	testing.expect(t, sok)
+	if oregl.scope_begin(ctx, scope_cmd) {
+		defer oregl.scope_end(ctx)
+		testing.expect(t, oregl.draw_scoped(ctx))
+	}
+	testing.expect_value(t, ms.draw_arrays_calls, 16)
+
+	idx1 := [3]u16{0, 1, 2}
+	idx2 := [6]u16{0, 1, 2, 2, 1, 0}
+	el, eok := oregl.elements_create_u16(ctx, idx1[:])
+	testing.expect(t, eok)
+	bytes_before := ctx.stats.buffer_bytes
+	testing.expect(t, oregl.elements_update(ctx, el, slice.to_bytes(idx2[:])))
+	testing.expect_value(t, ctx.stats.buffer_bytes - bytes_before, 6)
+}
+
+@(test)
+test_phase2_to_4_mock_contracts :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 256, height = 256})
+	testing.expect(t, ok)
+
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ctx.limits.max_anisotropy >= 1.0)
+
+	cube, cok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{
+		radius       = 32,
+		color_format = .RGBA8,
+		depth        = true,
+	})
+	testing.expect(t, cok)
+	testing.expect(t, ctx.stats.renderbuffer_bytes > 0)
+	testing.expect(t, oregl.framebuffer_cube_face(ctx, cube, 0).id != 0)
+	testing.expect(t, oregl.framebuffer_cube_color_texture(ctx, cube, 0).id != 0)
+
+	clears_before := ms.clear_calls
+	oregl.framebuffer_cube_clear(ctx, cube, oregl.Clear_Options{color = [4]f32{1, 0, 0, 1}})
+	testing.expect_value(t, ms.clear_calls - clears_before, 6)
+	testing.expect(t, oregl.framebuffer_cube_resize(ctx, cube, 16))
+	oregl.framebuffer_cube_destroy(ctx, cube)
+	testing.expect_value(t, ctx.stats.renderbuffer_bytes, 0)
+
+	comp_data: [16]u8
+	ctex, ctok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width        = 4,
+		height       = 4,
+		format       = .ETC2_RGBA8,
+		anisotropy   = 4.0,
+		compare_mode = true,
+		compare_func = .Lequal,
+		data         = comp_data[:],
+	})
+	testing.expect(t, ctok)
+	testing.expect(t, ms.compressed_tex_calls >= 1)
+	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, ctex))
+	testing.expect_value(t, ms.copy_tex_calls, 1)
+	oregl.texture_destroy(ctx, ctex)
+
+	pp3d, p3ok := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{
+		width  = 4,
+		height = 4,
+		depth  = 3,
+		format = .RGBA32F,
+	})
+	testing.expect(t, p3ok)
+	p3pass, p3pok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = MOCK_FRAG})
+	testing.expect(t, p3pok)
+	draws_before := ms.draw_arrays_calls
+	testing.expect(t, oregl.compute_pass_step_3d(ctx, p3pass, &pp3d))
+	testing.expect_value(t, ms.draw_arrays_calls - draws_before, 3)
+	oregl.compute_pass_destroy(ctx, &p3pass)
+	oregl.ping_pong_3d_destroy(ctx, &pp3d)
+
+	varyings := [2]string{"v_a", "v_b"}
+	strides := [2]int{8, 8}
+	tf_attrs := [2]oregl.Attribute_Desc{
+		{name = "a_pos", size = 2, type = .F32, stride = 8},
+		{name = "a_vel", size = 2, type = .F32, stride = 8},
+	}
+	tf, tfok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+		vert             = MOCK_VERT,
+		varyings         = varyings[:],
+		attributes       = tf_attrs[:],
+		element_count    = 8,
+		mode             = .Separate,
+		separate_strides = strides[:],
+	})
+	testing.expect(t, tfok)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+	testing.expect(t, oregl.tf_ping_pong_read_buffer_at(&tf, 1).id != 0)
+	oregl.tf_ping_pong_destroy(ctx, &tf)
+
+	rb, rbok := oregl.async_readback_create(ctx, 4, 4, .RGBA32F)
+	testing.expect(t, rbok)
+	testing.expect(t, oregl.async_readback_begin(ctx, &rb, {}))
+	testing.expect_value(t, oregl.async_readback_ready_count(&rb), 1)
+	testing.expect_value(t, ms.pbo_read_calls, 1)
+	out_buf: [4 * 4 * 16]u8
+	testing.expect(t, oregl.async_readback_read(ctx, &rb, out_buf[:]))
+	testing.expect_value(t, oregl.async_readback_ready_count(&rb), 0)
+	oregl.async_readback_destroy(ctx, &rb)
+
+	Cb_State :: struct {
+		lost:     int,
+		restored: int,
+	}
+	cb_state: Cb_State
+	oregl.set_context_callbacks(
+		ctx,
+		proc(c: ^oregl.Context, ud: rawptr) { (cast(^Cb_State)ud).lost += 1 },
+		proc(c: ^oregl.Context, ud: rawptr) { (cast(^Cb_State)ud).restored += 1 },
+		&cb_state,
+	)
+	cmd, cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, count = 3})
+	testing.expect(t, cmd_ok)
+	oregl.notify_context_lost(ctx)
+	testing.expect_value(t, cb_state.lost, 1)
+	testing.expect(t, !oregl.draw(ctx, cmd), "draw should fail while context is lost")
+	oregl.notify_context_restored(ctx)
+	testing.expect_value(t, cb_state.restored, 1)
+	testing.expect(t, oregl.draw(ctx, cmd), "draw should resume after context restore")
 
 	oregl.destroy(ctx)
 }

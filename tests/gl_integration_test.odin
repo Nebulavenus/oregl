@@ -402,5 +402,279 @@ void main() {
 	testing.expect(t, st_ok, "demo_run_self_test failed")
 	testing.expect(t, math.abs(st_sum - 48.0) < 0.01)
 	testing.expect_value(t, st_err, 0)
+
+	cube, cube_ok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{
+		radius       = 8,
+		color_format = .RGBA8,
+		color_filter = .Nearest,
+		depth        = true,
+	})
+	testing.expect(t, cube_ok)
+	defer oregl.framebuffer_cube_destroy(ctx, cube)
+
+	face_colors := [6][4]f32{
+		{1, 0, 0, 1},
+		{0, 1, 0, 1},
+		{0, 0, 1, 1},
+		{1, 1, 0, 1},
+		{1, 0, 1, 1},
+		{0, 1, 1, 1},
+	}
+	for fi in 0 ..< 6 {
+		oregl.clear(ctx, oregl.Clear_Options{
+			color       = face_colors[fi],
+			framebuffer = oregl.framebuffer_cube_face(ctx, cube, fi),
+		})
+	}
+
+	cube_sample_frag := `#version 300 es
+precision highp float;
+uniform samplerCube u_cube;
+uniform vec3 u_dir;
+out vec4 o_color;
+void main() {
+	o_color = texture(u_cube, u_dir);
+}
+`
+	cube_pass, cp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = cube_sample_frag})
+	testing.expect(t, cp_ok)
+	defer oregl.compute_pass_destroy(ctx, &cube_pass)
+
+	cube_u0 := [2]oregl.Uniform_Binding{
+		{name = "u_cube", value = cube},
+		{name = "u_dir", value = [3]f32{1, 0, 0}},
+	}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, cube_pass, fb_blit, cube_u0[:]))
+	cube_px: [8 * 8 * 4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 8, height = 8, framebuffer = fb_blit, format = .RGBA8}, cube_px[:]))
+	testing.expect_value(t, cube_px[0], 255)
+	testing.expect_value(t, cube_px[1], 0)
+	testing.expect_value(t, cube_px[2], 0)
+
+	cube_u2 := [2]oregl.Uniform_Binding{
+		{name = "u_cube", value = cube},
+		{name = "u_dir", value = [3]f32{0, 1, 0}},
+	}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, cube_pass, fb_blit, cube_u2[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 8, height = 8, framebuffer = fb_blit, format = .RGBA8}, cube_px[:]))
+	testing.expect_value(t, cube_px[0], 0)
+	testing.expect_value(t, cube_px[1], 0)
+	testing.expect_value(t, cube_px[2], 255)
+
+	copy_tex, ct_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width = 8, height = 8, format = .RGBA8, min_filter = .Nearest, mag_filter = .Nearest,
+	})
+	testing.expect(t, ct_ok)
+	defer oregl.texture_destroy(ctx, copy_tex)
+	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, copy_tex, fb_blit))
+
+	copy_read_frag := `#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() {
+	o_color = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0);
+}
+`
+	copy_pass, copy_pok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = copy_read_frag})
+	testing.expect(t, copy_pok)
+	defer oregl.compute_pass_destroy(ctx, &copy_pass)
+
+	oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{0, 0, 0, 1}, framebuffer = fb_blit})
+	u_ct := [1]oregl.Uniform_Binding{{name = "u_tex", value = copy_tex}}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, copy_pass, fb_blit, u_ct[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 8, height = 8, framebuffer = fb_blit, format = .RGBA8}, cube_px[:]))
+	testing.expect_value(t, cube_px[2], 255)
+
+	ext_u_frag := `#version 300 es
+precision highp float;
+uniform mat4 u_mats[2];
+uniform mat3x2 u_rect;
+uniform uint u_flags[2];
+out vec4 o_out;
+void main() {
+	vec4 p = u_mats[0] * vec4(1.0, 0.0, 0.0, 1.0) + u_mats[1] * vec4(0.0, 1.0, 0.0, 1.0);
+	vec2 r = u_rect * vec3(1.0, 2.0, 3.0);
+	o_out = vec4(p.x + p.y, r.x + r.y, float(u_flags[0] + u_flags[1]), 1.0);
+}
+`
+	ext_pass, ep_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = ext_u_frag})
+	testing.expect(t, ep_ok)
+	defer oregl.compute_pass_destroy(ctx, &ext_pass)
+
+	ext_fb, efb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 2, height = 2, color_format = .RGBA32F})
+	testing.expect(t, efb_ok)
+	defer oregl.framebuffer_destroy(ctx, ext_fb)
+
+	m0 := matrix[4, 4]f32{
+		2, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}
+	m1 := matrix[4, 4]f32{
+		1, 0, 0, 0,
+		0, 3, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}
+	mats := [2]matrix[4, 4]f32{m0, m1}
+	rect_m := matrix[2, 3]f32{
+		1, 2, 3,
+		4, 5, 6,
+	}
+	flags := [2]u32{7, 11}
+	ext_u := [3]oregl.Uniform_Binding{
+		{name = "u_mats", value = mats[:]},
+		{name = "u_rect", value = rect_m},
+		{name = "u_flags", value = flags[:]},
+	}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, ext_pass, ext_fb, ext_u[:]))
+	ext_out: [4][4]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 2, framebuffer = ext_fb, format = .RGBA32F}, slice.to_bytes(ext_out[:])))
+	testing.expect(t, math.abs(ext_out[0][0] - 5.0) < 0.001)
+	testing.expect(t, math.abs(ext_out[0][1] - 46.0) < 0.001)
+	testing.expect(t, math.abs(ext_out[0][2] - 18.0) < 0.001)
+
+	shadow_fb, sfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width         = 8,
+		height        = 8,
+		no_color      = true,
+		depth         = true,
+		depth_texture = true,
+		depth_format  = .Depth24,
+	})
+	testing.expect(t, sfb_ok)
+	defer oregl.framebuffer_destroy(ctx, shadow_fb)
+	oregl.clear(ctx, oregl.Clear_Options{depth = 0.5, framebuffer = shadow_fb})
+
+	shadow_samp, ss_ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_filter   = .Linear,
+		mag_filter   = .Linear,
+		wrap_s       = .Clamp_To_Edge,
+		wrap_t       = .Clamp_To_Edge,
+		compare_mode = true,
+		compare_func = .Lequal,
+	})
+	testing.expect(t, ss_ok)
+	defer oregl.sampler_destroy(ctx, shadow_samp)
+
+	shadow_frag := `#version 300 es
+precision highp float;
+uniform sampler2DShadow u_shadow;
+out vec4 o_out;
+void main() {
+	float lit = texture(u_shadow, vec3(0.5, 0.5, 0.25));
+	float dark = texture(u_shadow, vec3(0.5, 0.5, 0.75));
+	o_out = vec4(lit, dark, 0.0, 1.0);
+}
+`
+	shadow_pass, sp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = shadow_frag})
+	testing.expect(t, sp_ok)
+	defer oregl.compute_pass_destroy(ctx, &shadow_pass)
+
+	su := [1]oregl.Uniform_Binding{{name = "u_shadow", value = oregl.framebuffer_depth_texture(ctx, shadow_fb), sampler = shadow_samp}}
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, shadow_pass, ext_fb, su[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 2, framebuffer = ext_fb, format = .RGBA32F}, slice.to_bytes(ext_out[:])))
+	testing.expect(t, math.abs(ext_out[0][0] - 1.0) < 0.001)
+	testing.expect(t, math.abs(ext_out[0][1] - 0.0) < 0.001)
+
+	soa_pos: [8][2]f32
+	soa_vel: [8][2]f32
+	for i in 0 ..< 8 {
+		soa_pos[i] = {f32(i), 0}
+		soa_vel[i] = {2.0, 1.0}
+	}
+	soa_strides := [2]int{size_of([2]f32), size_of([2]f32)}
+	soa_inits := [2][]byte{slice.to_bytes(soa_pos[:]), slice.to_bytes(soa_vel[:])}
+	soa_attrs := [2]oregl.Attribute_Desc{
+		{name = "a_pos", size = 2, type = .F32, stride = size_of([2]f32)},
+		{name = "a_vel", size = 2, type = .F32, stride = size_of([2]f32)},
+	}
+	soa_tf, soa_ok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+		vert                  = tf_vert,
+		varyings              = tf_varyings[:],
+		attributes            = soa_attrs[:],
+		element_count         = 8,
+		mode                  = .Separate,
+		separate_strides      = soa_strides[:],
+		separate_initial_data = soa_inits[:],
+	})
+	testing.expect(t, soa_ok)
+	defer oregl.tf_ping_pong_destroy(ctx, &soa_tf)
+
+	for _ in 0 ..< 3 {
+		testing.expect(t, oregl.tf_ping_pong_step(ctx, &soa_tf, tf_u[:]))
+	}
+	out_soa_pos: [8][2]f32
+	out_soa_vel: [8][2]f32
+	testing.expect(t, oregl.tf_ping_pong_readback_at(ctx, &soa_tf, 0, slice.to_bytes(out_soa_pos[:])))
+	testing.expect(t, oregl.tf_ping_pong_readback_at(ctx, &soa_tf, 1, slice.to_bytes(out_soa_vel[:])))
+	for i in 0 ..< 8 {
+		testing.expect(t, math.abs(out_soa_pos[i][0] - (f32(i) + 6.0)) < 0.001)
+		testing.expect(t, math.abs(out_soa_vel[i][1] - 4.0) < 0.001)
+		testing.expect(t, math.abs(out_soa_pos[i][1] - 9.0) < 0.001)
+	}
+
+	pp3d, pp3d_ok := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{
+		width  = 2,
+		height = 2,
+		depth  = 3,
+		target = .Tex_3D,
+		format = .RGBA32F,
+		filter = .Nearest,
+	})
+	testing.expect(t, pp3d_ok)
+	defer oregl.ping_pong_3d_destroy(ctx, &pp3d)
+
+	vol_init: [3 * 2 * 2][4]f32
+	for z in 0 ..< 3 {
+		for i in 0 ..< 4 {
+			vol_init[z * 4 + i] = {f32(z + 1), 0, 0, 1}
+		}
+	}
+	testing.expect(t, oregl.ping_pong_3d_upload(ctx, &pp3d, slice.to_bytes(vol_init[:])))
+
+	vol_frag := `#version 300 es
+precision highp float;
+uniform sampler3D u_state;
+uniform int u_layer;
+out vec4 o_out;
+void main() {
+	vec4 v = texelFetch(u_state, ivec3(gl_FragCoord.xy, u_layer), 0);
+	o_out = v + vec4(float(u_layer + 1), 0.0, 0.0, 0.0);
+}
+`
+	vol_pass, vp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = vol_frag})
+	testing.expect(t, vp_ok)
+	defer oregl.compute_pass_destroy(ctx, &vol_pass)
+
+	testing.expect(t, oregl.compute_pass_step_3d(ctx, vol_pass, &pp3d))
+	testing.expect(t, oregl.compute_pass_step_3d(ctx, vol_pass, &pp3d))
+
+	for z in 0 ..< 3 {
+		layer_out: [4][4]f32
+		testing.expect(t, oregl.ping_pong_3d_readback_layer(ctx, &pp3d, i32(z), slice.to_bytes(layer_out[:])))
+		expected := f32((z + 1) * 3)
+		testing.expect(t, math.abs(layer_out[0][0] - expected) < 0.001)
+	}
+
+	arb, arb_ok := oregl.async_readback_create(ctx, 2, 2, .RGBA32F)
+	testing.expect(t, arb_ok)
+	defer oregl.async_readback_destroy(ctx, &arb)
+
+	oregl.clear_color_attachment_f32(ctx, ext_fb, 0, {7.0, 8.0, 9.0, 1.0})
+	testing.expect(t, oregl.async_readback_begin(ctx, &arb, ext_fb))
+	oregl.clear_color_attachment_f32(ctx, ext_fb, 0, {11.0, 12.0, 13.0, 1.0})
+	testing.expect(t, oregl.async_readback_begin(ctx, &arb, ext_fb))
+	testing.expect_value(t, oregl.async_readback_ready_count(&arb), 2)
+
+	pbo_out1: [4][4]f32
+	pbo_out2: [4][4]f32
+	testing.expect(t, oregl.async_readback_read(ctx, &arb, slice.to_bytes(pbo_out1[:])))
+	testing.expect(t, oregl.async_readback_read(ctx, &arb, slice.to_bytes(pbo_out2[:])))
+	testing.expect(t, math.abs(pbo_out1[0][0] - 7.0) < 0.001)
+	testing.expect(t, math.abs(pbo_out2[0][0] - 11.0) < 0.001)
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

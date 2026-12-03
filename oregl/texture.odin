@@ -12,49 +12,61 @@ Texture_Resource :: struct {
 	levels:    i32,
 	min_filter: Filter_Mode,
 	mag_filter: Filter_Mode,
-	wrap_s:    Wrap_Mode,
-	wrap_t:    Wrap_Mode,
-	wrap_r:    Wrap_Mode,
-	immutable: bool,
-	ref_count: int,
-	bytes:     int,
+	wrap_s:       Wrap_Mode,
+	wrap_t:       Wrap_Mode,
+	wrap_r:       Wrap_Mode,
+	anisotropy:   f32,
+	compare_mode: bool,
+	compare_func: Compare_Func,
+	immutable:    bool,
+	ref_count:    int,
+	bytes:        int,
 }
 
 Texture_Desc :: struct {
-	target:     Texture_Target,
-	format:     Texture_Format,
-	width:      i32,
-	height:     i32,
-	depth:      i32,
-	levels:     i32,
-	min_filter: Filter_Mode,
-	mag_filter: Filter_Mode,
-	wrap_s:     Wrap_Mode,
-	wrap_t:     Wrap_Mode,
-	wrap_r:     Wrap_Mode,
-	mipmap:     bool,
-	immutable:  bool,
-	flip_y:     bool,
-	alignment:  i32,
-	data:       []byte,
-	cube_faces: [6][]byte,
+	target:       Texture_Target,
+	format:       Texture_Format,
+	width:        i32,
+	height:       i32,
+	depth:        i32,
+	levels:       i32,
+	min_filter:   Filter_Mode,
+	mag_filter:   Filter_Mode,
+	wrap_s:       Wrap_Mode,
+	wrap_t:       Wrap_Mode,
+	wrap_r:       Wrap_Mode,
+	anisotropy:   f32,
+	compare_mode: bool,
+	compare_func: Compare_Func,
+	mipmap:       bool,
+	immutable:    bool,
+	flip_y:       bool,
+	alignment:    i32,
+	data:         []byte,
+	cube_faces:   [6][]byte,
 }
 
 Sampler_Resource :: struct {
-	gl_id:      u32,
-	min_filter: Filter_Mode,
-	mag_filter: Filter_Mode,
-	wrap_s:     Wrap_Mode,
-	wrap_t:     Wrap_Mode,
-	wrap_r:     Wrap_Mode,
+	gl_id:        u32,
+	min_filter:   Filter_Mode,
+	mag_filter:   Filter_Mode,
+	wrap_s:       Wrap_Mode,
+	wrap_t:       Wrap_Mode,
+	wrap_r:       Wrap_Mode,
+	anisotropy:   f32,
+	compare_mode: bool,
+	compare_func: Compare_Func,
 }
 
 Sampler_Desc :: struct {
-	min_filter: Filter_Mode,
-	mag_filter: Filter_Mode,
-	wrap_s:     Wrap_Mode,
-	wrap_t:     Wrap_Mode,
-	wrap_r:     Wrap_Mode,
+	min_filter:   Filter_Mode,
+	mag_filter:   Filter_Mode,
+	wrap_s:       Wrap_Mode,
+	wrap_t:       Wrap_Mode,
+	wrap_r:       Wrap_Mode,
+	anisotropy:   f32,
+	compare_mode: bool,
+	compare_func: Compare_Func,
 }
 
 calc_mip_levels :: proc(w, h, d: i32) -> i32 {
@@ -190,6 +202,14 @@ apply_texture_params :: proc(ctx: ^Context, gl_target: GL_Enum, target: Texture_
 	if target == .Tex_3D || target == .Tex_Cube {
 		b.tex_parameter_i(b, gl_target, GL_TEXTURE_WRAP_R, wrap_to_gl(res.wrap_r))
 	}
+	if res.anisotropy > 1.0 && ctx.limits.max_anisotropy > 1.0 {
+		aniso := min(res.anisotropy, ctx.limits.max_anisotropy)
+		b.tex_parameter_f(b, gl_target, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso)
+	}
+	if res.compare_mode {
+		b.tex_parameter_i(b, gl_target, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
+		b.tex_parameter_i(b, gl_target, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(res.compare_func)))
+	}
 }
 
 texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool) {
@@ -234,12 +254,15 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		levels     = levels,
 		min_filter = min_flt,
 		mag_filter = mag_flt,
-		wrap_s     = desc.wrap_s,
-		wrap_t     = desc.wrap_t,
-		wrap_r     = desc.wrap_r,
-		immutable  = desc.immutable,
-		ref_count  = 1,
-		bytes      = estimate_texture_bytes(desc.target, desc.format, w, h, d, levels),
+		wrap_s       = desc.wrap_s,
+		wrap_t       = desc.wrap_t,
+		wrap_r       = desc.wrap_r,
+		anisotropy   = desc.anisotropy,
+		compare_mode = desc.compare_mode,
+		compare_func = desc.compare_func,
+		immutable    = desc.immutable,
+		ref_count    = 1,
+		bytes        = info.is_compressed ? max(len(desc.data), 1) : estimate_texture_bytes(desc.target, desc.format, w, h, d, levels),
 	}
 
 	b.active_texture(b, 0)
@@ -272,7 +295,10 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 		}
 		defer if len(flipped) > 0 { delete(flipped, ctx.allocator) }
 
-		if desc.immutable {
+		if info.is_compressed {
+			ptr := len(upload) > 0 ? raw_data(upload) : nil
+			b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(upload), ptr)
+		} else if desc.immutable {
 			if len(upload) > 0 {
 				b.tex_sub_image_2d(b, GL_TEXTURE_2D, 0, 0, 0, w, h, info.format, info.pixel_type, len(upload), raw_data(upload))
 			}
@@ -368,16 +394,152 @@ texture_subimage :: proc(
 
 	switch res.target {
 	case .Tex_2D:
-		b.tex_sub_image_2d(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
+		if info.is_compressed {
+			b.compressed_tex_sub_image_2d(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.internal_format, len(data), raw_data(data))
+		} else {
+			b.tex_sub_image_2d(b, GL_TEXTURE_2D, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
+		}
 	case .Tex_Cube:
 		face_target := GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
-		b.tex_sub_image_2d(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
+		if info.is_compressed {
+			b.compressed_tex_sub_image_2d(b, face_target, level, x, y, sub_w, sub_h, info.internal_format, len(data), raw_data(data))
+		} else {
+			b.tex_sub_image_2d(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
+		}
 	case .Tex_2D_Array, .Tex_3D:
 		sub_d := d > 0 ? d : res.depth - z
 		b.tex_sub_image_3d(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.format, info.pixel_type, len(data), raw_data(data))
 	}
 
 	b.bind_texture(b, gl_target, 0)
+	return true
+}
+
+texture_copy_from_framebuffer :: proc(
+	ctx: ^Context,
+	handle: Texture_Handle,
+	src_fbo: Framebuffer_Handle = {},
+	src_x: i32 = 0,
+	src_y: i32 = 0,
+	w: i32 = 0,
+	h: i32 = 0,
+	dst_x: i32 = 0,
+	dst_y: i32 = 0,
+	level: i32 = 0,
+	face: i32 = 0,
+) -> bool {
+	res, ok := pool_get(&ctx.textures, Handle(handle))
+	if !ok {
+		return false
+	}
+	copy_w := w > 0 ? w : res.width - dst_x
+	copy_h := h > 0 ? h : res.height - dst_y
+	if copy_w <= 0 || copy_h <= 0 {
+		return false
+	}
+
+	b := &ctx.backend
+	src_gl: u32 = 0
+	if src_fbo.id != 0 {
+		fb_res, fok := pool_get(&ctx.framebuffers, Handle(src_fbo))
+		if !fok {
+			return false
+		}
+		src_gl = fb_res.gl_id
+	}
+
+	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, src_gl)
+	if src_gl != 0 {
+		b.read_buffer(b, GL_COLOR_ATTACHMENT0)
+	} else {
+		b.read_buffer(b, GL_BACK)
+	}
+
+	gl_target := texture_target_to_gl(res.target)
+	b.active_texture(b, 0)
+	ctx.active_tex_unit = 0
+	ctx.texture_units[0].tex_gl_id = 0
+	b.bind_texture(b, gl_target, res.gl_id)
+
+	copy_target := gl_target
+	if res.target == .Tex_Cube {
+		copy_target = GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
+	}
+	b.copy_tex_sub_image_2d(b, copy_target, level, dst_x, dst_y, src_x, src_y, copy_w, copy_h)
+	b.bind_texture(b, gl_target, 0)
+
+	cur_fb_gl: u32 = 0
+	if ctx.current_state.framebuffer.id != 0 {
+		if cfb, cok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); cok {
+			cur_fb_gl = cfb.gl_id
+		}
+	}
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_gl)
+	return true
+}
+
+texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc) -> bool {
+	res, ok := pool_get(&ctx.textures, Handle(handle))
+	if !ok {
+		return false
+	}
+	if res.immutable {
+		set_error(ctx, "cannot re-initialize immutable texture")
+		return false
+	}
+
+	w := desc.width > 0 ? desc.width : res.width
+	h := desc.height > 0 ? desc.height : res.height
+	d := desc.depth > 0 ? desc.depth : res.depth
+	info := texture_format_info(desc.format)
+
+	b := &ctx.backend
+	gl_target := texture_target_to_gl(res.target)
+	b.active_texture(b, 0)
+	ctx.active_tex_unit = 0
+	ctx.texture_units[0].tex_gl_id = 0
+	b.bind_texture(b, gl_target, res.gl_id)
+	b.pixel_store_i(b, GL_UNPACK_ALIGNMENT, desc.alignment > 0 ? desc.alignment : 1)
+
+	switch res.target {
+	case .Tex_2D:
+		if info.is_compressed {
+			b.compressed_tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+		} else {
+			b.tex_image_2d(b, GL_TEXTURE_2D, 0, info.internal_format, w, h, info.format, info.pixel_type, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+		}
+	case .Tex_Cube:
+		for face in 0 ..< 6 {
+			ft := GL_Enum(u32(GL_TEXTURE_CUBE_MAP_POSITIVE_X) + u32(face))
+			fd := desc.cube_faces[face]
+			b.tex_image_2d(b, ft, 0, info.internal_format, w, h, info.format, info.pixel_type, len(fd), len(fd) > 0 ? raw_data(fd) : nil)
+		}
+	case .Tex_2D_Array, .Tex_3D:
+		b.tex_image_3d(b, gl_target, 0, info.internal_format, w, h, d, info.format, info.pixel_type, len(desc.data), len(desc.data) > 0 ? raw_data(desc.data) : nil)
+	}
+
+	res.format = desc.format
+	res.width = w
+	res.height = h
+	res.depth = d
+	res.min_filter = info.is_integer ? .Nearest : desc.min_filter
+	res.mag_filter = info.is_integer ? .Nearest : desc.mag_filter
+	res.wrap_s = desc.wrap_s
+	res.wrap_t = desc.wrap_t
+	res.wrap_r = desc.wrap_r
+	res.anisotropy = desc.anisotropy
+	res.compare_mode = desc.compare_mode
+	res.compare_func = desc.compare_func
+	apply_texture_params(ctx, gl_target, res.target, res)
+
+	if desc.mipmap && !info.is_integer && !info.is_compressed {
+		b.generate_mipmap(b, gl_target)
+	}
+
+	b.bind_texture(b, gl_target, 0)
+	new_bytes := info.is_compressed ? max(len(desc.data), 1) : estimate_texture_bytes(res.target, res.format, w, h, d, res.levels)
+	ctx.stats.texture_bytes += new_bytes - res.bytes
+	res.bytes = new_bytes
 	return true
 }
 
@@ -493,14 +655,25 @@ sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bo
 	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_S, wrap_to_gl(desc.wrap_s))
 	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_T, wrap_to_gl(desc.wrap_t))
 	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_R, wrap_to_gl(desc.wrap_r))
+	if desc.anisotropy > 1.0 && ctx.limits.max_anisotropy > 1.0 {
+		aniso := min(desc.anisotropy, ctx.limits.max_anisotropy)
+		b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso)
+	}
+	if desc.compare_mode {
+		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
+		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(desc.compare_func)))
+	}
 
 	res := Sampler_Resource{
-		gl_id      = gl_id,
-		min_filter = desc.min_filter,
-		mag_filter = desc.mag_filter,
-		wrap_s     = desc.wrap_s,
-		wrap_t     = desc.wrap_t,
-		wrap_r     = desc.wrap_r,
+		gl_id        = gl_id,
+		min_filter   = desc.min_filter,
+		mag_filter   = desc.mag_filter,
+		wrap_s       = desc.wrap_s,
+		wrap_t       = desc.wrap_t,
+		wrap_r       = desc.wrap_r,
+		anisotropy   = desc.anisotropy,
+		compare_mode = desc.compare_mode,
+		compare_func = desc.compare_func,
 	}
 	h := Sampler_Handle(pool_alloc(&ctx.samplers, res))
 	ctx.stats.sampler_count += 1

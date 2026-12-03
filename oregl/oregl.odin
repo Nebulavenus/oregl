@@ -43,9 +43,17 @@ Context :: struct {
 	current_program: u32,
 	current_vao:     u32,
 	empty_vao:       u32,
+	scratch_vao:     u32,
+	scratch_attrib_mask: u32,
 	active_tex_unit: i32,
 	tex_use_clock:   u64,
 	texture_units:   [MAX_TEXTURE_UNITS]Texture_Unit_Slot,
+
+	profiling_enabled:   bool,
+	context_lost:        bool,
+	on_context_lost:     Context_Callback,
+	on_context_restored: Context_Callback,
+	callback_user_data:  rawptr,
 
 	scope_stack:     [MAX_SCOPE_DEPTH]Scope_Frame,
 	scope_depth:     int,
@@ -64,10 +72,11 @@ Context :: struct {
 	elements:        Pool(Elements_Resource),
 	textures:        Pool(Texture_Resource),
 	samplers:        Pool(Sampler_Resource),
-	renderbuffers:   Pool(Renderbuffer_Resource),
-	framebuffers:    Pool(Framebuffer_Resource),
-	vaos:            Pool(VAO_Resource),
-	commands:        Pool(Command_Resource),
+	renderbuffers:     Pool(Renderbuffer_Resource),
+	framebuffers:      Pool(Framebuffer_Resource),
+	framebuffer_cubes: Pool(Framebuffer_Cube_Resource),
+	vaos:              Pool(VAO_Resource),
+	commands:          Pool(Command_Resource),
 	programs:        [dynamic]Program_Entry,
 }
 
@@ -151,6 +160,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	pool_init(&ctx.samplers, allocator)
 	pool_init(&ctx.renderbuffers, allocator)
 	pool_init(&ctx.framebuffers, allocator)
+	pool_init(&ctx.framebuffer_cubes, allocator)
 	pool_init(&ctx.vaos, allocator)
 	pool_init(&ctx.commands, allocator)
 	ctx.programs = make([dynamic]Program_Entry, allocator)
@@ -159,6 +169,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	ctx.scoped_attribs = make([dynamic]Attribute_Desc, allocator)
 
 	ctx.empty_vao = ctx.backend.create_vao(&ctx.backend)
+	ctx.scratch_vao = ctx.backend.create_vao(&ctx.backend)
 
 	def_state := default_pipeline_state(ctx.width, ctx.height)
 	ctx.next_state = def_state
@@ -183,9 +194,16 @@ query_limits :: proc(ctx: ^Context) {
 		max_color_attachments    = min(b.get_integer(b, GL_MAX_COLOR_ATTACHMENTS), i32(MAX_COLOR_ATTACHMENTS)),
 		max_ubo_bindings         = min(b.get_integer(b, GL_MAX_UNIFORM_BUFFER_BINDINGS), i32(MAX_UBO_BINDINGS)),
 		max_samples              = b.get_integer(b, GL_MAX_SAMPLES),
+		max_anisotropy           = 1.0,
 		color_buffer_float       = b.enable_extension(b, "EXT_color_buffer_float"),
 		texture_float_linear     = b.enable_extension(b, "OES_texture_float_linear"),
 		is_webgl2                = b.kind == .WebGL2,
+	}
+	if b.enable_extension(b, "EXT_texture_filter_anisotropic") {
+		aniso := b.get_float(b, GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT)
+		if aniso >= 1.0 {
+			ctx.limits.max_anisotropy = aniso
+		}
 	}
 	if ctx.limits.max_texture_units <= 0 {
 		ctx.limits.max_texture_units = 8
@@ -217,6 +235,14 @@ destroy :: proc(ctx: ^Context) {
 		}
 	}
 	delete(ctx.programs)
+
+	for i in 0 ..< len(ctx.framebuffer_cubes.slots) {
+		slot := &ctx.framebuffer_cubes.slots[i]
+		if slot.alive {
+			h := Framebuffer_Cube_Handle{id = u32(i + 1), gen = slot.gen}
+			framebuffer_cube_destroy(ctx, h)
+		}
+	}
 
 	for i in 0 ..< len(ctx.framebuffers.slots) {
 		slot := &ctx.framebuffers.slots[i]
@@ -274,12 +300,17 @@ destroy :: proc(ctx: ^Context) {
 		}
 	}
 
+	if ctx.scratch_vao != 0 {
+		ctx.backend.delete_vao(&ctx.backend, ctx.scratch_vao)
+		ctx.scratch_vao = 0
+	}
 	if ctx.empty_vao != 0 {
 		ctx.backend.delete_vao(&ctx.backend, ctx.empty_vao)
 		ctx.empty_vao = 0
 	}
 
 	pool_destroy(&ctx.commands)
+	pool_destroy(&ctx.framebuffer_cubes)
 	pool_destroy(&ctx.framebuffers)
 	pool_destroy(&ctx.renderbuffers)
 	pool_destroy(&ctx.vaos)
@@ -351,6 +382,31 @@ refresh :: proc(ctx: ^Context) {
 
 get_error :: proc(ctx: ^Context) -> GL_Enum {
 	return ctx.backend.get_error(&ctx.backend)
+}
+
+set_profiling :: proc(ctx: ^Context, enabled: bool) {
+	ctx.profiling_enabled = enabled
+}
+
+set_context_callbacks :: proc(ctx: ^Context, on_lost, on_restored: Context_Callback, user_data: rawptr = nil) {
+	ctx.on_context_lost = on_lost
+	ctx.on_context_restored = on_restored
+	ctx.callback_user_data = user_data
+}
+
+notify_context_lost :: proc(ctx: ^Context) {
+	ctx.context_lost = true
+	if ctx.on_context_lost != nil {
+		ctx.on_context_lost(ctx, ctx.callback_user_data)
+	}
+}
+
+notify_context_restored :: proc(ctx: ^Context) {
+	ctx.context_lost = false
+	refresh(ctx)
+	if ctx.on_context_restored != nil {
+		ctx.on_context_restored(ctx, ctx.callback_user_data)
+	}
 }
 
 framebuffer_dimensions :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> (i32, i32) {

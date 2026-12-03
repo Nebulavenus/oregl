@@ -52,8 +52,14 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.GetIntegerv(u32(pname), &val)
 			return val
 		},
+		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
+			val: f32
+			gl.GetFloatv(u32(pname), &val)
+			return val
+		},
 		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
-			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" || name == "OES_texture_float_linear" {
+			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" ||
+			   name == "OES_texture_float_linear" || name == "EXT_texture_filter_anisotropic" {
 				return true
 			}
 			return false
@@ -260,6 +266,15 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
 			gl.TexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), u32(pixel_type), data)
 		},
+		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
+			gl.CopyTexSubImage2D(u32(target), level, xoffset, yoffset, x, y, w, h)
+		},
+		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
+			gl.CompressedTexImage2D(u32(target), level, u32(internal_fmt), w, h, 0, i32(size), data)
+		},
+		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			gl.CompressedTexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), i32(size), data)
+		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
 			gl.GenerateMipmap(u32(target))
 		},
@@ -278,6 +293,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {
 			gl.SamplerParameteri(id, u32(pname), param)
+		},
+		sampler_parameter_f = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: f32) {
+			gl.SamplerParameterf(id, u32(pname), param)
 		},
 
 		create_renderbuffer = proc(b: ^GL_Backend) -> u32 {
@@ -345,6 +363,12 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			if len(dst) > 0 {
 				gl.ReadPixels(x, y, w, h, u32(fmt), u32(pixel_type), raw_data(dst))
 			}
+		},
+		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
+			gl.BindBuffer(gl.PIXEL_PACK_BUFFER, pbo_id)
+			gl.ReadPixels(x, y, w, h, u32(fmt), u32(pixel_type), nil)
+			gl.BindBuffer(gl.PIXEL_PACK_BUFFER, 0)
+			return true
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {
@@ -523,6 +547,26 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				gl.Uniform1iv(loc, i32(len(v)), raw_data(v))
 			}
 		},
+		uniform_2iv = proc(b: ^GL_Backend, loc: i32, v: [][2]i32) {
+			if len(v) > 0 {
+				gl.Uniform2iv(loc, i32(len(v)), &v[0][0])
+			}
+		},
+		uniform_3iv = proc(b: ^GL_Backend, loc: i32, v: [][3]i32) {
+			if len(v) > 0 {
+				gl.Uniform3iv(loc, i32(len(v)), &v[0][0])
+			}
+		},
+		uniform_4iv = proc(b: ^GL_Backend, loc: i32, v: [][4]i32) {
+			if len(v) > 0 {
+				gl.Uniform4iv(loc, i32(len(v)), &v[0][0])
+			}
+		},
+		uniform_1uiv = proc(b: ^GL_Backend, loc: i32, v: []u32) {
+			if len(v) > 0 {
+				gl.Uniform1uiv(loc, i32(len(v)), raw_data(v))
+			}
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			arr := intrinsics.matrix_flatten(m)
 			gl.UniformMatrix2fv(loc, 1, false, &arr[0])
@@ -534,6 +578,40 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		uniform_mat4 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 4]f32) {
 			arr := intrinsics.matrix_flatten(m)
 			gl.UniformMatrix4fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat2x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 3]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix3x2fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat3x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 2]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix2x3fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat2x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 4]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix4x2fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat4x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 2]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix2x4fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat3x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 4]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix4x3fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
+			arr := intrinsics.matrix_flatten(m)
+			gl.UniformMatrix3x4fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix3fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 4]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix4fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
 		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {

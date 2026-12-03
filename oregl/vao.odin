@@ -77,6 +77,69 @@ configure_vao_attributes :: proc(ctx: ^Context, vao_gl: u32, prog_idx: int, attr
 	return true
 }
 
+bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attribute_Desc, elems: Elements_Handle) -> bool {
+	b := &ctx.backend
+	bind_vao_cached(ctx, ctx.scratch_vao)
+
+	new_mask: u32 = 0
+	for attr in attrs {
+		loc := attr.location
+		if len(attr.name) > 0 && prog_idx >= 0 {
+			loc = program_attrib_location(ctx, prog_idx, attr.name)
+		}
+		if loc < 0 || loc >= MAX_VERTEX_ATTRIBS {
+			continue
+		}
+
+		bit := u32(1) << u32(loc)
+		if c, has_const := attr.constant.?; has_const {
+			if (ctx.scratch_attrib_mask & bit) != 0 {
+				b.disable_vertex_attrib(b, u32(loc))
+			}
+			b.vertex_attrib_4f(b, u32(loc), c[0], c[1], c[2], c[3])
+			continue
+		}
+
+		buf_res, bok := pool_get(&ctx.buffers, Handle(attr.buffer))
+		if !bok {
+			return false
+		}
+
+		size := attr.size > 0 ? attr.size : 4
+		b.bind_buffer(b, GL_ARRAY_BUFFER, buf_res.gl_id)
+		b.enable_vertex_attrib(b, u32(loc))
+		if attr.integer {
+			b.vertex_attrib_i_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.stride, attr.offset)
+		} else {
+			b.vertex_attrib_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.normalized, attr.stride, attr.offset)
+		}
+		b.vertex_attrib_divisor(b, u32(loc), attr.divisor)
+		new_mask |= bit
+	}
+
+	stale := ctx.scratch_attrib_mask & ~new_mask
+	for loc in u32(0) ..< MAX_VERTEX_ATTRIBS {
+		if (stale & (u32(1) << loc)) != 0 {
+			b.disable_vertex_attrib(b, loc)
+		}
+	}
+	ctx.scratch_attrib_mask = new_mask
+
+	b.bind_buffer(b, GL_ARRAY_BUFFER, 0)
+
+	if elems.id != 0 {
+		el_res, eok := pool_get(&ctx.elements, Handle(elems))
+		if !eok {
+			return false
+		}
+		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, el_res.gl_id)
+	} else {
+		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+	}
+
+	return true
+}
+
 vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	b := &ctx.backend
 	gl_id := b.create_vao(b)

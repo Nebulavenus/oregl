@@ -62,3 +62,19 @@ resize_canvas :: proc "contextless" (w, h: i32) {
 get_self_test_passed :: proc "contextless" () -> i32 {
 	return g_self_test_passed ? 1 : 0
 }
+
+@(export)
+on_context_lost :: proc "contextless" () {
+	context = runtime.default_context()
+	if g_ctx != nil {
+		oregl.notify_context_lost(g_ctx)
+	}
+}
+
+@(export)
+on_context_restored :: proc "contextless" () {
+	context = runtime.default_context()
+	if g_ctx != nil {
+		oregl.notify_context_restored(g_ctx)
+	}
+}

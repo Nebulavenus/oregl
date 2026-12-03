@@ -143,9 +143,10 @@ Available actions:
 - `.\build.ps1 check` — typecheck `oregl`, `tests`, `examples/native` (Windows) AND `oregl`, `examples/wasm` (`js_wasm32`).
 - `.\build.ps1 test` — run `tests` (mock unit tests + native SDL3/OpenGL GPU integration tests) with Odin's tracking allocator.
 - `.\build.ps1 wasm` — build `examples/wasm` to `build/web/oregl_demo.wasm` and stage `odin.js` + `index.html`.
-- `.\build.ps1 serve` — build WASM and serve `build/web` locally over HTTP.
+- `.\build.ps1 run-wasm [-Port 8080]` — build WASM, open `http://localhost:<Port>` in browser, and serve `build/web`.
+- `.\build.ps1 serve [-Port 8080]` — build WASM and serve `build/web` locally over HTTP (no browser launch).
 - `.\build.ps1 native` (or `.\build.ps1 build`) — build native SDL3 + OpenGL 3.3 Core demo to `build/oregl_demo.exe`.
-- `.\build.ps1 run` — build and run the native demo.
+- `.\build.ps1 run-native` (or `.\build.ps1 run`) — build and run the native demo (forwards extra args to the executable, e.g. `--smoke-test`).
 - `.\build.ps1 release` — optimized WASM + native builds.
 - `.\build.ps1 debug` — build native demo and launch RAD Debugger.
 - `.\build.ps1 clean` — remove `build/`.

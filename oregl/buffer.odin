@@ -253,6 +253,42 @@ elements_create_u32 :: proc(ctx: ^Context, indices: []u32, primitive: Primitive 
 	})
 }
 
+elements_update :: proc(
+	ctx: ^Context,
+	handle: Elements_Handle,
+	data: []byte,
+	count: i32 = -1,
+	primitive: Maybe(Primitive) = nil,
+	usage: Maybe(Buffer_Usage) = nil,
+) -> bool {
+	res, ok := pool_get(&ctx.elements, Handle(handle))
+	if !ok {
+		return false
+	}
+	if p, has_p := primitive.?; has_p {
+		res.primitive = p
+	}
+	if u, has_u := usage.?; has_u {
+		res.usage = u
+	}
+
+	elem_size := index_type_size(res.index_type)
+	new_count := count
+	if new_count < 0 {
+		new_count = i32(len(data) / elem_size)
+	}
+
+	b := &ctx.backend
+	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, res.gl_id)
+	b.buffer_data(b, GL_ELEMENT_ARRAY_BUFFER, len(data), len(data) > 0 ? raw_data(data) : nil, buffer_usage_to_gl(res.usage))
+	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+
+	ctx.stats.buffer_bytes += len(data) - res.size
+	res.size = len(data)
+	res.count = new_count
+	return true
+}
+
 elements_subdata :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, byte_offset: uintptr = 0) -> bool {
 	res, ok := pool_get(&ctx.elements, Handle(handle))
 	if !ok {

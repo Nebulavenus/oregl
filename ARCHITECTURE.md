@@ -17,11 +17,11 @@ oregl/
 │   ├── state.odin             # Pipeline_State, State_Overrides, dirty diffing, scope stack
 │   ├── shader.odin            # Shader/program dedup cache, GLSL 300 es <-> 330 core adapter, reflection
 │   ├── buffer.odin            # Buffer & Elements (VBO, EBO, UBO, Transform Feedback, subdata, copy)
-│   ├── texture.odin           # Texture (2D, Cube, 2D Array, 3D), Sampler, unit allocator
-│   ├── framebuffer.odin       # Renderbuffer & Framebuffer (MRT, depth/stencil, layered, MSAA, resize)
-│   ├── vao.odin               # Hardware VAO + attribute/divisor/integer-attrib bindings
-│   ├── command.odin           # Compiled Command, Draw_Args, draw, draw_batch, scope_begin/scope_end
-│   └── gpgpu.odin             # Compute emulation: Ping_Pong, Compute_Pass, Reduction_Pyramid, TF_Ping_Pong
+│   ├── texture.odin           # Texture (2D, Cube, 2D Array, 3D, compressed), Sampler, copyTex, unit cache
+│   ├── framebuffer.odin       # Renderbuffer, Framebuffer (MRT, depth/stencil, layered, MSAA), Framebuffer_Cube
+│   ├── vao.odin               # Hardware VAO + scratch_vao for zero-alloc dynamic attribute bindings
+│   ├── command.odin           # Compiled Command, hoisted draw_batch, draw_scoped, scope_begin/end, profiling
+│   └── gpgpu.odin             # Compute emulation: Ping_Pong, Ping_Pong_3D, Compute_Pass, Reduction_Pyramid, TF_Ping_Pong (interleaved & SOA), Async_Readback
 ├── tests/                     # Boundary & invariant test suite (`package oregl_tests`)
 │   ├── oregl_unit_test.odin   # Deterministic mock-backend contract & leak tests
 │   └── gl_integration_test.odin # #+build !js — Real SDL3 + OpenGL 3.3 Core GPU verification
@@ -52,21 +52,24 @@ Every GPU object (`Buffer_Handle`, `Elements_Handle`, `Texture_Handle`, `Sampler
 - `oregl.destroy(ctx)` tears down all live resources in reverse dependency order (`commands -> programs/shaders -> framebuffers -> renderbuffers -> vaos -> samplers -> textures -> elements -> buffers`) with zero leaks under Odin's tracking allocator.
 
 ### 3. Stateless Command Model & Scoped State Diffing
-- `Pipeline_State` mirrors full WebGL2 rasterization state (depth, blend, stencil, cull, front face, polygon offset, color mask, dither, line width, sample coverage, scissor, viewport, framebuffer, rasterizer discard).
+- `Pipeline_State` mirrors full WebGL2 rasterization state (depth, blend, stencil, cull, front face, polygon offset, color mask, dither, line width, sample coverage, scissor, viewport, framebuffer, rasterizer discard), paired with safe constructor helpers (`depth_state`, `blend_alpha`, `blend_additive`, `cull_state`, `scissor_state`, `viewport_state`, `stencil_state`).
 - `Context` maintains `current_state` (driver mirror) and `next_state` (active scoped defaults) plus a `state_dirty` flag.
 - `State_Overrides` uses `Maybe(T)` fields: omitted fields inherit from the active scope.
 - `scope_begin(ctx, cmd, args)` / `defer scope_end(ctx)` pushes scoped state, uniforms, UBOs, attributes, shaders, and draw parameters onto a stack without per-call heap allocations.
-- `draw` and `draw_batch` diff only changed state against `current_state`, cache texture units by residency/bind-count, and skip redundant GL calls.
+- `command_create` pre-resolves static uniform locations and UBO block indices; `draw_batch` hoists invariant program, state, VAO, static uniforms, and UBOs once outside the draw loop; dynamic attributes reuse a persistent `scratch_vao` with an enabled-attribute bitmask instead of allocating temporary VAOs.
+- `draw_scoped(ctx, args)` executes directly against active scoped state/shaders.
 
 ### 4. First-Class GPGPU Compute Emulation (`gpgpu.odin`)
-`oregl` provides two complementary WebGL2-compatible compute workflows:
-1. **Fragment Grid Compute (`Ping_Pong`, `Compute_Pass`, `Reduction_Pyramid`)**:
-   - Attribute-less fullscreen triangle (`gl_VertexID`) writing to single or MRT float/half-float/int FBOs (`R32F`, `RG32F`, `RGBA32F`, `RGBA16F`, `R32I`, `R32UI`, etc.).
+`oregl` provides three complementary WebGL2-compatible compute workflows:
+1. **Fragment Grid & Volumetric Compute (`Ping_Pong`, `Ping_Pong_3D`, `Compute_Pass`, `Reduction_Pyramid`)**:
+   - Attribute-less fullscreen triangle (`gl_VertexID`) writing to single or MRT float/half-float/int FBOs (`R32F`, `RG32F`, `RGBA32F`, `RGBA16F`, `R32I`, `R32UI`, etc.), or layered 3D / 2D-Array textures (`Ping_Pong_3D` via `framebufferTextureLayer`).
    - `Ping_Pong` manages paired double-buffered FBOs with upload, swap, resize, clear, and CPU readback.
-   - `Reduction_Pyramid` runs hierarchical halving passes down to `1x1` for GPU sum/min/max/average reductions.
+   - `Reduction_Pyramid` runs hierarchical halving passes down to `1x1` for GPU sum/min/max/average reductions (supporting NPOT dimensions).
 2. **Vertex Buffer Compute (`TF_Ping_Pong`)**:
-   - Uses WebGL2 / GL 3.3 **Transform Feedback** with `RASTERIZER_DISCARD` to transform input VBOs directly into output VBOs in-place on the GPU, then swaps read/write buffers.
-   - Automatically unbinds `TRANSFORM_FEEDBACK_BUFFER` slots after each step to satisfy WebGL2 simultaneous-binding validation.
+   - Uses WebGL2 / GL 3.3 **Transform Feedback** with `RASTERIZER_DISCARD` in both `Interleaved` and multi-buffer `Separate` (SOA) modes to transform input VBOs directly into output VBOs on the GPU.
+   - Automatically unbinds all `TRANSFORM_FEEDBACK_BUFFER` slots after each step to satisfy WebGL2 simultaneous-binding validation.
+3. **Async PBO Readback (`Async_Readback`)**:
+   - 2-slot `PIXEL_PACK_BUFFER` FIFO ring (`async_readback_begin` / `async_readback_ready_count` / `async_readback_read`) with native PBO transfers on Desktop OpenGL and safe staging fallback on WebGL2 (`odin.js`).
 
 ## Coding Conventions
 - Imperative, procedural Odin code; explicit `^Context` parameter; no hidden global mutable state.

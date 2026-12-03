@@ -126,22 +126,63 @@ Reduction_Pyramid :: struct {
 }
 
 TF_Ping_Pong_Desc :: struct {
-	vert:           string,
-	varyings:       []string,
-	attributes:     []Attribute_Desc,
-	element_count:  i32,
-	element_stride: int,
-	initial_data:   []byte,
-	mode:           Transform_Feedback_Mode,
+	vert:                  string,
+	varyings:              []string,
+	attributes:            []Attribute_Desc,
+	element_count:         i32,
+	element_stride:        int,
+	initial_data:          []byte,
+	mode:                  Transform_Feedback_Mode,
+	separate_strides:      []int,
+	separate_initial_data: [][]byte,
 }
 
 TF_Ping_Pong :: struct {
-	buffers:        [2]Buffer_Handle,
-	vaos:           [2]VAO_Handle,
-	program_idx:    int,
-	current:        int,
-	element_count:  i32,
-	element_stride: int,
+	buffers:          [2]Buffer_Handle,
+	separate_buffers: [2][MAX_TF_BUFFERS]Buffer_Handle,
+	buffer_count:     int,
+	vaos:             [2]VAO_Handle,
+	program_idx:      int,
+	current:          int,
+	element_count:    i32,
+	element_stride:   int,
+	mode:             Transform_Feedback_Mode,
+}
+
+Ping_Pong_3D_Desc :: struct {
+	width:  i32,
+	height: i32,
+	depth:  i32,
+	target: Texture_Target,
+	format: Texture_Format,
+	filter: Filter_Mode,
+	wrap:   Wrap_Mode,
+}
+
+Ping_Pong_3D :: struct {
+	textures:   [2]Texture_Handle,
+	layer_fbos: [2][dynamic]Framebuffer_Handle,
+	current:    int,
+	width:      i32,
+	height:     i32,
+	depth:      i32,
+	target:     Texture_Target,
+	format:     Texture_Format,
+}
+
+ASYNC_READBACK_SLOTS :: 2
+
+Async_Readback :: struct {
+	pbos:      [ASYNC_READBACK_SLOTS]Buffer_Handle,
+	staging:   [ASYNC_READBACK_SLOTS][]byte,
+	used_pbo:  [ASYNC_READBACK_SLOTS]bool,
+	head:      int,
+	tail:      int,
+	count:     int,
+	width:     i32,
+	height:    i32,
+	format:    Texture_Format,
+	byte_size: int,
 }
 
 ping_pong_create :: proc(ctx: ^Context, desc: Ping_Pong_Desc) -> (Ping_Pong, bool) {
@@ -554,79 +595,97 @@ reduction_destroy :: proc(ctx: ^Context, red: ^Reduction_Pyramid) {
 }
 
 tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_Pong, bool) {
-	if desc.element_count <= 0 || desc.element_stride <= 0 || len(desc.varyings) == 0 {
+	is_separate := desc.mode == .Separate && len(desc.separate_strides) > 0
+	if desc.element_count <= 0 || len(desc.varyings) == 0 {
 		set_error(ctx, "invalid transform feedback ping-pong descriptor")
 		return {}, false
 	}
+	if !is_separate && desc.element_stride <= 0 {
+		set_error(ctx, "invalid transform feedback element stride")
+		return {}, false
+	}
 
+	buf_count := is_separate ? min(len(desc.separate_strides), MAX_TF_BUFFERS) : 1
 	prog_idx, pok := program_acquire(ctx, desc.vert, GPGPU_DUMMY_FRAG, desc.varyings, desc.mode)
 	if !pok {
 		return {}, false
 	}
 
-	total_bytes := int(desc.element_count) * desc.element_stride
-	buf0, ok0 := buffer_create(ctx, Buffer_Desc{
-		target = .Array,
-		usage  = .Dynamic_Copy,
-		size   = total_bytes,
-		data   = desc.initial_data,
-	})
-	if !ok0 {
-		program_release(ctx, prog_idx)
-		return {}, false
-	}
-
-	buf1, ok1 := buffer_create(ctx, Buffer_Desc{
-		target = .Array,
-		usage  = .Dynamic_Copy,
-		size   = total_bytes,
-	})
-	if !ok1 {
-		buffer_destroy(ctx, buf0)
-		program_release(ctx, prog_idx)
-		return {}, false
-	}
-
-	vaos: [2]VAO_Handle
-	bufs := [2]Buffer_Handle{buf0, buf1}
-
-	attrs := make([]Attribute_Desc, len(desc.attributes), ctx.allocator)
-	defer delete(attrs, ctx.allocator)
-
-	for i in 0 ..< 2 {
-		for a, ai in desc.attributes {
-			attrs[ai] = a
-			attrs[ai].buffer = bufs[i]
-			if len(a.name) > 0 {
-				attrs[ai].location = program_attrib_location(ctx, prog_idx, a.name)
-				attrs[ai].name = ""
-			}
-		}
-		v, vok := vao_create(ctx, VAO_Desc{
-			attributes = attrs,
-			primitive  = .Points,
-			count      = desc.element_count,
-		})
-		if !vok {
-			if i == 1 {
-				vao_destroy(ctx, vaos[0])
-			}
-			buffer_destroy(ctx, buf0)
-			buffer_destroy(ctx, buf1)
-			program_release(ctx, prog_idx)
-			return {}, false
-		}
-		vaos[i] = v
-	}
-
-	return TF_Ping_Pong{
-		buffers        = bufs,
-		vaos           = vaos,
+	tf := TF_Ping_Pong{
+		buffer_count   = buf_count,
 		program_idx    = prog_idx,
 		current        = 0,
 		element_count  = desc.element_count,
 		element_stride = desc.element_stride,
-	}, true
+		mode           = desc.mode,
+	}
+
+	failed := false
+	for side in 0 ..< 2 {
+		for bi in 0 ..< buf_count {
+			stride := is_separate ? desc.separate_strides[bi] : desc.element_stride
+			total_bytes := int(desc.element_count) * stride
+			init_bytes: []byte
+			if side == 0 {
+				if is_separate {
+					if bi < len(desc.separate_initial_data) {
+						init_bytes = desc.separate_initial_data[bi]
+					}
+				} else {
+					init_bytes = desc.initial_data
+				}
+			}
+			bh, bok := buffer_create(ctx, Buffer_Desc{
+				target = .Array,
+				usage  = .Dynamic_Copy,
+				size   = total_bytes,
+				data   = init_bytes,
+			})
+			if !bok {
+				failed = true
+				break
+			}
+			tf.separate_buffers[side][bi] = bh
+		}
+		if failed {
+			break
+		}
+		tf.buffers[side] = tf.separate_buffers[side][0]
+	}
+
+	if !failed {
+		attrs := make([]Attribute_Desc, len(desc.attributes), ctx.allocator)
+		defer delete(attrs, ctx.allocator)
+
+		for side in 0 ..< 2 {
+			for a, ai in desc.attributes {
+				attrs[ai] = a
+				buf_slot := is_separate ? min(ai, buf_count - 1) : 0
+				attrs[ai].buffer = tf.separate_buffers[side][buf_slot]
+				if len(a.name) > 0 {
+					attrs[ai].location = program_attrib_location(ctx, prog_idx, a.name)
+					attrs[ai].name = ""
+				}
+			}
+			v, vok := vao_create(ctx, VAO_Desc{
+				attributes = attrs,
+				primitive  = .Points,
+				count      = desc.element_count,
+			})
+			if !vok {
+				failed = true
+				break
+			}
+			tf.vaos[side] = v
+		}
+	}
+
+	if failed {
+		tf_ping_pong_destroy(ctx, &tf)
+		return {}, false
+	}
+
+	return tf, true
 }
 
 tf_ping_pong_step :: proc(
@@ -636,7 +695,7 @@ tf_ping_pong_step :: proc(
 	ubos: []UBO_Binding = nil,
 	count: i32 = -1,
 ) -> bool {
-	if tf == nil || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
+	if ctx.context_lost || tf == nil || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
 		return false
 	}
 	prog := &ctx.programs[tf.program_idx]
@@ -650,9 +709,18 @@ tf_ping_pong_step :: proc(
 	}
 
 	read_vao, vok := pool_get(&ctx.vaos, Handle(tf.vaos[tf.current]))
-	write_buf, bok := pool_get(&ctx.buffers, Handle(tf.buffers[1 - tf.current]))
-	if !vok || !bok {
+	if !vok {
 		return false
+	}
+
+	write_side := 1 - tf.current
+	write_gl_ids: [MAX_TF_BUFFERS]u32
+	for bi in 0 ..< tf.buffer_count {
+		wbuf, bok := pool_get(&ctx.buffers, Handle(tf.separate_buffers[write_side][bi]))
+		if !bok {
+			return false
+		}
+		write_gl_ids[bi] = wbuf.gl_id
 	}
 
 	desired := ctx.next_state
@@ -674,20 +742,31 @@ tf_ping_pong_step :: proc(
 
 	b := &ctx.backend
 	bind_vao_cached(ctx, read_vao.gl_id)
-	b.bind_buffer_base(b, GL_TRANSFORM_FEEDBACK_BUFFER, 0, write_buf.gl_id)
+	for bi in 0 ..< tf.buffer_count {
+		b.bind_buffer_base(b, GL_TRANSFORM_FEEDBACK_BUFFER, u32(bi), write_gl_ids[bi])
+	}
 	b.begin_transform_feedback(b, GL_POINTS)
 	b.draw_arrays(b, GL_POINTS, 0, n)
 	b.end_transform_feedback(b)
-	b.bind_buffer_base(b, GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0)
+	for bi in 0 ..< tf.buffer_count {
+		b.bind_buffer_base(b, GL_TRANSFORM_FEEDBACK_BUFFER, u32(bi), 0)
+	}
 	bind_vao_cached(ctx, ctx.empty_vao)
 
-	tf.current = 1 - tf.current
+	tf.current = write_side
 	ctx.stats.draw_calls += 1
 	return true
 }
 
 tf_ping_pong_read_buffer :: proc(tf: ^TF_Ping_Pong) -> Buffer_Handle {
 	return tf.buffers[tf.current]
+}
+
+tf_ping_pong_read_buffer_at :: proc(tf: ^TF_Ping_Pong, slot: int) -> Buffer_Handle {
+	if slot < 0 || slot >= tf.buffer_count {
+		return {}
+	}
+	return tf.separate_buffers[tf.current][slot]
 }
 
 tf_ping_pong_read_vao :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle {
@@ -698,20 +777,312 @@ tf_ping_pong_readback :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> 
 	return buffer_read(ctx, tf.buffers[tf.current], dst, 0)
 }
 
+tf_ping_pong_readback_at :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool {
+	if slot < 0 || slot >= tf.buffer_count {
+		return false
+	}
+	return buffer_read(ctx, tf.separate_buffers[tf.current][slot], dst, 0)
+}
+
 tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 	if tf == nil {
 		return
 	}
-	for i in 0 ..< 2 {
-		if tf.vaos[i].id != 0 {
-			vao_destroy(ctx, tf.vaos[i])
+	for side in 0 ..< 2 {
+		if tf.vaos[side].id != 0 {
+			vao_destroy(ctx, tf.vaos[side])
 		}
-		if tf.buffers[i].id != 0 {
-			buffer_destroy(ctx, tf.buffers[i])
+		for bi in 0 ..< tf.buffer_count {
+			if tf.separate_buffers[side][bi].id != 0 {
+				buffer_destroy(ctx, tf.separate_buffers[side][bi])
+			}
 		}
 	}
 	if tf.program_idx >= 0 {
 		program_release(ctx, tf.program_idx)
 	}
 	tf^ = {program_idx = -1}
+}
+
+ping_pong_3d_create :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pong_3D, bool) {
+	w := desc.width > 0 ? desc.width : 1
+	h := desc.height > 0 ? desc.height : 1
+	d := desc.depth > 0 ? desc.depth : 1
+	target := desc.target == .Tex_2D_Array ? Texture_Target.Tex_2D_Array : Texture_Target.Tex_3D
+
+	pp := Ping_Pong_3D{
+		width  = w,
+		height = h,
+		depth  = d,
+		target = target,
+		format = desc.format,
+	}
+
+	failed := false
+	for side in 0 ..< 2 {
+		tex, tok := texture_create(ctx, Texture_Desc{
+			target     = target,
+			format     = desc.format,
+			width      = w,
+			height     = h,
+			depth      = d,
+			min_filter = desc.filter,
+			mag_filter = desc.filter,
+			wrap_s     = desc.wrap,
+			wrap_t     = desc.wrap,
+			wrap_r     = desc.wrap,
+		})
+		if !tok {
+			failed = true
+			break
+		}
+		pp.textures[side] = tex
+		pp.layer_fbos[side] = make([dynamic]Framebuffer_Handle, 0, int(d), ctx.allocator)
+
+		for layer in 0 ..< d {
+			atts := [1]Framebuffer_Attachment{
+				{texture = tex, level = 0, layer = layer},
+			}
+			fb, fok := framebuffer_create(ctx, Framebuffer_Desc{
+				width  = w,
+				height = h,
+				colors = atts[:],
+			})
+			if !fok {
+				failed = true
+				break
+			}
+			append(&pp.layer_fbos[side], fb)
+		}
+		if failed {
+			break
+		}
+	}
+
+	if failed {
+		ping_pong_3d_destroy(ctx, &pp)
+		return {}, false
+	}
+
+	return pp, true
+}
+
+ping_pong_3d_destroy :: proc(ctx: ^Context, pp: ^Ping_Pong_3D) {
+	if pp == nil {
+		return
+	}
+	for side in 0 ..< 2 {
+		for fb in pp.layer_fbos[side] {
+			framebuffer_destroy(ctx, fb)
+		}
+		delete(pp.layer_fbos[side])
+		if pp.textures[side].id != 0 {
+			texture_destroy(ctx, pp.textures[side])
+		}
+	}
+	pp^ = {}
+}
+
+ping_pong_3d_read_texture :: proc(pp: ^Ping_Pong_3D) -> Texture_Handle {
+	return pp.textures[pp.current]
+}
+
+ping_pong_3d_write_fbo :: proc(pp: ^Ping_Pong_3D, layer: i32) -> Framebuffer_Handle {
+	side := 1 - pp.current
+	if layer < 0 || int(layer) >= len(pp.layer_fbos[side]) {
+		return {}
+	}
+	return pp.layer_fbos[side][layer]
+}
+
+ping_pong_3d_swap :: proc(pp: ^Ping_Pong_3D) {
+	pp.current = 1 - pp.current
+}
+
+ping_pong_3d_upload :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []byte) -> bool {
+	return texture_subimage(ctx, pp.textures[pp.current], data, 0, 0, pp.width, pp.height, 0, pp.depth)
+}
+
+ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []byte) -> bool {
+	if layer < 0 || int(layer) >= len(pp.layer_fbos[pp.current]) {
+		return false
+	}
+	return read_pixels(ctx, Read_Options{
+		x           = 0,
+		y           = 0,
+		width       = pp.width,
+		height      = pp.height,
+		framebuffer = pp.layer_fbos[pp.current][layer],
+		attachment  = 0,
+		format      = pp.format,
+	}, dst)
+}
+
+compute_pass_step_3d :: proc(
+	ctx: ^Context,
+	pass: Compute_Pass,
+	pp: ^Ping_Pong_3D,
+	state_uniform_name: string = "u_state",
+	layer_uniform_name: string = "u_layer",
+	extra_uniforms: []Uniform_Binding = nil,
+	ubos: []UBO_Binding = nil,
+) -> bool {
+	total := 2 + len(extra_uniforms)
+	stack_buf: [32]Uniform_Binding
+	bindings: []Uniform_Binding
+	heap_buf: []Uniform_Binding
+	if total <= len(stack_buf) {
+		bindings = stack_buf[:total]
+	} else {
+		heap_buf = make([]Uniform_Binding, total, ctx.allocator)
+		bindings = heap_buf
+	}
+	defer if len(heap_buf) > 0 { delete(heap_buf, ctx.allocator) }
+
+	bindings[0] = Uniform_Binding{name = state_uniform_name, value = ping_pong_3d_read_texture(pp)}
+	for u, i in extra_uniforms {
+		bindings[2 + i] = u
+	}
+
+	for layer in 0 ..< pp.depth {
+		bindings[1] = Uniform_Binding{name = layer_uniform_name, value = layer}
+		if !compute_pass_dispatch(ctx, pass, ping_pong_3d_write_fbo(pp, layer), bindings, ubos) {
+			return false
+		}
+	}
+
+	ping_pong_3d_swap(pp)
+	return true
+}
+
+async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Async_Readback, bool) {
+	if width <= 0 || height <= 0 {
+		return {}, false
+	}
+	info := texture_format_info(format)
+	byte_size := int(width) * int(height) * int(info.bytes_per_pixel)
+
+	rb := Async_Readback{
+		width     = width,
+		height    = height,
+		format    = format,
+		byte_size = byte_size,
+	}
+
+	for i in 0 ..< ASYNC_READBACK_SLOTS {
+		pbo, pok := buffer_create(ctx, Buffer_Desc{
+			target = .Pixel_Pack,
+			usage  = .Stream_Read,
+			size   = byte_size,
+		})
+		if !pok {
+			async_readback_destroy(ctx, &rb)
+			return {}, false
+		}
+		rb.pbos[i] = pbo
+		rb.staging[i] = make([]byte, byte_size, ctx.allocator)
+	}
+
+	return rb, true
+}
+
+async_readback_begin :: proc(
+	ctx: ^Context,
+	rb: ^Async_Readback,
+	fbo: Framebuffer_Handle,
+	attachment: i32 = 0,
+	x: i32 = 0,
+	y: i32 = 0,
+) -> bool {
+	if rb == nil || rb.byte_size <= 0 {
+		return false
+	}
+
+	slot := rb.tail
+	pbo_res, pok := pool_get(&ctx.buffers, Handle(rb.pbos[slot]))
+	if !pok {
+		return false
+	}
+
+	fb_gl: u32 = 0
+	if fbo.id != 0 {
+		fb_res, fok := pool_get(&ctx.framebuffers, Handle(fbo))
+		if !fok {
+			return false
+		}
+		fb_gl = fb_res.gl_id
+	}
+
+	info := texture_format_info(rb.format)
+	b := &ctx.backend
+	b.bind_framebuffer(b, GL_READ_FRAMEBUFFER, fb_gl)
+	if fb_gl != 0 {
+		b.read_buffer(b, GL_Enum(u32(GL_COLOR_ATTACHMENT0) + u32(attachment)))
+	} else {
+		b.read_buffer(b, GL_BACK)
+	}
+	b.pixel_store_i(b, GL_PACK_ALIGNMENT, 1)
+
+	if b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, info.format, info.pixel_type) {
+		rb.used_pbo[slot] = true
+	} else {
+		b.read_pixels(b, x, y, rb.width, rb.height, info.format, info.pixel_type, rb.staging[slot])
+		rb.used_pbo[slot] = false
+	}
+
+	cur_fb_gl: u32 = 0
+	if ctx.current_state.framebuffer.id != 0 {
+		if cfb, cok := pool_get(&ctx.framebuffers, Handle(ctx.current_state.framebuffer)); cok {
+			cur_fb_gl = cfb.gl_id
+		}
+	}
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, cur_fb_gl)
+
+	rb.tail = (rb.tail + 1) % ASYNC_READBACK_SLOTS
+	if rb.count < ASYNC_READBACK_SLOTS {
+		rb.count += 1
+	} else {
+		rb.head = rb.tail
+	}
+	return true
+}
+
+async_readback_ready_count :: proc(rb: ^Async_Readback) -> int {
+	if rb == nil {
+		return 0
+	}
+	return rb.count
+}
+
+async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
+	if rb == nil || rb.count <= 0 || len(dst) < rb.byte_size {
+		return false
+	}
+
+	slot := rb.head
+	ok := true
+	if rb.used_pbo[slot] {
+		ok = buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
+	} else {
+		copy(dst[:rb.byte_size], rb.staging[slot])
+	}
+
+	rb.head = (rb.head + 1) % ASYNC_READBACK_SLOTS
+	rb.count -= 1
+	return ok
+}
+
+async_readback_destroy :: proc(ctx: ^Context, rb: ^Async_Readback) {
+	if rb == nil {
+		return
+	}
+	for i in 0 ..< ASYNC_READBACK_SLOTS {
+		if rb.pbos[i].id != 0 {
+			buffer_destroy(ctx, rb.pbos[i])
+		}
+		if len(rb.staging[i]) > 0 {
+			delete(rb.staging[i], ctx.allocator)
+		}
+	}
+	rb^ = {}
 }

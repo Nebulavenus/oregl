@@ -1,7 +1,9 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("build", "native", "wasm", "serve", "run", "test", "check", "debug", "release", "clean")]
+    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "debug", "release", "clean")]
     [string]$Action = "build",
+
+    [int]$Port = 8080,
 
     [Parameter(ValueFromRemainingArguments=$true)]
     [string[]]$ExtraArgs = @()
@@ -65,11 +67,11 @@ function Ensure-WebDir {
 }
 
 function Invoke-NativeBuild {
-    param($Output, $BuildFlags = @())
+    param($Output, $BuildFlags = @(), $OdinExtraArgs = @())
 
     Ensure-BuildDir
     Write-Host "Building native $Output..." -ForegroundColor Cyan
-    $buildArgs = @("build", "examples/native", "-out:$Output") + $linkerArgs + @("-show-timings") + $BuildFlags + $ExtraArgs
+    $buildArgs = @("build", "examples/native", "-out:$Output") + $linkerArgs + @("-show-timings") + $BuildFlags + $OdinExtraArgs
     odin @buildArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Native build failed with exit code $LASTEXITCODE"
@@ -77,15 +79,27 @@ function Invoke-NativeBuild {
 }
 
 function Invoke-WasmBuild {
-    param($Output, $BuildFlags = @())
+    param($Output, $BuildFlags = @(), $OdinExtraArgs = @())
 
     Ensure-WebDir
     Write-Host "Building WASM $Output..." -ForegroundColor Cyan
-    $buildArgs = @("build", "examples/wasm", "-target:js_wasm32", "-out:$Output", "-show-timings") + $BuildFlags + $ExtraArgs
+    $buildArgs = @("build", "examples/wasm", "-target:js_wasm32", "-out:$Output", "-show-timings") + $BuildFlags + $OdinExtraArgs
     odin @buildArgs
     if ($LASTEXITCODE -ne 0) {
         throw "WASM build failed with exit code $LASTEXITCODE"
     }
+}
+
+function Invoke-WasmServe {
+    param([bool]$OpenBrowser = $false)
+
+    Invoke-WasmBuild $OutWasm @("-debug")
+    $url = "http://localhost:$Port"
+    Write-Host "Serving $WebDir at $url ..." -ForegroundColor Green
+    if ($OpenBrowser) {
+        Start-Process $url
+    }
+    python -m http.server $Port --directory $WebDir
 }
 
 function Invoke-CheckAll {
@@ -145,25 +159,25 @@ switch ($Action) {
         }
     }
     "build" {
-        Invoke-NativeBuild $OutExe @("-debug")
+        Invoke-NativeBuild $OutExe @("-debug") $ExtraArgs
     }
     "native" {
-        Invoke-NativeBuild $OutExe @("-debug")
+        Invoke-NativeBuild $OutExe @("-debug") $ExtraArgs
     }
     "wasm" {
-        Invoke-WasmBuild $OutWasm @("-debug")
+        Invoke-WasmBuild $OutWasm @("-debug") $ExtraArgs
     }
     "serve" {
-        Invoke-WasmBuild $OutWasm @("-debug")
-        $port = 8080
-        Write-Host "Serving $WebDir at http://localhost:$port ..." -ForegroundColor Green
-        python -m http.server $port --directory $WebDir
+        Invoke-WasmServe -OpenBrowser $false
+    }
+    "run-wasm" {
+        Invoke-WasmServe -OpenBrowser $true
     }
     "release" {
-        Invoke-NativeBuild $OutExe @("-o:speed", "-microarch:native")
-        Invoke-WasmBuild $OutWasm @("-o:speed")
+        Invoke-NativeBuild $OutExe @("-o:speed", "-microarch:native") $ExtraArgs
+        Invoke-WasmBuild $OutWasm @("-o:speed") $ExtraArgs
     }
-    "run" {
+    { $_ -in @("run", "run-native") } {
         Invoke-NativeBuild $OutExe @("-debug")
         Write-Host "Running $OutExe..." -ForegroundColor Green
         & $OutExe @ExtraArgs
@@ -172,7 +186,7 @@ switch ($Action) {
         }
     }
     "debug" {
-        Invoke-NativeBuild $OutExe @("-debug")
+        Invoke-NativeBuild $OutExe @("-debug") $ExtraArgs
         if (Test-Path $RaddbgPath) {
             Write-Host "Launching RAD Debugger..." -ForegroundColor Green
             $raddbgArgs = @($OutExe, "--auto_run")

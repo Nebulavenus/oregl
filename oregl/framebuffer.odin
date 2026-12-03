@@ -7,6 +7,7 @@ Renderbuffer_Resource :: struct {
 	height:    i32,
 	samples:   i32,
 	ref_count: int,
+	bytes:     int,
 }
 
 Renderbuffer_Desc :: struct {
@@ -85,9 +86,11 @@ renderbuffer_create :: proc(ctx: ^Context, desc: Renderbuffer_Desc) -> (Renderbu
 		height    = h,
 		samples   = desc.samples,
 		ref_count = 1,
+		bytes     = int(w) * int(h) * int(info.bytes_per_pixel) * int(max(desc.samples, 1)),
 	}
 	handle := Renderbuffer_Handle(pool_alloc(&ctx.renderbuffers, res))
 	ctx.stats.renderbuffer_count += 1
+	ctx.stats.renderbuffer_bytes += res.bytes
 	return handle, true
 }
 
@@ -108,8 +111,11 @@ renderbuffer_resize :: proc(ctx: ^Context, handle: Renderbuffer_Handle, width, h
 		b.renderbuffer_storage(b, info.internal_format, width, height)
 	}
 	b.bind_renderbuffer(b, 0)
+	new_bytes := int(width) * int(height) * int(info.bytes_per_pixel) * int(max(res.samples, 1))
+	ctx.stats.renderbuffer_bytes += new_bytes - res.bytes
 	res.width = width
 	res.height = height
+	res.bytes = new_bytes
 	return true
 }
 
@@ -137,6 +143,7 @@ renderbuffer_destroy_immediate :: proc(ctx: ^Context, handle: Renderbuffer_Handl
 		ctx.backend.delete_renderbuffer(&ctx.backend, res.gl_id)
 	}
 	ctx.stats.renderbuffer_count -= 1
+	ctx.stats.renderbuffer_bytes -= res.bytes
 }
 
 renderbuffer_destroy :: proc(ctx: ^Context, handle: Renderbuffer_Handle) {
@@ -507,4 +514,209 @@ framebuffer_destroy :: proc(ctx: ^Context, fb: Framebuffer_Handle) {
 		ctx.backend.delete_framebuffer(&ctx.backend, res.gl_id)
 	}
 	ctx.stats.framebuffer_count -= 1
+}
+
+Framebuffer_Cube_Desc :: struct {
+	radius:        i32,
+	color_count:   int,
+	color_format:  Texture_Format,
+	color_formats: []Texture_Format,
+	color_filter:  Filter_Mode,
+	depth:         bool,
+	stencil:       bool,
+	depth_format:  Texture_Format,
+}
+
+Framebuffer_Cube_Resource :: struct {
+	radius:         i32,
+	color_count:    int,
+	color_textures: [MAX_COLOR_ATTACHMENTS]Texture_Handle,
+	depth_rb:       Renderbuffer_Handle,
+	faces:          [6]Framebuffer_Handle,
+}
+
+framebuffer_cube_create :: proc(ctx: ^Context, desc: Framebuffer_Cube_Desc) -> (Framebuffer_Cube_Handle, bool) {
+	radius := desc.radius > 0 ? desc.radius : 256
+	count := len(desc.color_formats) > 0 ? len(desc.color_formats) : (desc.color_count > 0 ? desc.color_count : 1)
+	if count > MAX_COLOR_ATTACHMENTS {
+		count = MAX_COLOR_ATTACHMENTS
+	}
+	if count > int(ctx.limits.max_color_attachments) {
+		count = int(ctx.limits.max_color_attachments)
+	}
+
+	res := Framebuffer_Cube_Resource{
+		radius      = radius,
+		color_count = count,
+	}
+
+	failed := false
+	for i in 0 ..< count {
+		cfmt := i < len(desc.color_formats) ? desc.color_formats[i] : desc.color_format
+		tex, tok := texture_create(ctx, Texture_Desc{
+			target     = .Tex_Cube,
+			format     = cfmt,
+			width      = radius,
+			height     = radius,
+			min_filter = desc.color_filter,
+			mag_filter = desc.color_filter,
+			wrap_s     = .Clamp_To_Edge,
+			wrap_t     = .Clamp_To_Edge,
+			wrap_r     = .Clamp_To_Edge,
+		})
+		if !tok {
+			failed = true
+			break
+		}
+		res.color_textures[i] = tex
+	}
+
+	if !failed && (desc.depth || desc.stencil) {
+		dfmt := desc.depth_format
+		if desc.depth && desc.stencil {
+			dfmt = .Depth24_Stencil8
+		} else if desc.depth {
+			if dfmt != .Depth16 && dfmt != .Depth24 && dfmt != .Depth32F && dfmt != .Depth24_Stencil8 {
+				dfmt = .Depth24
+			}
+		} else {
+			dfmt = .Stencil8
+		}
+		rb, rok := renderbuffer_create(ctx, Renderbuffer_Desc{
+			format = dfmt,
+			width  = radius,
+			height = radius,
+		})
+		if !rok {
+			failed = true
+		} else {
+			res.depth_rb = rb
+		}
+	}
+
+	if !failed {
+		for face in 0 ..< 6 {
+			atts: [MAX_COLOR_ATTACHMENTS]Framebuffer_Attachment
+			for i in 0 ..< count {
+				atts[i] = Framebuffer_Attachment{
+					texture = res.color_textures[i],
+					face    = i32(face),
+				}
+			}
+			fb_desc := Framebuffer_Desc{
+				width   = radius,
+				height  = radius,
+				colors  = atts[:count],
+				stencil = desc.stencil,
+			}
+			if res.depth_rb.id != 0 {
+				fb_desc.depth_attachment = Framebuffer_Attachment{renderbuffer = res.depth_rb}
+			}
+			fb, fok := framebuffer_create(ctx, fb_desc)
+			if !fok {
+				failed = true
+				break
+			}
+			res.faces[face] = fb
+		}
+	}
+
+	if failed {
+		for face in 0 ..< 6 {
+			if res.faces[face].id != 0 {
+				framebuffer_destroy(ctx, res.faces[face])
+			}
+		}
+		for i in 0 ..< count {
+			if res.color_textures[i].id != 0 {
+				texture_destroy(ctx, res.color_textures[i])
+			}
+		}
+		if res.depth_rb.id != 0 {
+			renderbuffer_destroy(ctx, res.depth_rb)
+		}
+		return {}, false
+	}
+
+	h := Framebuffer_Cube_Handle(pool_alloc(&ctx.framebuffer_cubes, res))
+	return h, true
+}
+
+framebuffer_cube_face :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, face: int) -> Framebuffer_Handle {
+	if face < 0 || face >= 6 {
+		return {}
+	}
+	if res, ok := pool_get(&ctx.framebuffer_cubes, Handle(cube)); ok {
+		return res.faces[face]
+	}
+	return {}
+}
+
+framebuffer_cube_color_texture :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, index: int = 0) -> Texture_Handle {
+	if res, ok := pool_get(&ctx.framebuffer_cubes, Handle(cube)); ok {
+		if index >= 0 && index < res.color_count {
+			return res.color_textures[index]
+		}
+	}
+	return {}
+}
+
+framebuffer_cube_resize :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, radius: i32) -> bool {
+	res, ok := pool_get(&ctx.framebuffer_cubes, Handle(cube))
+	if !ok || radius <= 0 {
+		return false
+	}
+	if res.radius == radius {
+		return true
+	}
+	for i in 0 ..< res.color_count {
+		if !texture_resize(ctx, res.color_textures[i], radius, radius) {
+			return false
+		}
+	}
+	if res.depth_rb.id != 0 {
+		if !renderbuffer_resize(ctx, res.depth_rb, radius, radius) {
+			return false
+		}
+	}
+	for face in 0 ..< 6 {
+		if f, fok := pool_get(&ctx.framebuffers, Handle(res.faces[face])); fok {
+			f.width = radius
+			f.height = radius
+		}
+	}
+	res.radius = radius
+	return true
+}
+
+framebuffer_cube_clear :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, opts: Clear_Options) {
+	res, ok := pool_get(&ctx.framebuffer_cubes, Handle(cube))
+	if !ok {
+		return
+	}
+	for face in 0 ..< 6 {
+		c := opts
+		c.framebuffer = res.faces[face]
+		clear(ctx, c)
+	}
+}
+
+framebuffer_cube_destroy :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle) {
+	res, ok := pool_free(&ctx.framebuffer_cubes, Handle(cube))
+	if !ok {
+		return
+	}
+	for face in 0 ..< 6 {
+		if res.faces[face].id != 0 {
+			framebuffer_destroy(ctx, res.faces[face])
+		}
+	}
+	for i in 0 ..< res.color_count {
+		if res.color_textures[i].id != 0 {
+			texture_destroy(ctx, res.color_textures[i])
+		}
+	}
+	if res.depth_rb.id != 0 {
+		renderbuffer_destroy(ctx, res.depth_rb)
+	}
 }

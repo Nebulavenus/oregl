@@ -64,6 +64,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		get_integer = proc(b: ^GL_Backend, pname: GL_Enum) -> i32 {
 			return webgl.GetParameter(webgl.Enum(pname))
 		},
+		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
+			return f32(webgl.GetParameter(webgl.Enum(pname)))
+		},
 		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			if !webgl.IsExtensionSupported(name) {
 				return false
@@ -225,6 +228,15 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
 			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
 		},
+		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
+			webgl.CopyTexSubImage2D(webgl.Enum(target), level, xoffset, yoffset, x, y, w, h)
+		},
+		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
+			webgl.CompressedTexImage2D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, 0, size, data)
+		},
+		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			webgl.CompressedTexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), size, data)
+		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
 			webgl.GenerateMipmap(webgl.Enum(target))
 		},
@@ -240,6 +252,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {
 			webgl.SamplerParameteri(webgl.Sampler(id), webgl.Enum(pname), param)
+		},
+		sampler_parameter_f = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: f32) {
+			webgl.SamplerParameterf(webgl.Sampler(id), webgl.Enum(pname), param)
 		},
 
 		create_renderbuffer = proc(b: ^GL_Backend) -> u32 {
@@ -300,6 +315,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {
 			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), len(dst), raw_data(dst))
+		},
+		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
+			return false
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {
@@ -456,6 +474,26 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				webgl.Uniform1iv(loc, v)
 			}
 		},
+		uniform_2iv = proc(b: ^GL_Backend, loc: i32, v: [][2]i32) {
+			if len(v) > 0 {
+				webgl.Uniform2iv(loc, v)
+			}
+		},
+		uniform_3iv = proc(b: ^GL_Backend, loc: i32, v: [][3]i32) {
+			if len(v) > 0 {
+				webgl.Uniform3iv(loc, v)
+			}
+		},
+		uniform_4iv = proc(b: ^GL_Backend, loc: i32, v: [][4]i32) {
+			if len(v) > 0 {
+				webgl.Uniform4iv(loc, v)
+			}
+		},
+		uniform_1uiv = proc(b: ^GL_Backend, loc: i32, v: []u32) {
+			for val, i in v {
+				webgl.Uniform1ui(loc + i32(i), val)
+			}
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			webgl.UniformMatrix2fv(loc, m)
 		},
@@ -464,6 +502,34 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		uniform_mat4 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 4]f32) {
 			webgl.UniformMatrix4fv(loc, m)
+		},
+		uniform_mat2x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 3]f32) {
+			webgl.UniformMatrix3x2fv(loc, m)
+		},
+		uniform_mat3x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 2]f32) {
+			webgl.UniformMatrix2x3fv(loc, m)
+		},
+		uniform_mat2x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 4]f32) {
+			webgl.UniformMatrix4x2fv(loc, m)
+		},
+		uniform_mat4x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 2]f32) {
+			webgl.UniformMatrix2x4fv(loc, m)
+		},
+		uniform_mat3x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 4]f32) {
+			webgl.UniformMatrix4x3fv(loc, m)
+		},
+		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
+			webgl.UniformMatrix3x4fv(loc, m)
+		},
+		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix3fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 4]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix4fv(loc + i32(i), mat)
+			}
 		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {

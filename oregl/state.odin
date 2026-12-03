@@ -1,5 +1,104 @@
 package oregl
 
+depth_state :: proc(
+	enable: bool = true,
+	mask: bool = true,
+	func: Compare_Func = .Less,
+	range_near: f32 = 0.0,
+	range_far: f32 = 1.0,
+) -> Depth_State {
+	return Depth_State{
+		enable     = enable,
+		mask       = mask,
+		func       = func,
+		range_near = range_near,
+		range_far  = range_far,
+	}
+}
+
+blend_disabled :: proc() -> Blend_State {
+	return Blend_State{
+		enable    = false,
+		src_rgb   = .One,
+		dst_rgb   = .Zero,
+		src_alpha = .One,
+		dst_alpha = .Zero,
+		eq_rgb    = .Add,
+		eq_alpha  = .Add,
+	}
+}
+
+blend_alpha :: proc() -> Blend_State {
+	return Blend_State{
+		enable    = true,
+		src_rgb   = .Src_Alpha,
+		dst_rgb   = .One_Minus_Src_Alpha,
+		src_alpha = .One,
+		dst_alpha = .One_Minus_Src_Alpha,
+		eq_rgb    = .Add,
+		eq_alpha  = .Add,
+	}
+}
+
+blend_additive :: proc() -> Blend_State {
+	return Blend_State{
+		enable    = true,
+		src_rgb   = .Src_Alpha,
+		dst_rgb   = .One,
+		src_alpha = .One,
+		dst_alpha = .One,
+		eq_rgb    = .Add,
+		eq_alpha  = .Add,
+	}
+}
+
+blend_premultiplied :: proc() -> Blend_State {
+	return Blend_State{
+		enable    = true,
+		src_rgb   = .One,
+		dst_rgb   = .One_Minus_Src_Alpha,
+		src_alpha = .One,
+		dst_alpha = .One_Minus_Src_Alpha,
+		eq_rgb    = .Add,
+		eq_alpha  = .Add,
+	}
+}
+
+cull_state :: proc(enable: bool = true, face: Cull_Face = .Back) -> Cull_State {
+	return Cull_State{enable = enable, face = face}
+}
+
+scissor_state :: proc(x, y, w, h: i32, enable: bool = true) -> Scissor_State {
+	return Scissor_State{enable = enable, box = Rect{x, y, w, h}}
+}
+
+viewport_state :: proc(x, y, w, h: i32) -> Viewport_State {
+	return Viewport_State{x = x, y = y, w = w, h = h, use_full_fb = false}
+}
+
+stencil_state :: proc(
+	enable: bool = true,
+	cmp: Compare_Func = .Always,
+	ref: i32 = 0,
+	func_mask: u32 = 0xFFFFFFFF,
+	write_mask: u32 = 0xFFFFFFFF,
+	fail: Stencil_Op = .Keep,
+	zfail: Stencil_Op = .Keep,
+	zpass: Stencil_Op = .Keep,
+) -> Stencil_State {
+	fn := Stencil_Func_State{cmp = cmp, ref = ref, mask = func_mask}
+	op := Stencil_Op_State{fail = fail, zfail = zfail, zpass = zpass}
+	return Stencil_State{
+		enable     = enable,
+		mask_front = write_mask,
+		mask_back  = write_mask,
+		func_front = fn,
+		func_back  = fn,
+		op_front   = op,
+		op_back    = op,
+	}
+}
+
 default_pipeline_state :: proc(width, height: i32) -> Pipeline_State {
 	return Pipeline_State{
 		depth = Depth_State{

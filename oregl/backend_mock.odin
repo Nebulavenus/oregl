@@ -30,8 +30,12 @@ Mock_Backend_State :: struct {
 	draw_instanced_calls: int,
 	clear_calls:         int,
 	blit_calls:          int,
+	copy_tex_calls:      int,
+	compressed_tex_calls: int,
+	pbo_read_calls:      int,
 	tf_begin_calls:      int,
 	tf_end_calls:        int,
+	vao_create_calls:    int,
 	last_program:        u32,
 	last_fbo:            u32,
 	last_vao:            u32,
@@ -90,6 +94,12 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			case GL_MAX_COLOR_ATTACHMENTS:       return 8
 			case GL_MAX_UNIFORM_BUFFER_BINDINGS: return 16
 			case GL_MAX_SAMPLES:                 return 4
+			}
+			return 0
+		},
+		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
+			if pname == GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT {
+				return 16.0
 			}
 			return 0
 		},
@@ -208,6 +218,15 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
+		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
+			(cast(^Mock_Backend_State)b.data).copy_tex_calls += 1
+		},
+		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
+			(cast(^Mock_Backend_State)b.data).compressed_tex_calls += 1
+		},
+		compressed_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, data: rawptr) {
+			(cast(^Mock_Backend_State)b.data).compressed_tex_calls += 1
+		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {},
 
 		create_sampler = proc(b: ^GL_Backend) -> u32 {
@@ -225,6 +244,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		bind_sampler = proc(b: ^GL_Backend, unit: i32, id: u32) {},
 		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {},
+		sampler_parameter_f = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: f32) {},
 
 		create_renderbuffer = proc(b: ^GL_Backend) -> u32 {
 			s := cast(^Mock_Backend_State)b.data
@@ -278,12 +298,17 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s.blit_calls += 1
 		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {},
+		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
+			(cast(^Mock_Backend_State)b.data).pbo_read_calls += 1
+			return true
+		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
 			s.live_vaos += 1
+			s.vao_create_calls += 1
 			return id
 		},
 		delete_vao = proc(b: ^GL_Backend, id: u32) {
@@ -434,6 +459,18 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		uniform_1iv = proc(b: ^GL_Backend, loc: i32, v: []i32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
+		uniform_2iv = proc(b: ^GL_Backend, loc: i32, v: [][2]i32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_3iv = proc(b: ^GL_Backend, loc: i32, v: [][3]i32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_4iv = proc(b: ^GL_Backend, loc: i32, v: [][4]i32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_1uiv = proc(b: ^GL_Backend, loc: i32, v: []u32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
@@ -441,6 +478,30 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
 		uniform_mat4 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 4]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat2x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat3x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 2]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat2x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 4]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat4x2 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 2]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat3x4 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 4]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 4]f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
 

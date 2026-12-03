@@ -9,10 +9,11 @@ Buffer_Handle       :: distinct Handle
 Elements_Handle     :: distinct Handle
 Texture_Handle      :: distinct Handle
 Sampler_Handle      :: distinct Handle
-Renderbuffer_Handle :: distinct Handle
-Framebuffer_Handle  :: distinct Handle
-VAO_Handle          :: distinct Handle
-Command_Handle      :: distinct Handle
+Renderbuffer_Handle     :: distinct Handle
+Framebuffer_Handle      :: distinct Handle
+Framebuffer_Cube_Handle :: distinct Handle
+VAO_Handle              :: distinct Handle
+Command_Handle          :: distinct Handle
 
 GL_Enum :: distinct u32
 
@@ -138,6 +139,9 @@ GL_TEXTURE_BASE_LEVEL :: GL_Enum(0x813C)
 GL_TEXTURE_MAX_LEVEL  :: GL_Enum(0x813D)
 GL_TEXTURE_COMPARE_MODE :: GL_Enum(0x884C)
 GL_TEXTURE_COMPARE_FUNC :: GL_Enum(0x884D)
+GL_COMPARE_REF_TO_TEXTURE :: GL_Enum(0x884E)
+GL_TEXTURE_MAX_ANISOTROPY_EXT :: GL_Enum(0x84FE)
+GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT :: GL_Enum(0x84FF)
 
 GL_NEAREST                :: GL_Enum(0x2600)
 GL_LINEAR                 :: GL_Enum(0x2601)
@@ -188,6 +192,13 @@ GL_DEPTH_COMPONENT24  :: GL_Enum(0x81A6)
 GL_DEPTH_COMPONENT32F :: GL_Enum(0x8CAC)
 GL_DEPTH24_STENCIL8   :: GL_Enum(0x88F0)
 GL_STENCIL_INDEX8     :: GL_Enum(0x8D48)
+
+GL_COMPRESSED_RGB8_ETC2         :: GL_Enum(0x9274)
+GL_COMPRESSED_RGBA8_ETC2_EAC    :: GL_Enum(0x9278)
+GL_COMPRESSED_RGB_S3TC_DXT1_EXT :: GL_Enum(0x83F0)
+GL_COMPRESSED_RGBA_S3TC_DXT1_EXT :: GL_Enum(0x83F1)
+GL_COMPRESSED_RGBA_S3TC_DXT5_EXT :: GL_Enum(0x83F3)
+GL_COMPRESSED_RGBA_ASTC_4x4_KHR :: GL_Enum(0x93B0)
 
 GL_FRAMEBUFFER              :: GL_Enum(0x8D40)
 GL_READ_FRAMEBUFFER         :: GL_Enum(0x8CA8)
@@ -315,6 +326,12 @@ Texture_Format :: enum {
 	Depth32F,
 	Depth24_Stencil8,
 	Stencil8,
+	ETC2_RGB8,
+	ETC2_RGBA8,
+	BC1_RGB,
+	BC1_RGBA,
+	BC3_RGBA,
+	ASTC_4x4,
 }
 
 Filter_Mode :: enum {
@@ -406,58 +423,71 @@ Format_Info :: struct {
 	is_integer:      bool,
 	is_depth:        bool,
 	is_stencil:      bool,
+	is_compressed:   bool,
 }
 
 texture_format_info :: proc(fmt: Texture_Format) -> Format_Info {
 	switch fmt {
 	case .RGBA8:
-		return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false}
+		return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false, false}
 	case .RGB8:
-		return {GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, 3, 3, false, false, false, false}
+		return {GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, 3, 3, false, false, false, false, false}
 	case .RG8:
-		return {GL_RG8, GL_RG, GL_UNSIGNED_BYTE, 2, 2, false, false, false, false}
+		return {GL_RG8, GL_RG, GL_UNSIGNED_BYTE, 2, 2, false, false, false, false, false}
 	case .R8:
-		return {GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1, 1, false, false, false, false}
+		return {GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1, 1, false, false, false, false, false}
 	case .SRGB8_Alpha8:
-		return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false}
+		return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false, false}
 	case .R16F:
-		return {GL_R16F, GL_RED, GL_HALF_FLOAT, 1, 2, true, false, false, false}
+		return {GL_R16F, GL_RED, GL_HALF_FLOAT, 1, 2, true, false, false, false, false}
 	case .RG16F:
-		return {GL_RG16F, GL_RG, GL_HALF_FLOAT, 2, 4, true, false, false, false}
+		return {GL_RG16F, GL_RG, GL_HALF_FLOAT, 2, 4, true, false, false, false, false}
 	case .RGBA16F:
-		return {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, 4, 8, true, false, false, false}
+		return {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, 4, 8, true, false, false, false, false}
 	case .R32F:
-		return {GL_R32F, GL_RED, GL_FLOAT, 1, 4, true, false, false, false}
+		return {GL_R32F, GL_RED, GL_FLOAT, 1, 4, true, false, false, false, false}
 	case .RG32F:
-		return {GL_RG32F, GL_RG, GL_FLOAT, 2, 8, true, false, false, false}
+		return {GL_RG32F, GL_RG, GL_FLOAT, 2, 8, true, false, false, false, false}
 	case .RGBA32F:
-		return {GL_RGBA32F, GL_RGBA, GL_FLOAT, 4, 16, true, false, false, false}
+		return {GL_RGBA32F, GL_RGBA, GL_FLOAT, 4, 16, true, false, false, false, false}
 	case .R11F_G11F_B10F:
-		return {GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, 3, 4, true, false, false, false}
+		return {GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, 3, 4, true, false, false, false, false}
 	case .R32I:
-		return {GL_R32I, GL_RED_INTEGER, GL_INT, 1, 4, false, true, false, false}
+		return {GL_R32I, GL_RED_INTEGER, GL_INT, 1, 4, false, true, false, false, false}
 	case .RG32I:
-		return {GL_RG32I, GL_RG_INTEGER, GL_INT, 2, 8, false, true, false, false}
+		return {GL_RG32I, GL_RG_INTEGER, GL_INT, 2, 8, false, true, false, false, false}
 	case .RGBA32I:
-		return {GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, 4, 16, false, true, false, false}
+		return {GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, 4, 16, false, true, false, false, false}
 	case .R32UI:
-		return {GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, 1, 4, false, true, false, false}
+		return {GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, 1, 4, false, true, false, false, false}
 	case .RG32UI:
-		return {GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT, 2, 8, false, true, false, false}
+		return {GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT, 2, 8, false, true, false, false, false}
 	case .RGBA32UI:
-		return {GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, 4, 16, false, true, false, false}
+		return {GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, 4, 16, false, true, false, false, false}
 	case .Depth16:
-		return {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, 1, 2, false, false, true, false}
+		return {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, 1, 2, false, false, true, false, false}
 	case .Depth24:
-		return {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 1, 4, false, false, true, false}
+		return {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 1, 4, false, false, true, false, false}
 	case .Depth32F:
-		return {GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, 1, 4, true, false, true, false}
+		return {GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, 1, 4, true, false, true, false, false}
 	case .Depth24_Stencil8:
-		return {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 1, 4, false, false, true, true}
+		return {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 1, 4, false, false, true, true, false}
 	case .Stencil8:
-		return {GL_STENCIL_INDEX8, GL_STENCIL, GL_UNSIGNED_BYTE, 1, 1, false, false, false, true}
+		return {GL_STENCIL_INDEX8, GL_STENCIL, GL_UNSIGNED_BYTE, 1, 1, false, false, false, true, false}
+	case .ETC2_RGB8:
+		return {GL_COMPRESSED_RGB8_ETC2, GL_RGB, GL_UNSIGNED_BYTE, 3, 1, false, false, false, false, true}
+	case .ETC2_RGBA8:
+		return {GL_COMPRESSED_RGBA8_ETC2_EAC, GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, false, false, false, false, true}
+	case .BC1_RGB:
+		return {GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_RGB, GL_UNSIGNED_BYTE, 3, 1, false, false, false, false, true}
+	case .BC1_RGBA:
+		return {GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, false, false, false, false, true}
+	case .BC3_RGBA:
+		return {GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, false, false, false, false, true}
+	case .ASTC_4x4:
+		return {GL_COMPRESSED_RGBA_ASTC_4x4_KHR, GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, false, false, false, false, true}
 	}
-	return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false}
+	return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4, false, false, false, false, false}
 }
 
 primitive_to_gl :: proc(p: Primitive) -> GL_Enum {
@@ -781,13 +811,26 @@ Uniform_Value :: union {
 	matrix[2, 2]f32,
 	matrix[3, 3]f32,
 	matrix[4, 4]f32,
+	matrix[2, 3]f32,
+	matrix[3, 2]f32,
+	matrix[2, 4]f32,
+	matrix[4, 2]f32,
+	matrix[3, 4]f32,
+	matrix[4, 3]f32,
 	[]f32,
 	[][2]f32,
 	[][3]f32,
 	[][4]f32,
 	[]i32,
+	[][2]i32,
+	[][3]i32,
+	[][4]i32,
+	[]u32,
+	[]matrix[3, 3]f32,
+	[]matrix[4, 4]f32,
 	Texture_Handle,
 	Framebuffer_Handle,
+	Framebuffer_Cube_Handle,
 }
 
 Uniform_Binding :: struct {
@@ -830,6 +873,7 @@ Limits :: struct {
 	max_color_attachments:     i32,
 	max_ubo_bindings:          i32,
 	max_samples:               i32,
+	max_anisotropy:            f32,
 	color_buffer_float:        bool,
 	texture_float_linear:      bool,
 	is_webgl2:                 bool,
@@ -849,7 +893,15 @@ Stats :: struct {
 	state_changes:      u64,
 	buffer_bytes:       int,
 	texture_bytes:      int,
+	renderbuffer_bytes: int,
 }
+
+Command_Stats :: struct {
+	draw_count:  u64,
+	cpu_time_ns: i64,
+}
+
+Context_Callback :: proc(ctx: ^Context, user_data: rawptr)
 
 Init_Options :: struct {
 	backend:           Backend_Kind,

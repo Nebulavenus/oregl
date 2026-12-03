@@ -62,6 +62,20 @@
         await odin.runWasm("oregl_demo.wasm", null, {}, mem);
         exportsRef = mem.exports;
 
+        canvas.addEventListener("webglcontextlost", (e) => {
+          e.preventDefault();
+          if (exportsRef && exportsRef.on_context_lost) {
+            exportsRef.on_context_lost();
+          }
+          hud.textContent = "oregl WebGL2 | Context lost";
+        });
+        canvas.addEventListener("webglcontextrestored", () => {
+          if (exportsRef && exportsRef.on_context_restored) {
+            exportsRef.on_context_restored();
+          }
+          hud.textContent = "oregl WebGL2 | Context restored";
+        });
+
         const passed = exportsRef.get_self_test_passed ? exportsRef.get_self_test_passed() === 1 : false;
         window.__OREGL_STATUS__.ready = true;
         window.__OREGL_STATUS__.passed = passed;
