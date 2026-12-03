@@ -115,8 +115,15 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			case GL_MAX_UNIFORM_BUFFER_BINDINGS: return 16
 			case GL_MAX_SAMPLES:                 return 4
 			case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: return 4
+			case GL_MAX_VARYING_VECTORS:         return 16
 			}
 			return 0
+		},
+		get_integer2 = proc(b: ^GL_Backend, pname: GL_Enum) -> [2]i32 {
+			if pname == GL_MAX_VIEWPORT_DIMS {
+				return {4096, 4096}
+			}
+			return {0, 0}
 		},
 		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
 			if pname == GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT {
@@ -124,12 +131,27 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			}
 			return 0
 		},
-		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+		get_string = proc(b: ^GL_Backend, pname: GL_Enum) -> string {
+			switch pname {
+			case GL_VENDOR:                   return "oregl"
+			case GL_RENDERER:                 return "Mock Backend"
+			case GL_VERSION:                  return "Mock 3.0"
+			case GL_SHADING_LANGUAGE_VERSION: return "GLSL ES 3.00"
+			}
+			return ""
+		},
+		has_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			s := cast(^Mock_Backend_State)b.data
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return s.mock_timer_supported
 			}
+			if strings.has_prefix(name, "MISSING_") {
+				return false
+			}
 			return true
+		},
+		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+			return b.has_extension(b, name)
 		},
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
 			s := cast(^Mock_Backend_State)b.data
@@ -255,6 +277,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			(cast(^Mock_Backend_State)b.data).pbo_unpack_calls += 1
 		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
+			(cast(^Mock_Backend_State)b.data).copy_tex_calls += 1
+		},
+		copy_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, zoffset, x, y, w, h: i32) {
 			(cast(^Mock_Backend_State)b.data).copy_tex_calls += 1
 		},
 		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
@@ -483,6 +508,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		attach_shader = proc(b: ^GL_Backend, prog, shader: u32) {},
 		detach_shader = proc(b: ^GL_Backend, prog, shader: u32) {},
+		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {},
 		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {},
 		link_program = proc(b: ^GL_Backend, prog: u32) -> (bool, string) {
 			s := cast(^Mock_Backend_State)b.data
@@ -588,6 +614,15 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		uniform_1uiv = proc(b: ^GL_Backend, loc: i32, v: []u32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
+		uniform_2uiv = proc(b: ^GL_Backend, loc: i32, v: [][2]u32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_3uiv = proc(b: ^GL_Backend, loc: i32, v: [][3]u32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_4uiv = proc(b: ^GL_Backend, loc: i32, v: [][4]u32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
@@ -613,6 +648,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
 		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 2]f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
 		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {

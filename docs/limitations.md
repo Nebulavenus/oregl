@@ -2,6 +2,8 @@
 
 This document tracks every upstream SDK bug, WebGL2 / OpenGL 3.3 Core platform constraint, and intentional `regl` difference encountered while building and auditing `oregl`, along with whether it has been fixed, mitigated, or remains open.
 
+For a dedicated reference of **hard platform, browser spec, OpenGL 3.3 Core, and upstream SDK limits** that cannot be eliminated inside `oregl`, see [`docs/platform_limits.md`](./platform_limits.md).
+
 ---
 
 ## 1. Upstream Odin SDK (`js_wasm32` / `odin.js` / `vendor:wasm/WebGL`)
@@ -32,7 +34,7 @@ Once `odin-fork` (`fix-webgl2-pbo`) merges upstream and the local Odin toolchain
 | `GetQueryParameter` returns `u32` in WebGL2 | **Open (Minor)** | `GL_TIME_ELAPSED` nanosecond values wrap at `2^32 - 1` ns (~4.29 seconds per single draw/pass on WebGL2). Desktop GL 3.3 uses full 64-bit `glGetQueryObjectui64v`. |
 | `EXT_disjoint_timer_query_webgl2` availability & `GPU_DISJOINT_EXT` | **Handled** | Probed into `Limits.timer_query`; disjoint intervals discard invalid GPU samples cleanly. If a browser/driver disables the extension for privacy, `oregl` falls back to CPU-only command profiling with zero errors. |
 | `glReadPixels` restricted format/type pairs on WebGL2 | **Fixed / Handled** | Both `oregl.read_pixels` and PBO-backed `oregl.Async_Readback` automatically read via WebGL2's guaranteed 4-channel pairs (`RGBA+UNSIGNED_BYTE`, `RGBA+FLOAT`, `RGBA_INTEGER+INT/UNSIGNED_INT`) and repack 1/2/3-channel and half-float formats (`R8`, `RG8`, `RGB8`, `R16F`, `RG16F`, `RGBA16F`, `R32F`, `RG32F`, `R32I`, `RG32I`, `R32UI`, `RG32UI`) with zero per-frame allocations in `Async_Readback`. See `docs/gpgpu_readback.md`. |
-| `ELEMENT_ARRAY_BUFFER` cannot be bound to `COPY_READ_BUFFER` / `COPY_WRITE_BUFFER` on WebGL2 | **Handled** | `buffer_read` binds element buffers to `GL_ELEMENT_ARRAY_BUFFER` (under `empty_vao`); `buffer_copy` between two element buffers uses a temporary CPU read+subdata path on WebGL2. **Limitation:** Copying between an `.Element_Array` buffer and a non-`.Element_Array` buffer returns an error on WebGL2. |
+| `ELEMENT_ARRAY_BUFFER` cannot be bound to `COPY_READ_BUFFER` / `COPY_WRITE_BUFFER` on WebGL2 | **Fixed / Handled** | `buffer_read` binds element buffers to `GL_ELEMENT_ARRAY_BUFFER` (under `empty_vao`); `buffer_copy` transparently falls back to a CPU `buffer_read` + `buffer_subdata` transfer whenever either source or destination is `.Element_Array` on WebGL2 (supporting `.Element_Array` ↔ `.Element_Array` and `.Element_Array` ↔ non-`.Element_Array` copies alike). |
 
 ---
 
@@ -54,13 +56,17 @@ Once `odin-fork` (`fix-webgl2-pbo`) merges upstream and the local Odin toolchain
 All 31 bugs identified during the `regl` parity and implementation audit were fixed and covered by regression tests:
 - VAO/EBO clobbering on `.Element_Array` / `elements_*` uploads, per-draw `elements` override EBO tracking, constant-attribute (`glVertexAttrib4f`) re-application, dynamic attribute merging with VAO/command attributes, `scratch_vao` pre-validation & constant mask clearing, `instances == 0` no-op, `draw_batch` per-item uniform/UBO/texture restoration, texture-unit `pinned_mask` bitmask, deep-cloned `Uniform_Value` slices, UBO slot deduplication & `offset`-without-`size`, scoped single-stage shader inheritance, `draw_scoped` GPU timers, mid-scope `poll_timers` remapping, `poll()` timer draining, active `query_destroy` `end_query`, `refresh()` sampler unbinding, auto-viewport & auto-scissor on FBO bind/resize, `Init_Options` `Maybe(bool)` defaults, `Read_Options` `Maybe` FBO/format inheritance, `.R11F_G11F_B10F` packed pixel type, `.Stencil8` `GL_STENCIL_INDEX`, stencil-only `Framebuffer_Cube`, `blit_framebuffer` scissor/read-buffer/int-filter safety, GLSL ES 3.00 / 330 core adapter edge cases, compressed textures across targets, aligned `flip_y`, `TF_Ping_Pong` Separate validation & zero-init destroy safety, and `reduction_run` dimension/format handling.
 
-### Remaining Limitations & Intentional Omissions
-- **Context-loss texture pixel data**: `notify_context_restored` automatically recreates all GPU objects (programs, VAOs, framebuffers, renderbuffers, samplers, queries, texture storage/parameters, and `persistent` buffers/elements data), but **does not shadow-copy texture pixel bytes** — applications must re-upload dynamic/loaded texture contents inside `on_context_restored`.
-- **3D / 2D-Array framebuffer copy**: `texture_copy_from_framebuffer` supports `.Tex_2D` and `.Tex_Cube` only (`copyTexSubImage3D` is not yet wrapped).
+### Resolved in Post-Audit Feature Pass (Fixed)
+All 8 remaining fixable `oregl` limitations have been implemented and verified across Mock, Desktop OpenGL 3.3 Core, and WebGL2:
+- **3D / 2D-Array framebuffer copy**: `texture_copy_from_framebuffer` now accepts `dst_z: i32 = 0` and wraps `glCopyTexSubImage3D` / `webgl.CopyTexSubImage3D` for `.Tex_3D` and `.Tex_2D_Array` targets (with `dst_z` bounds validation).
+- **WebGL2 cross-target `.Element_Array` `buffer_copy`**: `buffer_copy` now supports copying between `.Element_Array` and non-`.Element_Array` buffers on WebGL2 via a temporary CPU `buffer_read` + `buffer_subdata` fallback.
+- **Per-command profiling opt-out**: `Command_Desc.profile` is now `Maybe(bool)` so `profile = false` explicitly opts a command out of CPU/GPU profiling even when `ctx.profiling_enabled` is `true` (`nil` inherits global setting, `true` explicitly opts in).
+- **Context-loss persistent texture pixel recovery**: `Texture_Desc.persistent = true` retains an opt-in CPU shadow copy (`cpu_data` / `cpu_cube_faces`) updated on `texture_create`, `texture_update`, and full-size level-0 `texture_subimage`, automatically re-uploaded inside `notify_context_restored` (freed on `texture_resize`, PBO subimage, and destroy with 0 leaks).
+- **Matrix vertex attributes & explicit attribute locations**: `Attribute_Desc.matrix_cols` (`2..4`) automatically expands across consecutive attribute locations (advancing offset by `size * data_type_size(type)` per column) in both hardware VAOs and `scratch_vao`; `Command_Desc.attrib_locations` binds explicit `glBindAttribLocation` mappings before program link (included in program cache deduplication and context-loss restoration).
+- **Extended `Uniform_Value` types**: Added `[2]bool`, `[3]bool`, `[4]bool`, `[]bool`, `[][2]u32`, `[][3]u32`, `[][4]u32`, and `[]matrix[2, 2]f32` (with WebGL2 `program_uniform_array_len` clamping and static deep-clone/free).
+- **In-place resource updates**: Added `vao_update`, `renderbuffer_update`, `framebuffer_update`, `framebuffer_size`, and `framebuffer_cube_update` preserving handles and cleaning up replaced attachments cleanly.
+- **Extended `Limits` & extension queries**: Added `Limits.{max_viewport_dims, max_varying_vectors, vendor, renderer, version, glsl_version}` and `oregl.has_extension(ctx, name)`. (On `js_wasm32`, `vendor`/`renderer` remain `""` because upstream `odin.js` has no string `GetParameter`; see [`docs/platform_limits.md`](./platform_limits.md).)
+
+### Remaining Intentional Omissions
 - **JS/DOM-only `regl` APIs (intentionally omitted)**: Runtime JS codegen (`regl.prop`, `regl.context`, `regl.this` dynamic callbacks), `regl.frame` `requestAnimationFrame` loop ownership, and HTML `<img>`/`<video>`/`<canvas>` texture uploads.
-- **Unimplemented optional P2 parity helpers**:
-  - Matrix vertex attribute helper (`mat2`/`mat3`/`mat4` auto-expanding across 2–4 attribute slots) and explicit `glBindAttribLocation` overrides.
-  - Extra `Uniform_Value` array types (`[]matrix[2,2]f32`, `[][2..4]u32`, `[2..4]bool`, `[]bool`, non-square matrix arrays).
-  - In-place `vao_update`, `renderbuffer_update`, `framebuffer_update`, `framebuffer_cube_update`.
-  - Extended `Limits` string fields (`vendor`, `renderer`, `version`, `glsl`) and `has_extension(ctx, name)`.
-  - Per-command `profile: Maybe(bool)` opt-out when global `ctx.profiling_enabled` is `true` (currently `Command_Desc.profile` is `bool` opt-in).
+- **Hard platform & upstream SDK limits**: See [`docs/platform_limits.md`](./platform_limits.md) for non-blocking WebGL2 syncs, same-turn query/fence deferral, `u32` WebGL2 timer wrap, `odin.js` string `GetParameter`, and installed-SDK `CompressedTexSubImage3D` `zoffset`.

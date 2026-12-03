@@ -591,11 +591,62 @@ void main() {
 		}
 	}
 
+	ext_feat_ok := false
+	if ctx.limits.max_viewport_dims[0] > 0 && !oregl.has_extension(ctx, "GL_FAKE_NONEXISTENT_EXT") {
+		if afb, afbok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 2, height = 2, color_format = .RGBA8}); afbok {
+			defer oregl.framebuffer_destroy(ctx, afb)
+			oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{0.0, 1.0, 0.0, 1.0}, framebuffer = afb})
+			if atex, atok := oregl.texture_create(ctx, oregl.Texture_Desc{
+				target     = .Tex_2D_Array,
+				width      = 2,
+				height     = 2,
+				depth      = 2,
+				format     = .RGBA8,
+				min_filter = .Nearest,
+				mag_filter = .Nearest,
+			}); atok {
+				defer oregl.texture_destroy(ctx, atex)
+				if oregl.texture_copy_from_framebuffer(ctx, atex, afb, 0, 0, 2, 2, 0, 0, 0, 0, 1) {
+					if oregl.framebuffer_update(ctx, afb, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA8}) {
+						afw, afh := oregl.framebuffer_size(ctx, afb)
+						a_frag := `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+uniform sampler2DArray u_arr;
+out vec4 o_color;
+void main() {
+	o_color = texture(u_arr, vec3(0.5, 0.5, 1.0));
+}
+`
+						if afw == 4 && afh == 4 {
+							if acmd, acok := oregl.command_create(ctx, oregl.Command_Desc{
+								vert  = oregl.GPGPU_FULLSCREEN_VERT,
+								frag  = a_frag,
+								count = 3,
+								state = oregl.State_Overrides{framebuffer = afb, depth = oregl.depth_state(enable = false, mask = false)},
+							}); acok {
+								defer oregl.command_destroy(ctx, acmd)
+								au := [1]oregl.Uniform_Binding{{name = "u_arr", value = atex}}
+								aargs := oregl.Draw_Args{uniforms = au[:]}
+								if oregl.draw(ctx, acmd, &aargs) {
+									apx: [4 * 4 * 4]u8
+									if oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 4, framebuffer = afb, format = .RGBA8}, apx[:]) {
+										ext_feat_ok = apx[0] == 0 && apx[1] == 255 && apx[2] == 0 && apx[3] == 255
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	gl_err = u32(oregl.get_error(ctx))
 	reduced_sum = sum_vec[0]
 	expected_r := f32(16) * (1.0 + 4.0 * 0.5)
 	expected_g := f32(16) * (2.0 + 4.0 * 1.0)
 	ok_r := abs(sum_vec[0] - expected_r) < 0.01
 	ok_g := abs(sum_vec[1] - expected_g) < 0.01
-	return ok4 && pbo_ok && unpack_ok && query_ok && sync_ok && sampler_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
+	return ok4 && pbo_ok && unpack_ok && query_ok && sync_ok && sampler_ok && ext_feat_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
 }

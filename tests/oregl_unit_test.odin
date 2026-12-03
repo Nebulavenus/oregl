@@ -949,3 +949,220 @@ test_audit_regressions_mock :: proc(t: ^testing.T) {
 	oregl.buffer_destroy(ctx, vbuf)
 	oregl.destroy(ctx)
 }
+
+@(test)
+test_goal_extended_features_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 320, height = 240})
+	testing.expect(t, ok)
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	testing.expect(t, ctx.limits.max_viewport_dims[0] >= 4096 && ctx.limits.max_viewport_dims[1] >= 4096)
+	testing.expect(t, ctx.limits.max_varying_vectors >= 15)
+	testing.expect(t, len(ctx.limits.vendor) > 0 && len(ctx.limits.renderer) > 0)
+	testing.expect(t, len(ctx.limits.version) > 0 && len(ctx.limits.glsl_version) > 0)
+	testing.expect(t, oregl.has_extension(ctx, "EXT_color_buffer_float"))
+	testing.expect(t, !oregl.has_extension(ctx, "MISSING_FAKE_EXT"))
+
+	fb, fb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 8, height = 8, color_format = .RGBA8})
+	testing.expect(t, fb_ok)
+	tex3d, t3_ok := oregl.texture_create(ctx, oregl.Texture_Desc{target = .Tex_3D, width = 4, height = 4, depth = 3, format = .RGBA8})
+	tex_arr, ta_ok := oregl.texture_create(ctx, oregl.Texture_Desc{target = .Tex_2D_Array, width = 4, height = 4, depth = 2, format = .RGBA8})
+	testing.expect(t, t3_ok && ta_ok)
+	copies_before := ms.copy_tex_calls
+	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, tex3d, fb, 0, 0, 4, 4, 0, 0, 0, 0, 2))
+	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, tex_arr, fb, 0, 0, 4, 4, 0, 0, 0, 0, 1))
+	testing.expect(t, !oregl.texture_copy_from_framebuffer(ctx, tex_arr, fb, 0, 0, 4, 4, 0, 0, 0, 0, 5))
+	testing.expect_value(t, ms.copy_tex_calls, copies_before + 2)
+
+	prev_wgl := ctx.limits.is_webgl2
+	ctx.limits.is_webgl2 = true
+	elem_data := [4]u16{1, 2, 3, 4}
+	elem_buf, eb_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target     = .Element_Array,
+		data       = slice.to_bytes(elem_data[:]),
+		persistent = true,
+	})
+	arr_buf, ab_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+		target     = .Array,
+		size       = 8,
+		persistent = true,
+	})
+	testing.expect(t, eb_ok && ab_ok)
+	testing.expect(t, oregl.buffer_copy(ctx, elem_buf, arr_buf, 0, 0, 8))
+	testing.expect(t, oregl.buffer_copy(ctx, arr_buf, elem_buf, 0, 0, 8))
+	ctx.limits.is_webgl2 = prev_wgl
+
+	oregl.set_profiling(ctx, true)
+	cmd_opt_out, oo_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		profile = false,
+	})
+	cmd_default, cd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+	})
+	cmd_opt_in, oi_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		profile = true,
+	})
+	testing.expect(t, oo_ok && cd_ok && oi_ok)
+	q_before := ms.begin_query_calls
+	testing.expect(t, oregl.draw(ctx, cmd_opt_out))
+	testing.expect_value(t, ms.begin_query_calls, q_before)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_opt_out).cpu_time_ns, i64(0))
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_opt_out).gpu_samples, u64(0))
+	testing.expect(t, oregl.draw(ctx, cmd_default))
+	testing.expect_value(t, ms.begin_query_calls, q_before + 1)
+	oregl.set_profiling(ctx, false)
+	testing.expect(t, oregl.draw(ctx, cmd_opt_in))
+	testing.expect_value(t, ms.begin_query_calls, q_before + 2)
+
+	pix2d := [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	pix2d_new := [16]u8{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	ptex, pt_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 2,
+		height     = 2,
+		format     = .RGBA8,
+		persistent = true,
+		data       = pix2d[:],
+	})
+	testing.expect(t, pt_ok)
+	testing.expect(t, oregl.texture_subimage(ctx, ptex, pix2d_new[:]))
+	face_px := [4]u8{255, 0, 128, 255}
+	cube_faces := [6][]u8{face_px[:], face_px[:], face_px[:], face_px[:], face_px[:], face_px[:]}
+	pcube, pc_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target     = .Tex_Cube,
+		width      = 1,
+		height     = 1,
+		format     = .RGBA8,
+		persistent = true,
+		cube_faces = cube_faces,
+	})
+	testing.expect(t, pc_ok)
+
+	mbuf1, mb1_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{size = 64})
+	mbuf2, mb2_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{size = 64})
+	testing.expect(t, mb1_ok && mb2_ok)
+	vao, v_ok := oregl.vao_create(ctx, oregl.VAO_Desc{
+		attributes = {
+			{location = 2, buffer = mbuf1, size = 4, type = .F32, stride = 64, divisor = 1, matrix_cols = 4},
+		},
+	})
+	testing.expect(t, v_ok)
+	live_vaos_before := ms.live_vaos
+	testing.expect(t, oregl.vao_update(ctx, vao, oregl.VAO_Desc{
+		attributes = {
+			{location = 0, buffer = mbuf2, size = 2, type = .F32, stride = 8},
+		},
+	}))
+	testing.expect_value(t, ms.live_vaos, live_vaos_before)
+
+	progs_before := ms.live_programs
+	cmd_loc1, cl1_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert             = MOCK_VERT,
+		frag             = MOCK_FRAG,
+		count            = 3,
+		attrib_locations = {{name = "a_pos", location = 0}},
+		attributes       = {{location = 1, buffer = mbuf1, size = 3, type = .F32, stride = 36, matrix_cols = 3}},
+	})
+	cmd_loc2, cl2_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert             = MOCK_VERT,
+		frag             = MOCK_FRAG,
+		count            = 3,
+		attrib_locations = {{name = "a_pos", location = 3}},
+	})
+	testing.expect(t, cl1_ok && cl2_ok)
+	testing.expect_value(t, ms.live_programs, progs_before + 2)
+	testing.expect(t, oregl.draw(ctx, cmd_loc1))
+	testing.expect(t, oregl.draw(ctx, cmd_loc2))
+
+	bool_arr := [3]bool{true, false, true}
+	u2_arr := [2][2]u32{{1, 2}, {3, 4}}
+	u3_arr := [2][3]u32{{1, 2, 3}, {4, 5, 6}}
+	u4_arr := [2][4]u32{{1, 2, 3, 4}, {5, 6, 7, 8}}
+	m2_arr := [2]matrix[2, 2]f32{
+		matrix[2, 2]f32{1, 0, 0, 1},
+		matrix[2, 2]f32{2, 0, 0, 2},
+	}
+	extra_u := [8]oregl.Uniform_Binding{
+		{name = "u_b2", value = [2]bool{true, false}},
+		{name = "u_b3", value = [3]bool{false, true, false}},
+		{name = "u_b4", value = [4]bool{true, false, true, false}},
+		{name = "u_ba", value = bool_arr[:]},
+		{name = "u_u2a", value = u2_arr[:]},
+		{name = "u_u3a", value = u3_arr[:]},
+		{name = "u_u4a", value = u4_arr[:]},
+		{name = "u_m2a", value = m2_arr[:]},
+	}
+	cmd_u, cu_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert     = MOCK_VERT,
+		frag     = MOCK_FRAG,
+		count    = 3,
+		uniforms = extra_u[:],
+	})
+	testing.expect(t, cu_ok)
+	u_before := ms.uniform_calls
+	u_args := oregl.Draw_Args{uniforms = extra_u[:]}
+	testing.expect(t, oregl.draw(ctx, cmd_u, &u_args))
+	testing.expect(t, ms.uniform_calls >= u_before + 8)
+
+	rb, rb_ok := oregl.renderbuffer_create(ctx, oregl.Renderbuffer_Desc{width = 16, height = 8, format = .Depth24})
+	testing.expect(t, rb_ok)
+	rbs_before := ms.live_renderbuffers
+	testing.expect(t, oregl.renderbuffer_update(ctx, rb, oregl.Renderbuffer_Desc{width = 32, height = 16, format = .Depth24_Stencil8}))
+	rw, rh := oregl.renderbuffer_size(ctx, rb)
+	testing.expect(t, rw == 32 && rh == 16)
+	testing.expect_value(t, ms.live_renderbuffers, rbs_before)
+
+	fbos_before := ms.live_framebuffers
+	texs_before := ms.live_textures
+	testing.expect(t, oregl.framebuffer_update(ctx, fb, oregl.Framebuffer_Desc{width = 24, height = 12, color_format = .RGBA16F, depth = true}))
+	fw, fh := oregl.framebuffer_size(ctx, fb)
+	testing.expect(t, fw == 24 && fh == 12)
+	testing.expect_value(t, ms.live_framebuffers, fbos_before)
+	testing.expect_value(t, ms.live_textures, texs_before)
+
+	cube, cb_ok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{radius = 16, depth = true})
+	testing.expect(t, cb_ok)
+	cube_fbos_before := ms.live_framebuffers
+	testing.expect(t, oregl.framebuffer_cube_update(ctx, cube, oregl.Framebuffer_Cube_Desc{radius = 64, depth = true}))
+	testing.expect_value(t, oregl.framebuffer_cube_radius(ctx, cube), i32(64))
+	testing.expect_value(t, ms.live_framebuffers, cube_fbos_before)
+
+	oregl.notify_context_lost(ctx)
+	oregl.notify_context_restored(ctx)
+	testing.expect(t, oregl.texture_update(ctx, ptex, oregl.Texture_Desc{
+		width      = 2,
+		height     = 2,
+		format     = .RGBA8,
+		persistent = true,
+		data       = pix2d[:],
+	}))
+	testing.expect(t, oregl.draw(ctx, cmd_loc1))
+
+	oregl.framebuffer_cube_destroy(ctx, cube)
+	oregl.renderbuffer_destroy(ctx, rb)
+	oregl.command_destroy(ctx, cmd_u)
+	oregl.command_destroy(ctx, cmd_loc2)
+	oregl.command_destroy(ctx, cmd_loc1)
+	oregl.vao_destroy(ctx, vao)
+	oregl.buffer_destroy(ctx, mbuf2)
+	oregl.buffer_destroy(ctx, mbuf1)
+	oregl.texture_destroy(ctx, pcube)
+	oregl.texture_destroy(ctx, ptex)
+	oregl.command_destroy(ctx, cmd_opt_in)
+	oregl.command_destroy(ctx, cmd_default)
+	oregl.command_destroy(ctx, cmd_opt_out)
+	oregl.buffer_destroy(ctx, arr_buf)
+	oregl.buffer_destroy(ctx, elem_buf)
+	oregl.texture_destroy(ctx, tex_arr)
+	oregl.texture_destroy(ctx, tex3d)
+	oregl.framebuffer_destroy(ctx, fb)
+	oregl.destroy(ctx)
+}

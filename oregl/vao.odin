@@ -57,6 +57,7 @@ configure_vao_attributes :: proc(
 	out_ebo_gl: ^u32 = nil,
 	out_consts: ^[MAX_VERTEX_ATTRIBS]Const_Attrib_Entry = nil,
 	out_const_count: ^int = nil,
+	reset_existing: bool = false,
 ) -> bool {
 	for attr in attrs {
 		if _, has_const := attr.constant.?; has_const {
@@ -90,6 +91,13 @@ configure_vao_attributes :: proc(
 		b.bind_buffer(b, GL_ARRAY_BUFFER, 0)
 		b.bind_vao(b, ctx.empty_vao)
 		ctx.current_vao = ctx.empty_vao
+	}
+
+	if reset_existing {
+		max_a := min(ctx.limits.max_vertex_attribs, i32(MAX_VERTEX_ATTRIBS))
+		for loc in u32(0) ..< u32(max_a) {
+			b.disable_vertex_attrib(b, loc)
+		}
 	}
 
 	const_count := 0
@@ -128,19 +136,27 @@ configure_vao_attributes :: proc(
 		}
 
 		size := attr.size > 0 ? attr.size : 4
+		cols := attr.matrix_cols > 1 ? min(attr.matrix_cols, i32(4)) : i32(1)
+		col_bytes := size * i32(data_type_size(attr.type))
+		col_stride := attr.stride > 0 ? attr.stride : (cols > 1 ? col_bytes * cols : 0)
 		b.bind_buffer(b, GL_ARRAY_BUFFER, buf_res.gl_id)
-		b.enable_vertex_attrib(b, u32(loc))
-		if attr.integer {
-			b.vertex_attrib_i_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.stride, attr.offset)
-		} else {
-			b.vertex_attrib_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.normalized, attr.stride, attr.offset)
+		for col in i32(0) ..< cols {
+			col_loc := loc + col
+			if col_loc < 0 || col_loc >= MAX_VERTEX_ATTRIBS {
+				continue
+			}
+			col_off := attr.offset + uintptr(col) * uintptr(col_bytes)
+			b.enable_vertex_attrib(b, u32(col_loc))
+			if attr.integer {
+				b.vertex_attrib_i_pointer(b, u32(col_loc), size, data_type_to_gl(attr.type), col_stride, col_off)
+			} else {
+				b.vertex_attrib_pointer(b, u32(col_loc), size, data_type_to_gl(attr.type), attr.normalized, col_stride, col_off)
+			}
+			b.vertex_attrib_divisor(b, u32(col_loc), attr.divisor)
 		}
-		b.vertex_attrib_divisor(b, u32(loc), attr.divisor)
 	}
 
-	if ebo_gl != 0 {
-		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, ebo_gl)
-	}
+	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, ebo_gl)
 	if out_ebo_gl != nil {
 		out_ebo_gl^ = ebo_gl
 	}
@@ -205,15 +221,25 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 		}
 
 		size := attr.size > 0 ? attr.size : 4
+		cols := attr.matrix_cols > 1 ? min(attr.matrix_cols, i32(4)) : i32(1)
+		col_bytes := size * i32(data_type_size(attr.type))
+		col_stride := attr.stride > 0 ? attr.stride : (cols > 1 ? col_bytes * cols : 0)
 		b.bind_buffer(b, GL_ARRAY_BUFFER, buf_res.gl_id)
-		b.enable_vertex_attrib(b, u32(loc))
-		if attr.integer {
-			b.vertex_attrib_i_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.stride, attr.offset)
-		} else {
-			b.vertex_attrib_pointer(b, u32(loc), size, data_type_to_gl(attr.type), attr.normalized, attr.stride, attr.offset)
+		for col in i32(0) ..< cols {
+			col_loc := loc + col
+			if col_loc < 0 || col_loc >= MAX_VERTEX_ATTRIBS {
+				continue
+			}
+			col_off := attr.offset + uintptr(col) * uintptr(col_bytes)
+			b.enable_vertex_attrib(b, u32(col_loc))
+			if attr.integer {
+				b.vertex_attrib_i_pointer(b, u32(col_loc), size, data_type_to_gl(attr.type), col_stride, col_off)
+			} else {
+				b.vertex_attrib_pointer(b, u32(col_loc), size, data_type_to_gl(attr.type), attr.normalized, col_stride, col_off)
+			}
+			b.vertex_attrib_divisor(b, u32(col_loc), attr.divisor)
+			new_mask |= u32(1) << u32(col_loc)
 		}
-		b.vertex_attrib_divisor(b, u32(loc), attr.divisor)
-		new_mask |= bit
 	}
 
 	stale := ctx.scratch_attrib_mask & ~new_mask
@@ -256,6 +282,43 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	handle := VAO_Handle(pool_alloc(&ctx.vaos, res))
 	ctx.stats.vao_count += 1
 	return handle, true
+}
+
+vao_update :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool {
+	res, ok := pool_get(&ctx.vaos, Handle(handle))
+	if !ok {
+		return false
+	}
+	new_ebo_gl: u32 = 0
+	new_consts: [MAX_VERTEX_ATTRIBS]Const_Attrib_Entry
+	new_const_count := 0
+	if !ctx.context_lost && res.gl_id != 0 {
+		if !configure_vao_attributes(
+			ctx,
+			res.gl_id,
+			res.program_idx,
+			desc.attributes,
+			desc.elements,
+			&new_ebo_gl,
+			&new_consts,
+			&new_const_count,
+			true,
+		) {
+			set_error(ctx, "invalid buffer or elements in vao_update")
+			return false
+		}
+	}
+	free_attributes(ctx, res.attributes)
+	res.attributes = clone_attributes(ctx, desc.attributes)
+	res.elements = desc.elements
+	res.bound_ebo_gl = new_ebo_gl
+	res.const_attribs = new_consts
+	res.const_attrib_count = new_const_count
+	res.primitive = desc.primitive
+	res.count = desc.count
+	res.offset = desc.offset
+	res.instances = desc.instances
+	return true
 }
 
 restore_vaos :: proc(ctx: ^Context) {

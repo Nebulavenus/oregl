@@ -224,8 +224,24 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	return ctx, true
 }
 
+free_limit_strings :: proc(ctx: ^Context) {
+	if len(ctx.limits.vendor) > 0 { delete(ctx.limits.vendor, ctx.allocator) }
+	if len(ctx.limits.renderer) > 0 { delete(ctx.limits.renderer, ctx.allocator) }
+	if len(ctx.limits.version) > 0 { delete(ctx.limits.version, ctx.allocator) }
+	if len(ctx.limits.glsl_version) > 0 { delete(ctx.limits.glsl_version, ctx.allocator) }
+	ctx.limits.vendor = ""
+	ctx.limits.renderer = ""
+	ctx.limits.version = ""
+	ctx.limits.glsl_version = ""
+}
+
 query_limits :: proc(ctx: ^Context) {
+	free_limit_strings(ctx)
 	b := &ctx.backend
+	v_str := b.get_string(b, GL_VENDOR)
+	r_str := b.get_string(b, GL_RENDERER)
+	ver_str := b.get_string(b, GL_VERSION)
+	glsl_str := b.get_string(b, GL_SHADING_LANGUAGE_VERSION)
 	ctx.limits = Limits{
 		max_texture_size         = b.get_integer(b, GL_MAX_TEXTURE_SIZE),
 		max_cube_map_size        = b.get_integer(b, GL_MAX_CUBE_MAP_TEXTURE_SIZE),
@@ -240,11 +256,17 @@ query_limits :: proc(ctx: ^Context) {
 		max_ubo_bindings         = min(b.get_integer(b, GL_MAX_UNIFORM_BUFFER_BINDINGS), i32(MAX_UBO_BINDINGS)),
 		max_samples              = b.get_integer(b, GL_MAX_SAMPLES),
 		max_tf_separate_attribs  = b.get_integer(b, GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS),
+		max_viewport_dims        = b.get_integer2(b, GL_MAX_VIEWPORT_DIMS),
+		max_varying_vectors      = b.get_integer(b, GL_MAX_VARYING_VECTORS),
 		max_anisotropy           = 1.0,
 		color_buffer_float       = b.enable_extension(b, "EXT_color_buffer_float"),
 		texture_float_linear     = b.enable_extension(b, "OES_texture_float_linear"),
 		timer_query              = b.enable_extension(b, "EXT_disjoint_timer_query_webgl2"),
 		is_webgl2                = b.kind == .WebGL2,
+		vendor                   = len(v_str) > 0 ? strings.clone(v_str, ctx.allocator) : "",
+		renderer                 = len(r_str) > 0 ? strings.clone(r_str, ctx.allocator) : "",
+		version                  = len(ver_str) > 0 ? strings.clone(ver_str, ctx.allocator) : "",
+		glsl_version             = len(glsl_str) > 0 ? strings.clone(glsl_str, ctx.allocator) : "",
 	}
 	if b.enable_extension(b, "EXT_texture_filter_anisotropic") {
 		aniso := b.get_float(b, GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT)
@@ -397,6 +419,7 @@ destroy :: proc(ctx: ^Context) {
 	delete(ctx.scoped_uniforms)
 	delete(ctx.scoped_ubos)
 	delete(ctx.scoped_attribs)
+	free_limit_strings(ctx)
 	clear_error(ctx)
 
 	if ctx.backend.destroy_backend != nil {
@@ -470,6 +493,13 @@ refresh :: proc(ctx: ^Context) {
 
 get_error :: proc(ctx: ^Context) -> GL_Enum {
 	return ctx.backend.get_error(&ctx.backend)
+}
+
+has_extension :: proc(ctx: ^Context, name: string) -> bool {
+	if ctx == nil || len(name) == 0 {
+		return false
+	}
+	return ctx.backend.has_extension(&ctx.backend, name)
 }
 
 set_profiling :: proc(ctx: ^Context, enabled: bool) {

@@ -259,6 +259,12 @@ GL_MAX_COLOR_ATTACHMENTS        :: GL_Enum(0x8CDF)
 GL_MAX_UNIFORM_BUFFER_BINDINGS           :: GL_Enum(0x8A2F)
 GL_MAX_SAMPLES                           :: GL_Enum(0x8D57)
 GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS :: GL_Enum(0x8C8B)
+GL_MAX_VIEWPORT_DIMS                     :: GL_Enum(0x0D3A)
+GL_MAX_VARYING_VECTORS                   :: GL_Enum(0x8DFC)
+GL_VENDOR                                :: GL_Enum(0x1F00)
+GL_RENDERER                              :: GL_Enum(0x1F01)
+GL_VERSION                               :: GL_Enum(0x1F02)
+GL_SHADING_LANGUAGE_VERSION              :: GL_Enum(0x8B8C)
 
 Backend_Kind :: enum {
 	Auto,
@@ -445,6 +451,11 @@ Query_Target :: enum {
 Shader_Define :: struct {
 	name:  string,
 	value: string,
+}
+
+Attrib_Location_Binding :: struct {
+	name:     string,
+	location: u32,
 }
 
 query_target_to_gl :: proc(t: Query_Target) -> GL_Enum {
@@ -863,6 +874,10 @@ Uniform_Value :: union {
 	[3]u32,
 	[4]u32,
 	bool,
+	[2]bool,
+	[3]bool,
+	[4]bool,
+	[]bool,
 	matrix[2, 2]f32,
 	matrix[3, 3]f32,
 	matrix[4, 4]f32,
@@ -881,6 +896,10 @@ Uniform_Value :: union {
 	[][3]i32,
 	[][4]i32,
 	[]u32,
+	[][2]u32,
+	[][3]u32,
+	[][4]u32,
+	[]matrix[2, 2]f32,
 	[]matrix[3, 3]f32,
 	[]matrix[4, 4]f32,
 	Texture_Handle,
@@ -911,8 +930,9 @@ Attribute_Desc :: struct {
 	integer:    bool,
 	stride:     i32,
 	offset:     uintptr,
-	divisor:    u32,
-	constant:   Maybe([4]f32),
+	divisor:     u32,
+	matrix_cols: i32,
+	constant:    Maybe([4]f32),
 }
 
 Limits :: struct {
@@ -929,11 +949,17 @@ Limits :: struct {
 	max_ubo_bindings:          i32,
 	max_samples:               i32,
 	max_tf_separate_attribs:   i32,
+	max_viewport_dims:         [2]i32,
+	max_varying_vectors:       i32,
 	max_anisotropy:            f32,
 	color_buffer_float:        bool,
 	texture_float_linear:      bool,
 	timer_query:               bool,
 	is_webgl2:                 bool,
+	vendor:                    string,
+	renderer:                  string,
+	version:                   string,
+	glsl_version:              string,
 }
 
 Stats :: struct {

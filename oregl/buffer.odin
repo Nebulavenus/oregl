@@ -199,10 +199,6 @@ buffer_copy :: proc(ctx: ^Context, src, dst: Buffer_Handle, src_offset, dst_offs
 	}
 
 	if ctx.limits.is_webgl2 && (src_res.target == .Element_Array || dst_res.target == .Element_Array) {
-		if src_res.target != dst_res.target {
-			set_error(ctx, "WebGL2 cannot copy between Element_Array and non-Element_Array buffers")
-			return false
-		}
 		tmp := make([]byte, size, ctx.allocator)
 		defer delete(tmp, ctx.allocator)
 		if !buffer_read(ctx, src, tmp, src_offset) {

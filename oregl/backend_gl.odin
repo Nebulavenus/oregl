@@ -52,37 +52,56 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.GetIntegerv(u32(pname), &val)
 			return val
 		},
+		get_integer2 = proc(b: ^GL_Backend, pname: GL_Enum) -> [2]i32 {
+			val: [2]i32
+			gl.GetIntegerv(u32(pname), &val[0])
+			return val
+		},
 		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
 			val: f32
 			gl.GetFloatv(u32(pname), &val)
 			return val
 		},
-		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+		get_string = proc(b: ^GL_Backend, pname: GL_Enum) -> string {
+			if gl.impl_GetString == nil {
+				return ""
+			}
+			cs := gl.GetString(u32(pname))
+			if cs == nil {
+				return ""
+			}
+			return string(cs)
+		},
+		has_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" ||
 			   name == "OES_texture_float_linear" {
 				return true
 			}
-			if name == "EXT_texture_filter_anisotropic" {
-				if gl.impl_GetStringi == nil {
-					return false
-				}
-				num_ext: i32
-				gl.GetIntegerv(gl.NUM_EXTENSIONS, &num_ext)
-				for i in 0 ..< num_ext {
-					ext_c := gl.GetStringi(gl.EXTENSIONS, u32(i))
-					if ext_c != nil {
-						ext := string(ext_c)
-						if ext == "GL_EXT_texture_filter_anisotropic" || ext == "GL_ARB_texture_filter_anisotropic" {
-							return true
-						}
-					}
-				}
-				return false
-			}
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return gl.impl_GetQueryObjectui64v != nil
 			}
+			if gl.impl_GetStringi == nil {
+				return false
+			}
+			num_ext: i32
+			gl.GetIntegerv(gl.NUM_EXTENSIONS, &num_ext)
+			for i in 0 ..< num_ext {
+				ext_c := gl.GetStringi(gl.EXTENSIONS, u32(i))
+				if ext_c != nil {
+					ext := string(ext_c)
+					if ext == name {
+						return true
+					}
+					if name == "EXT_texture_filter_anisotropic" &&
+					   (ext == "GL_EXT_texture_filter_anisotropic" || ext == "GL_ARB_texture_filter_anisotropic") {
+						return true
+					}
+				}
+			}
 			return false
+		},
+		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+			return b.has_extension(b, name)
 		},
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
 			s := cast(^Desktop_GL_State)b.data
@@ -309,6 +328,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			gl.CopyTexSubImage2D(u32(target), level, xoffset, yoffset, x, y, w, h)
+		},
+		copy_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, zoffset, x, y, w, h: i32) {
+			gl.CopyTexSubImage3D(u32(target), level, xoffset, yoffset, zoffset, x, y, w, h)
 		},
 		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
 			gl.CompressedTexImage2D(u32(target), level, u32(internal_fmt), w, h, 0, i32(size), data)
@@ -566,6 +588,10 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		detach_shader = proc(b: ^GL_Backend, prog, shader: u32) {
 			gl.DetachShader(prog, shader)
 		},
+		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {
+			buf: [256]byte
+			gl.BindAttribLocation(prog, index, gl_stack_cstring(name, buf[:]))
+		},
 		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {
 			s := cast(^Desktop_GL_State)b.data
 			cstrs := make([]cstring, len(varyings), s.allocator)
@@ -696,6 +722,21 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				gl.Uniform1uiv(loc, i32(len(v)), raw_data(v))
 			}
 		},
+		uniform_2uiv = proc(b: ^GL_Backend, loc: i32, v: [][2]u32) {
+			if len(v) > 0 {
+				gl.Uniform2uiv(loc, i32(len(v)), &v[0][0])
+			}
+		},
+		uniform_3uiv = proc(b: ^GL_Backend, loc: i32, v: [][3]u32) {
+			if len(v) > 0 {
+				gl.Uniform3uiv(loc, i32(len(v)), &v[0][0])
+			}
+		},
+		uniform_4uiv = proc(b: ^GL_Backend, loc: i32, v: [][4]u32) {
+			if len(v) > 0 {
+				gl.Uniform4uiv(loc, i32(len(v)), &v[0][0])
+			}
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			arr := intrinsics.matrix_flatten(m)
 			gl.UniformMatrix2fv(loc, 1, false, &arr[0])
@@ -731,6 +772,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
 			arr := intrinsics.matrix_flatten(m)
 			gl.UniformMatrix3x4fv(loc, 1, false, &arr[0])
+		},
+		uniform_mat2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 2]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix2fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
 		},
 		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {
 			if len(m) > 0 {

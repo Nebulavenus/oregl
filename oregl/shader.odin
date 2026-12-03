@@ -12,6 +12,7 @@ Program_Entry :: struct {
 	vert_src:           string,
 	frag_src:           string,
 	defines:            []Shader_Define,
+	attrib_locations:   []Attrib_Location_Binding,
 	tf_varyings:        []string,
 	tf_mode:            Transform_Feedback_Mode,
 	uniform_locs:       map[string]i32,
@@ -133,6 +134,18 @@ defines_equal :: proc(a, b: []Shader_Define) -> bool {
 	return true
 }
 
+attrib_locations_equal :: proc(a, b: []Attrib_Location_Binding) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		if a[i].name != b[i].name || a[i].location != b[i].location {
+			return false
+		}
+	}
+	return true
+}
+
 compile_and_link_program :: proc(
 	ctx: ^Context,
 	vert_src: string,
@@ -140,6 +153,7 @@ compile_and_link_program :: proc(
 	defines: []Shader_Define,
 	tf_varyings: []string,
 	tf_mode: Transform_Feedback_Mode,
+	attrib_locations: []Attrib_Location_Binding = nil,
 ) -> (u32, bool) {
 	b := &ctx.backend
 	vs_src := prepare_shader_source(vert_src, b.kind, ctx.allocator, defines)
@@ -186,6 +200,12 @@ compile_and_link_program :: proc(
 	b.attach_shader(b, prog, vs)
 	b.attach_shader(b, prog, fs)
 
+	for al in attrib_locations {
+		if len(al.name) > 0 {
+			b.bind_attrib_location(b, prog, al.location, al.name)
+		}
+	}
+
 	if len(tf_varyings) > 0 {
 		gl_mode := tf_mode == .Separate ? GL_SEPARATE_ATTRIBS : GL_INTERLEAVED_ATTRIBS
 		b.transform_feedback_varyings(b, prog, tf_varyings, gl_mode)
@@ -213,6 +233,7 @@ program_acquire :: proc(
 	tf_varyings: []string = nil,
 	tf_mode: Transform_Feedback_Mode = .Interleaved,
 	defines: []Shader_Define = nil,
+	attrib_locations: []Attrib_Location_Binding = nil,
 ) -> (int, bool) {
 	for &entry, idx in ctx.programs {
 		if !entry.alive {
@@ -221,13 +242,14 @@ program_acquire :: proc(
 		if entry.vert_src == vert_src && entry.frag_src == frag_src &&
 		   entry.tf_mode == tf_mode &&
 		   defines_equal(entry.defines, defines) &&
+		   attrib_locations_equal(entry.attrib_locations, attrib_locations) &&
 		   tf_varyings_equal(entry.tf_varyings, tf_varyings) {
 			entry.ref_count += 1
 			return idx, true
 		}
 	}
 
-	prog, ok := compile_and_link_program(ctx, vert_src, frag_src, defines, tf_varyings, tf_mode)
+	prog, ok := compile_and_link_program(ctx, vert_src, frag_src, defines, tf_varyings, tf_mode, attrib_locations)
 	if !ok {
 		return -1, false
 	}
@@ -243,6 +265,17 @@ program_acquire :: proc(
 		}
 	}
 
+	cloned_alocs: []Attrib_Location_Binding
+	if len(attrib_locations) > 0 {
+		cloned_alocs = make([]Attrib_Location_Binding, len(attrib_locations), ctx.allocator)
+		for al, i in attrib_locations {
+			cloned_alocs[i] = Attrib_Location_Binding{
+				name     = strings.clone(al.name, ctx.allocator),
+				location = al.location,
+			}
+		}
+	}
+
 	cloned_varyings: []string
 	if len(tf_varyings) > 0 {
 		cloned_varyings = make([]string, len(tf_varyings), ctx.allocator)
@@ -252,13 +285,14 @@ program_acquire :: proc(
 	}
 
 	entry := Program_Entry{
-		alive        = true,
-		ref_count    = 1,
-		gl_id        = prog,
-		vert_src     = strings.clone(vert_src, ctx.allocator),
-		frag_src     = strings.clone(frag_src, ctx.allocator),
-		defines      = cloned_defines,
-		tf_varyings  = cloned_varyings,
+		alive              = true,
+		ref_count          = 1,
+		gl_id              = prog,
+		vert_src           = strings.clone(vert_src, ctx.allocator),
+		frag_src           = strings.clone(frag_src, ctx.allocator),
+		defines            = cloned_defines,
+		attrib_locations   = cloned_alocs,
+		tf_varyings        = cloned_varyings,
 		tf_mode      = tf_mode,
 		uniform_locs       = make(map[string]i32, 16, ctx.allocator),
 		uniform_array_lens = make(map[string]i32, 8, ctx.allocator),
@@ -304,7 +338,7 @@ restore_programs :: proc(ctx: ^Context) {
 			continue
 		}
 		clear_program_location_maps(ctx, &entry)
-		prog, ok := compile_and_link_program(ctx, entry.vert_src, entry.frag_src, entry.defines, entry.tf_varyings, entry.tf_mode)
+		prog, ok := compile_and_link_program(ctx, entry.vert_src, entry.frag_src, entry.defines, entry.tf_varyings, entry.tf_mode, entry.attrib_locations)
 		if ok {
 			entry.gl_id = prog
 		} else {
@@ -331,6 +365,12 @@ destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	}
 	if len(entry.defines) > 0 {
 		delete(entry.defines, ctx.allocator)
+	}
+	for al in entry.attrib_locations {
+		delete(al.name, ctx.allocator)
+	}
+	if len(entry.attrib_locations) > 0 {
+		delete(entry.attrib_locations, ctx.allocator)
 	}
 	for v in entry.tf_varyings {
 		delete(v, ctx.allocator)

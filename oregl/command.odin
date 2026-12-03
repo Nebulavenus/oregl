@@ -5,11 +5,12 @@ import "core:strings"
 import "core:time"
 
 Command_Desc :: struct {
-	vert:        string,
-	frag:        string,
-	defines:     []Shader_Define,
-	tf_varyings: []string,
-	tf_mode:     Transform_Feedback_Mode,
+	vert:             string,
+	frag:             string,
+	defines:          []Shader_Define,
+	attrib_locations: []Attrib_Location_Binding,
+	tf_varyings:      []string,
+	tf_mode:          Transform_Feedback_Mode,
 
 	vao:         VAO_Handle,
 	attributes:  []Attribute_Desc,
@@ -24,7 +25,7 @@ Command_Desc :: struct {
 	count:       Maybe(i32),
 	offset:      Maybe(i32),
 	instances:   Maybe(i32),
-	profile:     bool,
+	profile:     Maybe(bool),
 }
 
 Draw_Args :: struct {
@@ -46,6 +47,7 @@ Command_Resource :: struct {
 	vert_src:         string,
 	frag_src:         string,
 	defines:          []Shader_Define,
+	attrib_locations: []Attrib_Location_Binding,
 	tf_varyings:      []string,
 	tf_mode:          Transform_Feedback_Mode,
 	internal_vao:     VAO_Handle,
@@ -62,12 +64,21 @@ Command_Resource :: struct {
 	offset:           Maybe(i32),
 	instances:        Maybe(i32),
 	has_tf:           bool,
-	profile:          bool,
+	profile:          Maybe(bool),
 	stats:            Command_Stats,
+}
+
+command_wants_profile :: proc(ctx: ^Context, cmd: ^Command_Resource) -> bool {
+	if p, has := cmd.profile.?; has {
+		return p
+	}
+	return ctx.profiling_enabled
 }
 
 clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value {
 	switch v in val {
+	case []bool:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case [][2]f32:
@@ -86,11 +97,20 @@ clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value 
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []u32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][2]u32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][3]u32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][4]u32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[2, 2]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []matrix[3, 3]f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []matrix[4, 4]f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
-	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32, bool,
+	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32,
+		bool, [2]bool, [3]bool, [4]bool,
 		matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
 		matrix[2, 3]f32, matrix[3, 2]f32, matrix[2, 4]f32, matrix[4, 2]f32, matrix[3, 4]f32, matrix[4, 3]f32,
 		Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle:
@@ -101,6 +121,8 @@ clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value 
 
 free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
 	switch v in val {
+	case []bool:
+		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case [][2]f32:
@@ -119,11 +141,20 @@ free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []u32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][2]u32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][3]u32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][4]u32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[2, 2]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []matrix[3, 3]f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []matrix[4, 4]f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
-	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32, bool,
+	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32,
+		bool, [2]bool, [3]bool, [4]bool,
 		matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
 		matrix[2, 3]f32, matrix[3, 2]f32, matrix[2, 4]f32, matrix[4, 2]f32, matrix[3, 4]f32, matrix[4, 3]f32,
 		Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle:
@@ -205,7 +236,7 @@ free_attributes :: proc(ctx: ^Context, list: []Attribute_Desc) {
 command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bool) {
 	prog_idx := -1
 	if len(desc.vert) > 0 && len(desc.frag) > 0 {
-		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode, desc.defines)
+		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode, desc.defines, desc.attrib_locations)
 		if !ok {
 			return {}, false
 		}
@@ -272,6 +303,16 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 			}
 		}
 	}
+	saved_alocs: []Attrib_Location_Binding
+	if single_stage && len(desc.attrib_locations) > 0 {
+		saved_alocs = make([]Attrib_Location_Binding, len(desc.attrib_locations), ctx.allocator)
+		for al, i in desc.attrib_locations {
+			saved_alocs[i] = Attrib_Location_Binding{
+				name     = strings.clone(al.name, ctx.allocator),
+				location = al.location,
+			}
+		}
+	}
 	saved_varyings: []string
 	if single_stage && len(desc.tf_varyings) > 0 {
 		saved_varyings = make([]string, len(desc.tf_varyings), ctx.allocator)
@@ -286,6 +327,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		vert_src         = saved_vert,
 		frag_src         = saved_frag,
 		defines          = saved_defs,
+		attrib_locations = saved_alocs,
 		tf_varyings      = saved_varyings,
 		tf_mode          = desc.tf_mode,
 		internal_vao     = internal_vao,
@@ -336,6 +378,12 @@ command_destroy :: proc(ctx: ^Context, handle: Command_Handle) {
 	}
 	if len(res.defines) > 0 {
 		delete(res.defines, ctx.allocator)
+	}
+	for al in res.attrib_locations {
+		delete(al.name, ctx.allocator)
+	}
+	if len(res.attrib_locations) > 0 {
+		delete(res.attrib_locations, ctx.allocator)
 	}
 	for v in res.tf_varyings {
 		delete(v, ctx.allocator)
@@ -441,11 +489,12 @@ resolve_command_program :: proc(ctx: ^Context, cmd: ^Command_Resource) -> int {
 			if cur.alive && cur.vert_src == v_src && cur.frag_src == f_src &&
 			   cur.tf_mode == cmd.tf_mode &&
 			   defines_equal(cur.defines, cmd.defines) &&
+			   attrib_locations_equal(cur.attrib_locations, cmd.attrib_locations) &&
 			   tf_varyings_equal(cur.tf_varyings, cmd.tf_varyings) {
 				return cmd.dynamic_prog_idx
 			}
 		}
-		idx, ok := program_acquire(ctx, v_src, f_src, cmd.tf_varyings, cmd.tf_mode, cmd.defines)
+		idx, ok := program_acquire(ctx, v_src, f_src, cmd.tf_varyings, cmd.tf_mode, cmd.defines, cmd.attrib_locations)
 		if !ok {
 			return -1
 		}
@@ -526,6 +575,29 @@ upload_uniform_at_loc :: proc(
 		b.uniform_4ui(b, loc, v[0], v[1], v[2], v[3])
 	case bool:
 		b.uniform_1i(b, loc, v ? 1 : 0)
+	case [2]bool:
+		b.uniform_2i(b, loc, v[0] ? 1 : 0, v[1] ? 1 : 0)
+	case [3]bool:
+		b.uniform_3i(b, loc, v[0] ? 1 : 0, v[1] ? 1 : 0, v[2] ? 1 : 0)
+	case [4]bool:
+		b.uniform_4i(b, loc, v[0] ? 1 : 0, v[1] ? 1 : 0, v[2] ? 1 : 0, v[3] ? 1 : 0)
+	case []bool:
+		if len(v) > 0 {
+			stack_i: [64]i32
+			vals: []i32
+			heap_i: []i32
+			if len(v) <= len(stack_i) {
+				vals = stack_i[:len(v)]
+			} else {
+				heap_i = make([]i32, len(v), ctx.allocator)
+				vals = heap_i
+			}
+			defer if len(heap_i) > 0 { delete(heap_i, ctx.allocator) }
+			for bv, i in v {
+				vals[i] = bv ? 1 : 0
+			}
+			b.uniform_1iv(b, loc, vals)
+		}
 	case matrix[2, 2]f32:
 		b.uniform_mat2(b, loc, v)
 	case matrix[3, 3]f32:
@@ -572,6 +644,54 @@ upload_uniform_at_loc :: proc(
 			}
 		}
 		b.uniform_1uiv(b, loc, arr)
+	case [][2]u32:
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_2uiv(b, loc, arr)
+	case [][3]u32:
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_3uiv(b, loc, arr)
+	case [][4]u32:
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_4uiv(b, loc, arr)
+	case []matrix[2, 2]f32:
+		arr := v
+		if ctx.limits.is_webgl2 {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat2v(b, loc, arr)
 	case []matrix[3, 3]f32:
 		arr := v
 		if ctx.limits.is_webgl2 {
@@ -965,7 +1085,7 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		return false
 	}
 
-	want_cpu := ctx.profiling_enabled || cmd.profile
+	want_cpu := command_wants_profile(ctx, cmd)
 	start_tick: time.Tick
 	if want_cpu {
 		start_tick = time.tick_now()
@@ -1120,7 +1240,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		return false
 	}
 
-	want_cpu := ctx.profiling_enabled || cmd.profile
+	want_cpu := command_wants_profile(ctx, cmd)
 	start_tick: time.Tick
 	if want_cpu {
 		start_tick = time.tick_now()
@@ -1269,7 +1389,7 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 		return false
 	}
 
-	want_scope_profile := ctx.profiling_enabled || cmd.profile
+	want_scope_profile := command_wants_profile(ctx, cmd)
 	frame := &ctx.scope_stack[ctx.scope_depth]
 	frame^ = Scope_Frame{
 		prev_state          = ctx.next_state,

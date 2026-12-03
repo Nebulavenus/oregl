@@ -74,8 +74,25 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		get_integer = proc(b: ^GL_Backend, pname: GL_Enum) -> i32 {
 			return webgl.GetParameter(webgl.Enum(pname))
 		},
+		get_integer2 = proc(b: ^GL_Backend, pname: GL_Enum) -> [2]i32 {
+			v0, v1, v2, v3: i32
+			webgl.GetParameter4i(webgl.Enum(pname), &v0, &v1, &v2, &v3)
+			return {v0, v1}
+		},
 		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
 			return f32(webgl.GetParameter(webgl.Enum(pname)))
+		},
+		get_string = proc(b: ^GL_Backend, pname: GL_Enum) -> string {
+			switch pname {
+			case GL_VERSION:
+				return "WebGL 2.0"
+			case GL_SHADING_LANGUAGE_VERSION:
+				return "WebGL GLSL ES 3.00"
+			}
+			return ""
+		},
+		has_extension = proc(b: ^GL_Backend, name: string) -> bool {
+			return webgl.IsExtensionSupported(name)
 		},
 		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			if !webgl.IsExtensionSupported(name) {
@@ -251,6 +268,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			webgl.CopyTexSubImage2D(webgl.Enum(target), level, xoffset, yoffset, x, y, w, h)
+		},
+		copy_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, zoffset, x, y, w, h: i32) {
+			webgl.CopyTexSubImage3D(webgl.Enum(target), level, xoffset, yoffset, zoffset, x, y, w, h)
 		},
 		compressed_tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, size: int, data: rawptr) {
 			webgl.CompressedTexImage2D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, 0, size, data)
@@ -482,6 +502,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		detach_shader = proc(b: ^GL_Backend, prog, shader: u32) {
 			webgl.DetachShader(webgl.Program(prog), webgl.Shader(shader))
 		},
+		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {
+			webgl.BindAttribLocation(webgl.Program(prog), i32(index), name)
+		},
 		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {
 			webgl.TransformFeedbackVaryings(webgl.Program(prog), varyings, webgl.Enum(mode))
 		},
@@ -596,6 +619,21 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				webgl.Uniform1ui(loc + i32(i), val)
 			}
 		},
+		uniform_2uiv = proc(b: ^GL_Backend, loc: i32, v: [][2]u32) {
+			for val, i in v {
+				webgl.Uniform2ui(loc + i32(i), val[0], val[1])
+			}
+		},
+		uniform_3uiv = proc(b: ^GL_Backend, loc: i32, v: [][3]u32) {
+			for val, i in v {
+				webgl.Uniform3ui(loc + i32(i), val[0], val[1], val[2])
+			}
+		},
+		uniform_4uiv = proc(b: ^GL_Backend, loc: i32, v: [][4]u32) {
+			for val, i in v {
+				webgl.Uniform4ui(loc + i32(i), val[0], val[1], val[2], val[3])
+			}
+		},
 		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
 			webgl.UniformMatrix2fv(loc, m)
 		},
@@ -622,6 +660,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		uniform_mat4x3 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 3]f32) {
 			webgl.UniformMatrix3x4fv(loc, m)
+		},
+		uniform_mat2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 2]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix2fv(loc + i32(i), mat)
+			}
 		},
 		uniform_mat3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32) {
 			for mat, i in m {
