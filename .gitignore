@@ -1,0 +1,4 @@
+.odin-nav/
+build/
+*.exe
+*.dll

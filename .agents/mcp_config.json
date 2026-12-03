@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "odinnav": {
+      "command": "odinnav",
+      "args": ["mcp"]
+    }
+  }
+}
