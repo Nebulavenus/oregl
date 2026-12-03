@@ -553,6 +553,9 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	for i in 0 ..< len(eng.light_grid) {
+		eng.light_grid[i] = {255, 255, 255, 255}
+	}
 	eng.body_tex, ok = oregl.texture_create(ctx, oregl.Texture_Desc{
 		width      = BODY_TEX_W,
 		height     = 3,
@@ -561,6 +564,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
+		data       = slice.to_bytes(eng.body_data[:]),
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -574,6 +578,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
+		data       = slice.to_bytes(eng.cloth_data[:]),
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -587,6 +592,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
+		data       = slice.to_bytes(eng.light_data[:]),
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -603,6 +609,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		wrap_r     = .Clamp_To_Edge,
+		data       = slice.to_bytes(eng.light_grid[:]),
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -757,7 +764,6 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		count = 3,
 		uniforms = {
 			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
-			{name = "uLightGrid", value = eng.light_grid_tex, sampler = eng.nearest_clamp},
 		},
 		state = oregl.State_Overrides{
 			framebuffer = eng.restir_temp_fbo,
@@ -1038,7 +1044,7 @@ upload_dynamic_scene_textures :: proc(eng: ^Engine) -> (dyn_min, dyn_max: [3]f32
 		bp := BRAZIER_POSITIONS[bi]
 		flk := 0.88 + 0.16 * math.sin(flicker_base * 9.5 + f32(bi) * 2.3) + 0.08 * math.cos(flicker_base * 16.3 + f32(bi))
 		eng.light_entries[n_lights] = Light_Entry{
-			pos       = {bp[0], bp[1] + 1.24, bp[2]},
+			pos       = {bp[0], bp[1] + 1.38, bp[2]},
 			radius    = 9.5,
 			color     = {1.0, 0.45, 0.12},
 			intensity = 3.2 * flk,
@@ -1194,6 +1200,7 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	step_physics(&eng.pw, sim_dt, eng.settings.wind, eng.settings.guard_enable)
 	eng.timings.physics_ms = f32(f64(time.tick_since(phys_t0)) / 1e6)
 
+	render_t0 := time.tick_now()
 	upload_cloth_mesh(eng)
 	dyn_min, dyn_max, banner_min, banner_max, num_lights := upload_dynamic_scene_textures(eng)
 
@@ -1207,10 +1214,13 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		eng.prev_cam_pos = eng.cam.pos
 		eng.has_prev_vp = true
 	}
-	j_idx := (eng.frame_count % 16) + 1
-	jx := (halton(j_idx, 2) - 0.5) * (2.0 / f32(eng.internal_w))
-	jy := (halton(j_idx, 3) - 0.5) * (2.0 / f32(eng.internal_h))
-	curr_vp := apply_projection_jitter(unjittered_vp, jx, jy)
+	curr_vp := unjittered_vp
+	if eng.settings.taa_jitter {
+		j_idx := (eng.frame_count % 16) + 1
+		jx := (halton(j_idx, 2) - 0.5) * (2.0 / f32(eng.internal_w))
+		jy := (halton(j_idx, 3) - 0.5) * (2.0 / f32(eng.internal_h))
+		curr_vp = apply_projection_jitter(unjittered_vp, jx, jy)
+	}
 
 	cam_ubo_data := Camera_UBO{
 		view_proj     = curr_vp,
@@ -1464,6 +1474,9 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	eng.prev_cam_pos = eng.cam.pos
 	eng.frame_count += 1
 
+	cpu_r := f32(f64(time.tick_since(render_t0)) / 1e6)
+	eng.timings.cpu_render_ms = eng.timings.cpu_render_ms <= 0 ? cpu_r : (eng.timings.cpu_render_ms * 0.85 + cpu_r * 0.15)
+
 	_ = oregl.poll_timers(ctx)
 	update_pass_timings(eng)
 }
@@ -1492,11 +1505,13 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
 	}
 
 	eng.settings.restir_enable = true
+	eng.settings.taa_jitter = false
 	eng.settings.gi_mode = .One_Bounce_Feedback
 	engine_set_render_scale(eng, 480)
 	for _ in 0 ..< 3 {
 		engine_step_and_render(eng, 1.0 / 60.0)
 	}
+	eng.settings.taa_jitter = true
 	engine_set_render_scale(eng, 320)
 
 	for vm in View_Mode {

@@ -288,7 +288,6 @@ void main() {
 FRAG_RESTIR_TEMP :: `#version 300 es
 precision highp float;
 precision highp int;
-precision highp usampler3D;
 
 in vec2 vUv;
 out vec4 outReservoir;
@@ -299,7 +298,6 @@ uniform sampler2D uGAlbedoEmiss;
 uniform sampler2D uGMotionMeta;
 uniform sampler2D uPrevReservoir;
 uniform sampler2D uLightTex;
-uniform usampler3D uLightGrid;
 
 uniform int uNumLights;
 uniform vec2 uRes;
@@ -350,24 +348,10 @@ void main() {
 	float wSum = 0.0;
 	float M = 0.0;
 
-	vec3 gMin = vec3(-12.0, -1.0, -12.0);
-	vec3 gMax = vec3( 12.0,  9.0,  12.0);
-	vec3 uvw = clamp((p - gMin) / (gMax - gMin), vec3(0.0), vec3(0.999));
-	ivec3 cell = ivec3(uvw * vec3(16.0, 8.0, 16.0));
-	uvec4 gIds = texelFetch(uLightGrid, cell, 0);
-	uint gridArr[4] = uint[4](gIds.x, gIds.y, gIds.z, gIds.w);
-
-	int gridCount = 0;
-	for (int c = 0; c < 4; c++) {
-		if (gridArr[c] < 255u && int(gridArr[c]) < uNumLights) gridCount++;
-	}
-
-	if (gridCount > 0) {
-		float invPdf = float(gridCount);
-		for (int c = 0; c < 4; c++) {
-			uint gid = gridArr[c];
-			if (gid >= 255u || int(gid) >= uNumLights) continue;
-			int lid = int(gid);
+	if (uNumLights <= 6) {
+		float invPdf = float(uNumLights);
+		for (int lid = 0; lid < 6; lid++) {
+			if (lid >= uNumLights) break;
 			float ph = evalTargetPdf(lid, p, n, albedo, metal);
 			float wi = ph * invPdf;
 			wSum += wi;
@@ -378,9 +362,8 @@ void main() {
 		}
 	} else {
 		float invPdf = float(uNumLights);
-		for (int c = 0; c < 4; c++) {
-			int lid = int(randR() * float(uNumLights));
-			lid = clamp(lid, 0, uNumLights - 1);
+		for (int c = 0; c < 6; c++) {
+			int lid = clamp(int(randR() * float(uNumLights)), 0, uNumLights - 1);
 			float ph = evalTargetPdf(lid, p, n, albedo, metal);
 			float wi = ph * invPdf;
 			wSum += wi;
@@ -480,9 +463,9 @@ void main() {
 	float basePHat = evalTargetPdf(selId, p, n, albedo, metal);
 	float wSum = basePHat * baseR.y * M;
 
-	for (int s = 0; s < 2; s++) {
+	for (int s = 0; s < 3; s++) {
 		float ang = randS() * 6.2831853;
-		float rad = 1.5 + randS() * 5.0;
+		float rad = 1.5 + randS() * 8.0;
 		ivec2 npx = clamp(px + ivec2(round(cos(ang) * rad), round(sin(ang) * rad)), ivec2(0), maxPx);
 		vec4 nPosD = texelFetch(uGPosDepth, npx, 0);
 		if (nPosD.w <= 0.0001 || abs(nPosD.w - depth) > 0.35) continue;
@@ -708,14 +691,14 @@ void testStaticBox(int idx, vec3 ro, vec3 rd, vec3 invRd, inout Hit h, inout int
 }
 
 bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bestT, out vec3 outN, out vec3 outLocal) {
-	int stack[8];
+	int stack[12];
 	int sp = 0;
 	stack[sp++] = 0;
 	bool anyHit = false;
 	outN = vec3(0.0, 1.0, 0.0);
 	outLocal = vec3(0.0);
 
-	for (int iter = 0; iter < 24; iter++) {
+	for (int iter = 0; iter < 32; iter++) {
 		if (sp <= 0) break;
 		int ni = stack[--sp];
 		vec4 r0 = texelFetch(uBlasNodes, ivec2(ni, 0), 0);
@@ -725,7 +708,7 @@ bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bes
 		int leftOrFirst = int(r0.w + 0.5);
 		int triCount = int(r1.w + 0.5);
 		if (triCount > 0) {
-			for (int k = 0; k < 4; k++) {
+			for (int k = 0; k < 8; k++) {
 				if (k >= triCount) break;
 				int ti = leftOrFirst + k;
 				vec3 v0 = texelFetch(uBlasTris, ivec2(ti, 0), 0).xyz;
@@ -751,11 +734,11 @@ bool traceBLAS(vec3 lro, vec3 lrd, vec3 invLrd, bool shadowOnly, inout float bes
 			float dL = hitAABBDist(lro, invLrd, l0.xyz, l1.xyz, bestT);
 			float dR = hitAABBDist(lro, invLrd, g0.xyz, g1.xyz, bestT);
 			if (dL < dR) {
-				if (dR < bestT && sp < 8) stack[sp++] = rightIdx;
-				if (dL < bestT && sp < 8) stack[sp++] = leftIdx;
+				if (dR < bestT && sp < 12) stack[sp++] = rightIdx;
+				if (dL < bestT && sp < 12) stack[sp++] = leftIdx;
 			} else {
-				if (dL < bestT && sp < 8) stack[sp++] = leftIdx;
-				if (dR < bestT && sp < 8) stack[sp++] = rightIdx;
+				if (dL < bestT && sp < 12) stack[sp++] = leftIdx;
+				if (dR < bestT && sp < 12) stack[sp++] = rightIdx;
 			}
 		}
 	}
@@ -1101,7 +1084,7 @@ vec3 evalDirectLightingUnified(ivec2 px, bool useRestir, vec3 p, vec3 n, vec3 vi
 			vec3 lDir = toL / dist;
 			float lNdl = max(dot(n, lDir), 0.0);
 			if (lNdl > 0.0) {
-				float maxT = max(0.01, dist - 0.42);
+				float maxT = max(0.01, dist - 0.36);
 				Hit sh = traceScene(p + n * 0.035, lDir, true, false, maxT);
 				if (sh.t >= maxT - 0.01) {
 					float atten = l1.w / (1.0 + d2 * 0.65);

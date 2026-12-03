@@ -231,6 +231,8 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 					grt.engine_set_render_scale(eng, next_w)
 				case sdl.K_T:
 					eng.settings.restir_enable = !eng.settings.restir_enable
+				case sdl.K_J:
+					eng.settings.taa_jitter = !eng.settings.taa_jitter
 				case sdl.K_V:
 					eng.settings.vfx_enable = !eng.settings.vfx_enable
 				case sdl.K_P:

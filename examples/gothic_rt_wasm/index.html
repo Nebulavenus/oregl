@@ -263,6 +263,7 @@
                 </div>
                 <div class="grid2">
                     <label><input id="chkRestir" type="checkbox" checked> ReSTIR DI</label>
+                    <label><input id="chkJitter" type="checkbox" checked> TAA Jitter</label>
                     <label><input id="chkVfx" type="checkbox" checked> Forward Sparks</label>
                     <label><input id="chkGuard" type="checkbox" checked> Guard Proxy</label>
                     <label><input id="chkDither" type="checkbox"> Bayer Dither</label>
@@ -415,6 +416,9 @@
             document.getElementById("chkRestir").addEventListener("change", (e) => {
                 if (ex.set_restir) ex.set_restir(e.target.checked ? 1 : 0);
             });
+            document.getElementById("chkJitter").addEventListener("change", (e) => {
+                if (ex.set_taa_jitter) ex.set_taa_jitter(e.target.checked ? 1 : 0);
+            });
             document.getElementById("chkVfx").addEventListener("change", (e) => {
                 if (ex.set_vfx) ex.set_vfx(e.target.checked ? 1 : 0);
             });
@@ -475,8 +479,18 @@
                     const ms = ((fpsAccum / fpsFrames) * 1000).toFixed(1);
                     document.getElementById("statFps").textContent = `${fps} (${ms}ms)`;
                     if (ex.get_gpu_total_ms) {
-                        document.getElementById("statGpu").textContent =
-                            `${ex.get_gpu_total_ms().toFixed(2)}ms (${ex.get_gpu_rt_ms().toFixed(2)}ms)`;
+                        const hasTimer = ex.has_gpu_timer && ex.has_gpu_timer() === 1;
+                        if (hasTimer) {
+                            const tot = ex.get_gpu_total_ms();
+                            const rt = ex.get_gpu_rt_ms ? ex.get_gpu_rt_ms() : 0;
+                            const rs = ex.get_gpu_restir_ms ? ex.get_gpu_restir_ms() : 0;
+                            document.getElementById("statGpu").textContent =
+                                `${tot.toFixed(2)}ms (RT ${rt.toFixed(1)}, RS ${rs.toFixed(1)})`;
+                        } else {
+                            const cpuR = ex.get_cpu_render_ms ? ex.get_cpu_render_ms() : 0;
+                            document.getElementById("statGpu").textContent =
+                                `N/A (CPU ${cpuR.toFixed(2)}ms)`;
+                        }
                     }
                     if (ex.get_physics_ms) {
                         document.getElementById("statPhys").textContent = `${ex.get_physics_ms().toFixed(2)}ms`;

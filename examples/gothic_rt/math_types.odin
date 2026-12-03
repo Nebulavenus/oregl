@@ -194,6 +194,7 @@ Settings :: struct {
 	view_mode:     View_Mode,
 	gi_mode:       GI_Mode,
 	denoise:       f32,
+	taa_jitter:    bool,
 	restir_enable: bool,
 	vfx_enable:    bool,
 	guard_enable:  bool,
@@ -229,6 +230,7 @@ Pass_Timings :: struct {
 	vfx_gpu_ms:    f32,
 	disp_gpu_ms:   f32,
 	total_gpu_ms:  f32,
+	cpu_render_ms: f32,
 	physics_ms:    f32,
 }
 
@@ -402,6 +404,7 @@ default_settings :: proc() -> Settings {
 		view_mode     = .Final,
 		gi_mode       = .One_Bounce_Feedback,
 		denoise       = 0.90,
+		taa_jitter    = true,
 		restir_enable = true,
 		vfx_enable    = true,
 		guard_enable  = true,

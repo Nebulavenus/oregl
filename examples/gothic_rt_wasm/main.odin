@@ -212,6 +212,13 @@ set_restir :: proc "contextless" (v: i32) {
 }
 
 @(export)
+set_taa_jitter :: proc "contextless" (v: i32) {
+	if g_ready {
+		g_eng.settings.taa_jitter = v != 0
+	}
+}
+
+@(export)
 set_vfx :: proc "contextless" (v: i32) {
 	if g_ready {
 		g_eng.settings.vfx_enable = v != 0
@@ -282,6 +289,19 @@ get_gpu_rt_ms :: proc "contextless" () -> f32 {
 @(export)
 get_gpu_restir_ms :: proc "contextless" () -> f32 {
 	return g_eng.timings.restir_gpu_ms
+}
+
+@(export)
+has_gpu_timer :: proc "contextless" () -> i32 {
+	if g_ctx != nil && g_ctx.limits.timer_query {
+		return 1
+	}
+	return 0
+}
+
+@(export)
+get_cpu_render_ms :: proc "contextless" () -> f32 {
+	return g_eng.timings.cpu_render_ms
 }
 
 @(export)

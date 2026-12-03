@@ -182,7 +182,7 @@ aabb_surface_area :: proc(mn, mx: [3]f32) -> f32 {
 
 blas_subdivide :: proc(b: ^Brazier_BLAS, node_idx: int) {
 	nd := &b.nodes[node_idx]
-	if nd.tri_count <= 2 || b.num_nodes + 2 > MAX_BLAS_NODES {
+	if nd.tri_count <= 4 || b.num_nodes + 2 > MAX_BLAS_NODES {
 		return
 	}
 
