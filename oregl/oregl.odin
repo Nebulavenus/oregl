@@ -488,6 +488,10 @@ refresh :: proc(ctx: ^Context) {
 	if ctx.empty_vao != 0 {
 		bind_vao_cached(ctx, ctx.empty_vao)
 	}
+	if ctx.backend.kind == .OpenGL {
+		b.enable(b, GL_PROGRAM_POINT_SIZE)
+		b.enable(b, GL_TEXTURE_CUBE_MAP_SEAMLESS)
+	}
 	force_refresh_state(ctx)
 }
 

@@ -32,6 +32,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 	state.width = opts.width > 0 ? opts.width : 800
 	state.height = opts.height > 0 ? opts.height : 600
 
+	gl.Enable(gl.PROGRAM_POINT_SIZE)
+	gl.Enable(gl.TEXTURE_CUBE_MAP_SEAMLESS)
+
 	b := GL_Backend{
 		kind = .OpenGL,
 		data = state,

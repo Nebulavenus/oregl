@@ -613,9 +613,15 @@ void main() {
 precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray u_arr;
+uniform uvec2 u_u2a[2];
+uniform mat2 u_m2a[2];
 out vec4 o_color;
 void main() {
-	o_color = texture(u_arr, vec3(0.5, 0.5, 1.0));
+	vec4 s = texture(u_arr, vec3(0.5, 0.5, 1.0));
+	float u_ok = (u_u2a[0].x == 1u && u_u2a[1].x == 3u && u_u2a[1].y == 4u) ? 1.0 : 0.0;
+	vec2 mv = u_m2a[1] * vec2(0.5, 0.0);
+	float m_ok = abs(mv.x - 1.0) < 0.01 ? 1.0 : 0.0;
+	o_color = vec4(u_ok, s.g, m_ok, 1.0);
 }
 `
 						if afw == 4 && afh == 4 {
@@ -626,12 +632,21 @@ void main() {
 								state = oregl.State_Overrides{framebuffer = afb, depth = oregl.depth_state(enable = false, mask = false)},
 							}); acok {
 								defer oregl.command_destroy(ctx, acmd)
-								au := [1]oregl.Uniform_Binding{{name = "u_arr", value = atex}}
+								du2 := [2][2]u32{{1, 2}, {3, 4}}
+								dm2 := [2]matrix[2, 2]f32{
+									matrix[2, 2]f32{1, 0, 0, 1},
+									matrix[2, 2]f32{2, 0, 0, 2},
+								}
+								au := [3]oregl.Uniform_Binding{
+									{name = "u_arr", value = atex},
+									{name = "u_u2a", value = du2[:]},
+									{name = "u_m2a", value = dm2[:]},
+								}
 								aargs := oregl.Draw_Args{uniforms = au[:]}
 								if oregl.draw(ctx, acmd, &aargs) {
 									apx: [4 * 4 * 4]u8
 									if oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 4, framebuffer = afb, format = .RGBA8}, apx[:]) {
-										ext_feat_ok = apx[0] == 0 && apx[1] == 255 && apx[2] == 0 && apx[3] == 255
+										ext_feat_ok = apx[0] == 255 && apx[1] == 255 && apx[2] == 255 && apx[3] == 255
 									}
 								}
 							}

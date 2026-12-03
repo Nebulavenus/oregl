@@ -1234,5 +1234,13 @@ void main() {
 	testing.expect(t, oregl.framebuffer_cube_update(ctx, upd_cube, oregl.Framebuffer_Cube_Desc{radius = 16, depth = true}))
 	testing.expect_value(t, oregl.framebuffer_cube_radius(ctx, upd_cube), i32(16))
 
+	testing.expect(t, bool(gl.IsEnabled(gl.PROGRAM_POINT_SIZE)))
+	testing.expect(t, bool(gl.IsEnabled(gl.TEXTURE_CUBE_MAP_SEAMLESS)))
+	gl.Disable(gl.PROGRAM_POINT_SIZE)
+	gl.Disable(gl.TEXTURE_CUBE_MAP_SEAMLESS)
+	oregl.refresh(ctx)
+	testing.expect(t, bool(gl.IsEnabled(gl.PROGRAM_POINT_SIZE)))
+	testing.expect(t, bool(gl.IsEnabled(gl.TEXTURE_CUBE_MAP_SEAMLESS)))
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

@@ -423,6 +423,16 @@ restore_commands :: proc(ctx: ^Context) {
 			continue
 		}
 		cmd := &slot.item
+		if cmd.dynamic_prog_idx >= 0 {
+			if cmd.dynamic_prog_idx >= len(ctx.programs) ||
+			   !ctx.programs[cmd.dynamic_prog_idx].alive ||
+			   ctx.programs[cmd.dynamic_prog_idx].gl_id == 0 {
+				if cmd.dynamic_prog_idx < len(ctx.programs) && ctx.programs[cmd.dynamic_prog_idx].alive {
+					program_release(ctx, cmd.dynamic_prog_idx)
+				}
+				cmd.dynamic_prog_idx = -1
+			}
+		}
 		if cmd.program_idx >= 0 {
 			for u, i in cmd.uniforms {
 				if i < len(cmd.uniform_locs) {
@@ -486,7 +496,7 @@ resolve_command_program :: proc(ctx: ^Context, cmd: ^Command_Resource) -> int {
 	if len(v_src) > 0 && len(f_src) > 0 {
 		if cmd.dynamic_prog_idx >= 0 && cmd.dynamic_prog_idx < len(ctx.programs) {
 			cur := &ctx.programs[cmd.dynamic_prog_idx]
-			if cur.alive && cur.vert_src == v_src && cur.frag_src == f_src &&
+			if cur.alive && cur.gl_id != 0 && cur.vert_src == v_src && cur.frag_src == f_src &&
 			   cur.tf_mode == cmd.tf_mode &&
 			   defines_equal(cur.defines, cmd.defines) &&
 			   attrib_locations_equal(cur.attrib_locations, cmd.attrib_locations) &&
@@ -1263,19 +1273,56 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 	defer release_pinned_texture_units(ctx, base_pinned_mask)
 
 	use_cached := prog_idx == cmd.program_idx && len(cmd.uniform_locs) == len(cmd.uniforms)
-	upload_base_uniforms := proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, use_cached: bool, mask: ^u32) {
-		for u in ctx.scoped_uniforms {
-			upload_uniform(ctx, prog_idx, u, mask)
+	for u in ctx.scoped_uniforms {
+		upload_uniform(ctx, prog_idx, u, &base_pinned_mask)
+	}
+	for u, i in cmd.uniforms {
+		if use_cached {
+			upload_uniform_at_loc(ctx, prog_idx, cmd.uniform_locs[i], u, &base_pinned_mask)
+		} else {
+			upload_uniform(ctx, prog_idx, u, &base_pinned_mask)
 		}
-		for u, i in cmd.uniforms {
-			if use_cached {
-				upload_uniform_at_loc(ctx, prog_idx, cmd.uniform_locs[i], u, mask)
-			} else {
-				upload_uniform(ctx, prog_idx, u, mask)
+	}
+
+	restore_base_uniform := proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, use_cached: bool, name: string, mask: ^u32) {
+		for k := len(cmd.uniforms) - 1; k >= 0; k -= 1 {
+			if cmd.uniforms[k].name == name {
+				if use_cached {
+					upload_uniform_at_loc(ctx, prog_idx, cmd.uniform_locs[k], cmd.uniforms[k], mask)
+				} else {
+					upload_uniform(ctx, prog_idx, cmd.uniforms[k], mask)
+				}
+				return
+			}
+		}
+		for k := len(ctx.scoped_uniforms) - 1; k >= 0; k -= 1 {
+			if ctx.scoped_uniforms[k].name == name {
+				upload_uniform(ctx, prog_idx, ctx.scoped_uniforms[k], mask)
+				return
 			}
 		}
 	}
-	upload_base_uniforms(ctx, prog_idx, cmd, use_cached, &base_pinned_mask)
+
+	restore_base_ubo := proc(ctx: ^Context, prog_idx: int, cmd: ^Command_Resource, block_name: string, base_tracker: ^UBO_Slot_Tracker) {
+		prog_gl := ctx.programs[prog_idx].gl_id
+		use_cached_ubo := prog_idx == cmd.program_idx && len(cmd.ubo_indices) == len(cmd.ubos)
+		for k := len(cmd.ubos) - 1; k >= 0; k -= 1 {
+			if cmd.ubos[k].block_name == block_name {
+				block_idx := use_cached_ubo ? cmd.ubo_indices[k] : program_ubo_index(ctx, prog_idx, block_name)
+				tmp := base_tracker^
+				bind_ubo_at_index(ctx, prog_gl, block_idx, cmd.ubos[k], &tmp)
+				return
+			}
+		}
+		for k := len(ctx.scoped_ubos) - 1; k >= 0; k -= 1 {
+			if ctx.scoped_ubos[k].block_name == block_name {
+				block_idx := program_ubo_index(ctx, prog_idx, block_name)
+				tmp := base_tracker^
+				bind_ubo_at_index(ctx, prog_gl, block_idx, ctx.scoped_ubos[k], &tmp)
+				return
+			}
+		}
+	}
 
 	base_ubo_tracker: UBO_Slot_Tracker
 	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &base_ubo_tracker)
@@ -1288,8 +1335,8 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 
 	prev_had_state_override := false
 	prev_had_geom_override := false
-	prev_had_uniform_override := false
-	prev_had_ubo_override := false
+	prev_uniforms: []Uniform_Binding
+	prev_ubos: []UBO_Binding
 
 	want_gpu := want_cpu || ctx.profile_scope_depth > 0
 	timer_q: u32 = 0
@@ -1314,9 +1361,29 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 			prev_had_state_override = false
 		}
 
-		if prev_had_uniform_override {
-			upload_base_uniforms(ctx, prog_idx, cmd, use_cached, &base_pinned_mask)
-			prev_had_uniform_override = false
+		if len(prev_uniforms) > 0 {
+			for pu, pi in prev_uniforms {
+				dup := false
+				for pj in 0 ..< pi {
+					if prev_uniforms[pj].name == pu.name {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				overridden_now := false
+				for cu in item.uniforms {
+					if cu.name == pu.name {
+						overridden_now = true
+						break
+					}
+				}
+				if !overridden_now {
+					restore_base_uniform(ctx, prog_idx, cmd, use_cached, pu.name, &base_pinned_mask)
+				}
+			}
 		}
 
 		item_pinned_mask: u32 = 0
@@ -1324,20 +1391,38 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 			for u in item.uniforms {
 				upload_uniform(ctx, prog_idx, u, &item_pinned_mask)
 			}
-			prev_had_uniform_override = true
 		}
+		prev_uniforms = item.uniforms
 
-		if prev_had_ubo_override {
-			restored_tracker: UBO_Slot_Tracker
-			bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &restored_tracker)
-			bind_cmd_ubos(ctx, prog_idx, cmd, &restored_tracker)
-			prev_had_ubo_override = false
+		if len(prev_ubos) > 0 {
+			for pubo, pi in prev_ubos {
+				dup := false
+				for pj in 0 ..< pi {
+					if prev_ubos[pj].block_name == pubo.block_name {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				overridden_now := false
+				for cubo in item.ubos {
+					if cubo.block_name == pubo.block_name {
+						overridden_now = true
+						break
+					}
+				}
+				if !overridden_now {
+					restore_base_ubo(ctx, prog_idx, cmd, pubo.block_name, &base_ubo_tracker)
+				}
+			}
 		}
 		if len(item.ubos) > 0 {
 			item_ubo_tracker := base_ubo_tracker
 			bind_ubo_list(ctx, prog_idx, item.ubos, &item_ubo_tracker)
-			prev_had_ubo_override = true
 		}
+		prev_ubos = item.ubos
 
 		has_geom := item.vao != nil || item.elements != nil || len(item.attributes) > 0
 		active_vao := base_vao

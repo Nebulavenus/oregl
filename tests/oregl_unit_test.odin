@@ -1146,6 +1146,38 @@ test_goal_extended_features_mock :: proc(t: ^testing.T) {
 	}))
 	testing.expect(t, oregl.draw(ctx, cmd_loc1))
 
+	batch_cmd, bcmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		uniforms = {
+			{name = "u_view", value = f32(1.0)},
+			{name = "u_proj", value = f32(2.0)},
+			{name = "u_color", value = [4]f32{0, 1, 0, 1}},
+		},
+	})
+	testing.expect(t, bcmd_ok)
+	homo_u := [10][1]oregl.Uniform_Binding{}
+	homo_items := [10]oregl.Draw_Args{}
+	for k in 0 ..< 10 {
+		homo_u[k][0] = {name = "u_model", value = f32(k)}
+		homo_items[k] = {uniforms = homo_u[k][:]}
+	}
+	u_before_homo := ms.uniform_calls
+	testing.expect(t, oregl.draw_batch(ctx, batch_cmd, homo_items[:]))
+	testing.expect_value(t, ms.uniform_calls - u_before_homo, 13)
+
+	het_u0 := [1]oregl.Uniform_Binding{{name = "u_color", value = [4]f32{1, 0, 0, 1}}}
+	het_items := [3]oregl.Draw_Args{
+		{uniforms = het_u0[:]},
+		{},
+		{},
+	}
+	u_before_het := ms.uniform_calls
+	testing.expect(t, oregl.draw_batch(ctx, batch_cmd, het_items[:]))
+	testing.expect_value(t, ms.uniform_calls - u_before_het, 5)
+	oregl.command_destroy(ctx, batch_cmd)
+
 	oregl.framebuffer_cube_destroy(ctx, cube)
 	oregl.renderbuffer_destroy(ctx, rb)
 	oregl.command_destroy(ctx, cmd_u)
