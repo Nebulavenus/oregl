@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>oregl — Odin WebGL2 + GPGPU Demo</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #060910;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      padding: 8px 12px;
+      background: rgba(6, 9, 16, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 6px;
+      font-size: 13px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="oregl-canvas" width="960" height="640"></canvas>
+  <div id="hud">Initializing oregl WebGL2...</div>
+  <script src="odin.js"></script>
+  <script>
+    (async () => {
+      const canvas = document.getElementById("oregl-canvas");
+      const hud = document.getElementById("hud");
+      window.__OREGL_STATUS__ = { ready: false, passed: false, frames: 0, error: null };
+
+      function syncSize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+        const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          return true;
+        }
+        return false;
+      }
+      syncSize();
+
+      try {
+        const mem = new odin.WasmMemoryInterface();
+        let exportsRef = null;
+        await odin.runWasm("oregl_demo.wasm", null, {}, mem);
+        exportsRef = mem.exports;
+
+        const passed = exportsRef.get_self_test_passed ? exportsRef.get_self_test_passed() === 1 : false;
+        window.__OREGL_STATUS__.ready = true;
+        window.__OREGL_STATUS__.passed = passed;
+        hud.textContent = `oregl WebGL2 | GPGPU self-test: ${passed ? "PASS" : "FAIL"}`;
+
+        let lastTime = performance.now();
+        function frame(now) {
+          const dt = (now - lastTime) / 1000.0;
+          lastTime = now;
+          if (syncSize() && exportsRef.resize_canvas) {
+            exportsRef.resize_canvas(canvas.width, canvas.height);
+          }
+          if (exportsRef.step) {
+            exportsRef.step(dt);
+          }
+          window.__OREGL_STATUS__.frames += 1;
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      } catch (err) {
+        window.__OREGL_STATUS__.error = String(err);
+        hud.textContent = "Error: " + String(err);
+        console.error(err);
+      }
+    })();
+  </script>
+</body>
+</html>

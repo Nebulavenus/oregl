@@ -57,7 +57,7 @@ When a symbol is known, use `read_code` before reading its file directly.
 - For large procedures, use `start_line`/`end_line` (or `odinnav read <id> --range <start>:<end>`) to slice specific handlers or blocks without dumping full bodies.
 - Batch small, related symbol reads within ~120 lines per call.
 - After editing a file, line numbers for subsequent symbols in that file shift. Run `outline_code` (with `kind` filter) or `read_code(symbol_id, detail="signature")` for updated bounds before choosing follow-up ranges.
-- When inspecting or authoring unit tests, use `outline_code` or `search_code` scoped to the test file/package (e.g. `src/*/*_test.odin` or `tests` if dedicated) to inspect test declarations and exact bounds instead of dumping raw test files.
+- When inspecting or authoring unit tests, use `outline_code` or `search_code` scoped to the test file/package (e.g. `tests`) to inspect test declarations and exact bounds instead of dumping raw test files.
 - Reuse retrieved source until relevant code changes; when needing context across multiple procedures during implementation/editing, batch `read_code` calls instead of chunk-reading `.odin` files with `read_file`.
 
 `read_code` returns source with exact 1-indexed line numbers (`<line_num>: <line_text>`), matching `read_file`. Do not fetch it again with `read_file` merely because the next action is an edit.
@@ -97,7 +97,15 @@ Keep direct `rg` / `read_file` fallbacks scoped to the narrowest path and smalle
 
 ### Architecture and conventions
 
-Read `ARCHITECTURE.md` for relevant architecture and conventions.
+Read `ARCHITECTURE.md` for `oregl` architecture, folder structure, backend abstraction, state diffing, and GPGPU primitives.
+`ref/regl` (git-ignored) contains the upstream JS `regl` clone for design reference only; do not edit files under `ref/`.
+
+### Targets and cross-platform rules
+
+- Primary target: **WebAssembly (`js_wasm32`) with WebGL2** (`vendor:wasm/WebGL`).
+- Secondary target: **Windows native with SDL3 + OpenGL 3.3 Core** (`vendor:sdl3`, `vendor:OpenGL`).
+- Core `oregl/` library code must stay cross-platform: isolate platform calls inside `backend_webgl2.odin` (`#+build js`) and `backend_gl.odin` (`#+build !js`), keeping `backend_mock.odin` and all resource/state/command/GPGPU logic target-agnostic.
+- Canonical shader syntax is GLSL ES 3.00 (`#version 300 es`), adapted automatically for Desktop GL 3.3 Core by `shader.odin`.
 
 ### Editing
 
@@ -125,25 +133,35 @@ Use normal editing tools to modify source.
 
 4. Never commit or push unless explicitly told to do so.
 
-### Windows build and verification
+### Build and verification
 
-Windows is the target. Do not introduce Linux or WSL work unless requested.
-
-Use `.\build.ps1` for `build`, `run`, `test`, `check`, and `debug`.
-Inspect script usage when needed; do not guess flags or bypass the script
+Use `.\build.ps1` for all build, check, test, WASM, native, and debug tasks.
+Inspect `build.ps1` usage when needed; do not guess flags or bypass the script
 with manual Odin commands.
+
+Available actions:
+- `.\build.ps1 check` — typecheck `oregl`, `tests`, `examples/native` (Windows) AND `oregl`, `examples/wasm` (`js_wasm32`).
+- `.\build.ps1 test` — run `tests` (mock unit tests + native SDL3/OpenGL GPU integration tests) with Odin's tracking allocator.
+- `.\build.ps1 wasm` — build `examples/wasm` to `build/web/oregl_demo.wasm` and stage `odin.js` + `index.html`.
+- `.\build.ps1 serve` — build WASM and serve `build/web` locally over HTTP.
+- `.\build.ps1 native` (or `.\build.ps1 build`) — build native SDL3 + OpenGL 3.3 Core demo to `build/oregl_demo.exe`.
+- `.\build.ps1 run` — build and run the native demo.
+- `.\build.ps1 release` — optimized WASM + native builds.
+- `.\build.ps1 debug` — build native demo and launch RAD Debugger.
+- `.\build.ps1 clean` — remove `build/`.
 
 Follow Boundary & Invariant Testing:
 
-- Test public contracts and system invariants (CLI/MCP, package APIs,
-  cache round-trips, failure resilience), not internal helpers. Never
-  add test-only wrappers to production code.
+- Test public contracts and system invariants (resource pools, state diffing,
+  scoping, command execution, GPGPU ping-pong/reduction/transform-feedback,
+  GL error-freedom, zero leaks), not internal helpers. Never add test-only
+  wrappers to production code.
 - For new features or architecture upgrades: implement and stabilize the
   design first, then add/update focused invariant tests at the boundary.
 - For bug fixes: write a minimal boundary repro test confirming the
   failure first when practical, fix it, and keep the test.
 - Run `.\build.ps1 check` and `.\build.ps1 test`, verifying 0 leaks under
-  Odin's tracking allocator.
+  Odin's tracking allocator, and verify `.\build.ps1 wasm` for cross-target safety.
 
 Use stress tests when the change concerns concurrency, lifetimes, or
 repeated operations.

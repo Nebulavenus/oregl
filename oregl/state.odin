@@ -1,0 +1,390 @@
+package oregl
+
+default_pipeline_state :: proc(width, height: i32) -> Pipeline_State {
+	return Pipeline_State{
+		depth = Depth_State{
+			enable     = true,
+			mask       = true,
+			func       = .Less,
+			range_near = 0.0,
+			range_far  = 1.0,
+		},
+		blend = Blend_State{
+			enable    = false,
+			src_rgb   = .One,
+			dst_rgb   = .Zero,
+			src_alpha = .One,
+			dst_alpha = .Zero,
+			eq_rgb    = .Add,
+			eq_alpha  = .Add,
+			color     = {0, 0, 0, 0},
+		},
+		stencil = Stencil_State{
+			enable     = false,
+			mask_front = 0xFFFFFFFF,
+			mask_back  = 0xFFFFFFFF,
+			func_front = {cmp = .Always, ref = 0, mask = 0xFFFFFFFF},
+			func_back  = {cmp = .Always, ref = 0, mask = 0xFFFFFFFF},
+			op_front   = {fail = .Keep, zfail = .Keep, zpass = .Keep},
+			op_back    = {fail = .Keep, zfail = .Keep, zpass = .Keep},
+		},
+		cull = Cull_State{
+			enable = false,
+			face   = .Back,
+		},
+		front_face = .CCW,
+		polygon_offset = Polygon_Offset_State{
+			enable = false,
+			factor = 0,
+			units  = 0,
+		},
+		color_mask = {true, true, true, true},
+		dither     = false,
+		line_width = 1.0,
+		sample = Sample_State{
+			alpha_to_coverage = false,
+			coverage_enable   = false,
+			coverage_value    = 1.0,
+			coverage_invert   = false,
+		},
+		scissor = Scissor_State{
+			enable = false,
+			box    = Rect{0, 0, width, height},
+		},
+		viewport = Viewport_State{
+			x           = 0,
+			y           = 0,
+			w           = width,
+			h           = height,
+			use_full_fb = true,
+		},
+		framebuffer        = {},
+		rasterizer_discard = false,
+	}
+}
+
+apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Overrides) -> Pipeline_State {
+	out := base
+	if v, ok := ov.framebuffer.?; ok {
+		out.framebuffer = v
+	}
+	if v, ok := ov.viewport.?; ok {
+		out.viewport = v
+	} else if out.viewport.use_full_fb {
+		fw, fh := framebuffer_dimensions(ctx, out.framebuffer)
+		out.viewport.x = 0
+		out.viewport.y = 0
+		out.viewport.w = fw
+		out.viewport.h = fh
+	}
+	if v, ok := ov.depth.?; ok {
+		out.depth = v
+	}
+	if v, ok := ov.blend.?; ok {
+		out.blend = v
+	}
+	if v, ok := ov.stencil.?; ok {
+		out.stencil = v
+	}
+	if v, ok := ov.cull.?; ok {
+		out.cull = v
+	}
+	if v, ok := ov.front_face.?; ok {
+		out.front_face = v
+	}
+	if v, ok := ov.polygon_offset.?; ok {
+		out.polygon_offset = v
+	}
+	if v, ok := ov.color_mask.?; ok {
+		out.color_mask = v
+	}
+	if v, ok := ov.dither.?; ok {
+		out.dither = v
+	}
+	if v, ok := ov.line_width.?; ok {
+		out.line_width = v
+	}
+	if v, ok := ov.sample.?; ok {
+		out.sample = v
+	}
+	if v, ok := ov.scissor.?; ok {
+		out.scissor = v
+	}
+	if v, ok := ov.rasterizer_discard.?; ok {
+		out.rasterizer_discard = v
+	}
+	return out
+}
+
+bind_framebuffer_internal :: proc(ctx: ^Context, fb: Framebuffer_Handle) {
+	b := &ctx.backend
+	if fb.id == 0 {
+		b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
+		b.draw_buffers(b, nil, true)
+		return
+	}
+
+	res, ok := pool_get(&ctx.framebuffers, Handle(fb))
+	if !ok {
+		b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
+		b.draw_buffers(b, nil, true)
+		return
+	}
+
+	b.bind_framebuffer(b, GL_FRAMEBUFFER, res.gl_id)
+	if res.color_count > 0 {
+		b.draw_buffers(b, res.draw_bufs[:res.color_count], false)
+	} else {
+		none := [1]GL_Enum{GL_NONE}
+		b.draw_buffers(b, none[:], false)
+	}
+}
+
+set_cap :: proc(ctx: ^Context, cap: GL_Enum, enable: bool) {
+	if enable {
+		ctx.backend.enable(&ctx.backend, cap)
+	} else {
+		ctx.backend.disable(&ctx.backend, cap)
+	}
+	ctx.stats.state_changes += 1
+}
+
+force_refresh_state :: proc(ctx: ^Context) {
+	b := &ctx.backend
+	s := ctx.next_state
+	if s.viewport.use_full_fb {
+		fw, fh := framebuffer_dimensions(ctx, s.framebuffer)
+		s.viewport.x = 0
+		s.viewport.y = 0
+		s.viewport.w = fw
+		s.viewport.h = fh
+	}
+
+	bind_framebuffer_internal(ctx, s.framebuffer)
+	b.viewport(b, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h)
+
+	set_cap(ctx, GL_DEPTH_TEST, s.depth.enable)
+	b.depth_mask(b, s.depth.mask)
+	b.depth_func(b, compare_to_gl(s.depth.func))
+	b.depth_range(b, s.depth.range_near, s.depth.range_far)
+
+	set_cap(ctx, GL_BLEND, s.blend.enable)
+	b.blend_func_separate(
+		b,
+		blend_factor_to_gl(s.blend.src_rgb),
+		blend_factor_to_gl(s.blend.dst_rgb),
+		blend_factor_to_gl(s.blend.src_alpha),
+		blend_factor_to_gl(s.blend.dst_alpha),
+	)
+	b.blend_equation_separate(b, blend_eq_to_gl(s.blend.eq_rgb), blend_eq_to_gl(s.blend.eq_alpha))
+	b.blend_color(b, s.blend.color[0], s.blend.color[1], s.blend.color[2], s.blend.color[3])
+
+	set_cap(ctx, GL_STENCIL_TEST, s.stencil.enable)
+	b.stencil_mask_separate(b, GL_FRONT, s.stencil.mask_front)
+	b.stencil_mask_separate(b, GL_BACK, s.stencil.mask_back)
+	b.stencil_func_separate(b, GL_FRONT, compare_to_gl(s.stencil.func_front.cmp), s.stencil.func_front.ref, s.stencil.func_front.mask)
+	b.stencil_func_separate(b, GL_BACK, compare_to_gl(s.stencil.func_back.cmp), s.stencil.func_back.ref, s.stencil.func_back.mask)
+	b.stencil_op_separate(b, GL_FRONT, stencil_op_to_gl(s.stencil.op_front.fail), stencil_op_to_gl(s.stencil.op_front.zfail), stencil_op_to_gl(s.stencil.op_front.zpass))
+	b.stencil_op_separate(b, GL_BACK, stencil_op_to_gl(s.stencil.op_back.fail), stencil_op_to_gl(s.stencil.op_back.zfail), stencil_op_to_gl(s.stencil.op_back.zpass))
+
+	set_cap(ctx, GL_CULL_FACE, s.cull.enable)
+	b.cull_face(b, cull_face_to_gl(s.cull.face))
+	b.front_face(b, front_face_to_gl(s.front_face))
+
+	set_cap(ctx, GL_POLYGON_OFFSET_FILL, s.polygon_offset.enable)
+	b.polygon_offset(b, s.polygon_offset.factor, s.polygon_offset.units)
+
+	b.color_mask(b, s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
+	set_cap(ctx, GL_DITHER, s.dither)
+	b.line_width(b, s.line_width)
+
+	set_cap(ctx, GL_SAMPLE_ALPHA_TO_COVERAGE, s.sample.alpha_to_coverage)
+	set_cap(ctx, GL_SAMPLE_COVERAGE, s.sample.coverage_enable)
+	b.sample_coverage(b, s.sample.coverage_value, s.sample.coverage_invert)
+
+	set_cap(ctx, GL_SCISSOR_TEST, s.scissor.enable)
+	b.scissor(b, s.scissor.box.x, s.scissor.box.y, s.scissor.box.w, s.scissor.box.h)
+
+	set_cap(ctx, GL_RASTERIZER_DISCARD, s.rasterizer_discard)
+
+	ctx.current_state = s
+	ctx.state_dirty = false
+}
+
+sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) {
+	b := &ctx.backend
+	cur := &ctx.current_state
+	s := desired_in
+
+	if s.viewport.use_full_fb {
+		fw, fh := framebuffer_dimensions(ctx, s.framebuffer)
+		s.viewport.x = 0
+		s.viewport.y = 0
+		s.viewport.w = fw
+		s.viewport.h = fh
+	}
+
+	if cur.framebuffer != s.framebuffer {
+		bind_framebuffer_internal(ctx, s.framebuffer)
+		cur.framebuffer = s.framebuffer
+		ctx.stats.state_changes += 1
+	}
+
+	if cur.viewport.x != s.viewport.x || cur.viewport.y != s.viewport.y ||
+	   cur.viewport.w != s.viewport.w || cur.viewport.h != s.viewport.h {
+		b.viewport(b, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h)
+		cur.viewport = s.viewport
+		ctx.stats.state_changes += 1
+	}
+
+	if cur.depth != s.depth {
+		if cur.depth.enable != s.depth.enable {
+			set_cap(ctx, GL_DEPTH_TEST, s.depth.enable)
+		}
+		if cur.depth.mask != s.depth.mask {
+			b.depth_mask(b, s.depth.mask)
+			ctx.stats.state_changes += 1
+		}
+		if cur.depth.func != s.depth.func {
+			b.depth_func(b, compare_to_gl(s.depth.func))
+			ctx.stats.state_changes += 1
+		}
+		if cur.depth.range_near != s.depth.range_near || cur.depth.range_far != s.depth.range_far {
+			b.depth_range(b, s.depth.range_near, s.depth.range_far)
+			ctx.stats.state_changes += 1
+		}
+		cur.depth = s.depth
+	}
+
+	if cur.blend != s.blend {
+		if cur.blend.enable != s.blend.enable {
+			set_cap(ctx, GL_BLEND, s.blend.enable)
+		}
+		if cur.blend.src_rgb != s.blend.src_rgb || cur.blend.dst_rgb != s.blend.dst_rgb ||
+		   cur.blend.src_alpha != s.blend.src_alpha || cur.blend.dst_alpha != s.blend.dst_alpha {
+			b.blend_func_separate(
+				b,
+				blend_factor_to_gl(s.blend.src_rgb),
+				blend_factor_to_gl(s.blend.dst_rgb),
+				blend_factor_to_gl(s.blend.src_alpha),
+				blend_factor_to_gl(s.blend.dst_alpha),
+			)
+			ctx.stats.state_changes += 1
+		}
+		if cur.blend.eq_rgb != s.blend.eq_rgb || cur.blend.eq_alpha != s.blend.eq_alpha {
+			b.blend_equation_separate(b, blend_eq_to_gl(s.blend.eq_rgb), blend_eq_to_gl(s.blend.eq_alpha))
+			ctx.stats.state_changes += 1
+		}
+		if cur.blend.color != s.blend.color {
+			b.blend_color(b, s.blend.color[0], s.blend.color[1], s.blend.color[2], s.blend.color[3])
+			ctx.stats.state_changes += 1
+		}
+		cur.blend = s.blend
+	}
+
+	if cur.stencil != s.stencil {
+		if cur.stencil.enable != s.stencil.enable {
+			set_cap(ctx, GL_STENCIL_TEST, s.stencil.enable)
+		}
+		if cur.stencil.mask_front != s.stencil.mask_front {
+			b.stencil_mask_separate(b, GL_FRONT, s.stencil.mask_front)
+			ctx.stats.state_changes += 1
+		}
+		if cur.stencil.mask_back != s.stencil.mask_back {
+			b.stencil_mask_separate(b, GL_BACK, s.stencil.mask_back)
+			ctx.stats.state_changes += 1
+		}
+		if cur.stencil.func_front != s.stencil.func_front {
+			b.stencil_func_separate(b, GL_FRONT, compare_to_gl(s.stencil.func_front.cmp), s.stencil.func_front.ref, s.stencil.func_front.mask)
+			ctx.stats.state_changes += 1
+		}
+		if cur.stencil.func_back != s.stencil.func_back {
+			b.stencil_func_separate(b, GL_BACK, compare_to_gl(s.stencil.func_back.cmp), s.stencil.func_back.ref, s.stencil.func_back.mask)
+			ctx.stats.state_changes += 1
+		}
+		if cur.stencil.op_front != s.stencil.op_front {
+			b.stencil_op_separate(b, GL_FRONT, stencil_op_to_gl(s.stencil.op_front.fail), stencil_op_to_gl(s.stencil.op_front.zfail), stencil_op_to_gl(s.stencil.op_front.zpass))
+			ctx.stats.state_changes += 1
+		}
+		if cur.stencil.op_back != s.stencil.op_back {
+			b.stencil_op_separate(b, GL_BACK, stencil_op_to_gl(s.stencil.op_back.fail), stencil_op_to_gl(s.stencil.op_back.zfail), stencil_op_to_gl(s.stencil.op_back.zpass))
+			ctx.stats.state_changes += 1
+		}
+		cur.stencil = s.stencil
+	}
+
+	if cur.cull != s.cull {
+		if cur.cull.enable != s.cull.enable {
+			set_cap(ctx, GL_CULL_FACE, s.cull.enable)
+		}
+		if cur.cull.face != s.cull.face {
+			b.cull_face(b, cull_face_to_gl(s.cull.face))
+			ctx.stats.state_changes += 1
+		}
+		cur.cull = s.cull
+	}
+
+	if cur.front_face != s.front_face {
+		b.front_face(b, front_face_to_gl(s.front_face))
+		cur.front_face = s.front_face
+		ctx.stats.state_changes += 1
+	}
+
+	if cur.polygon_offset != s.polygon_offset {
+		if cur.polygon_offset.enable != s.polygon_offset.enable {
+			set_cap(ctx, GL_POLYGON_OFFSET_FILL, s.polygon_offset.enable)
+		}
+		if cur.polygon_offset.factor != s.polygon_offset.factor || cur.polygon_offset.units != s.polygon_offset.units {
+			b.polygon_offset(b, s.polygon_offset.factor, s.polygon_offset.units)
+			ctx.stats.state_changes += 1
+		}
+		cur.polygon_offset = s.polygon_offset
+	}
+
+	if cur.color_mask != s.color_mask {
+		b.color_mask(b, s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
+		cur.color_mask = s.color_mask
+		ctx.stats.state_changes += 1
+	}
+
+	if cur.dither != s.dither {
+		set_cap(ctx, GL_DITHER, s.dither)
+		cur.dither = s.dither
+	}
+
+	if cur.line_width != s.line_width {
+		b.line_width(b, s.line_width)
+		cur.line_width = s.line_width
+		ctx.stats.state_changes += 1
+	}
+
+	if cur.sample != s.sample {
+		if cur.sample.alpha_to_coverage != s.sample.alpha_to_coverage {
+			set_cap(ctx, GL_SAMPLE_ALPHA_TO_COVERAGE, s.sample.alpha_to_coverage)
+		}
+		if cur.sample.coverage_enable != s.sample.coverage_enable {
+			set_cap(ctx, GL_SAMPLE_COVERAGE, s.sample.coverage_enable)
+		}
+		if cur.sample.coverage_value != s.sample.coverage_value || cur.sample.coverage_invert != s.sample.coverage_invert {
+			b.sample_coverage(b, s.sample.coverage_value, s.sample.coverage_invert)
+			ctx.stats.state_changes += 1
+		}
+		cur.sample = s.sample
+	}
+
+	if cur.scissor != s.scissor {
+		if cur.scissor.enable != s.scissor.enable {
+			set_cap(ctx, GL_SCISSOR_TEST, s.scissor.enable)
+		}
+		if cur.scissor.box != s.scissor.box {
+			b.scissor(b, s.scissor.box.x, s.scissor.box.y, s.scissor.box.w, s.scissor.box.h)
+			ctx.stats.state_changes += 1
+		}
+		cur.scissor = s.scissor
+	}
+
+	if cur.rasterizer_discard != s.rasterizer_discard {
+		set_cap(ctx, GL_RASTERIZER_DISCARD, s.rasterizer_discard)
+		cur.rasterizer_discard = s.rasterizer_discard
+	}
+}

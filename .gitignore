@@ -1,4 +1,7 @@
 .odin-nav/
 build/
+ref/
 *.exe
 *.dll
+*.pdb
+sdl3docs.html

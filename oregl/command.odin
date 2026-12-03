@@ -1,0 +1,681 @@
+package oregl
+
+import "core:strings"
+
+Command_Desc :: struct {
+	vert:        string,
+	frag:        string,
+	tf_varyings: []string,
+	tf_mode:     Transform_Feedback_Mode,
+
+	vao:         VAO_Handle,
+	attributes:  []Attribute_Desc,
+	elements:    Elements_Handle,
+
+	uniforms:    []Uniform_Binding,
+	ubos:        []UBO_Binding,
+
+	state:       State_Overrides,
+
+	primitive:   Maybe(Primitive),
+	count:       Maybe(i32),
+	offset:      Maybe(i32),
+	instances:   Maybe(i32),
+}
+
+Draw_Args :: struct {
+	uniforms:   []Uniform_Binding,
+	ubos:       []UBO_Binding,
+	attributes: []Attribute_Desc,
+	vao:        Maybe(VAO_Handle),
+	elements:   Maybe(Elements_Handle),
+	state:      State_Overrides,
+	primitive:  Maybe(Primitive),
+	count:      Maybe(i32),
+	offset:     Maybe(i32),
+	instances:  Maybe(i32),
+}
+
+Command_Resource :: struct {
+	program_idx:    int,
+	internal_vao:   VAO_Handle,
+	explicit_vao:   VAO_Handle,
+	elements:       Elements_Handle,
+	attributes:     []Attribute_Desc,
+	uniforms:       []Uniform_Binding,
+	ubos:           []UBO_Binding,
+	state:          State_Overrides,
+	primitive:      Maybe(Primitive),
+	count:          Maybe(i32),
+	offset:         Maybe(i32),
+	instances:      Maybe(i32),
+	has_tf:         bool,
+}
+
+clone_uniform_bindings :: proc(ctx: ^Context, src: []Uniform_Binding) -> []Uniform_Binding {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]Uniform_Binding, len(src), ctx.allocator)
+	for u, i in src {
+		dst[i] = u
+		dst[i].name = strings.clone(u.name, ctx.allocator)
+	}
+	return dst
+}
+
+free_uniform_bindings :: proc(ctx: ^Context, list: []Uniform_Binding) {
+	if len(list) == 0 {
+		return
+	}
+	for u in list {
+		delete(u.name, ctx.allocator)
+	}
+	delete(list, ctx.allocator)
+}
+
+clone_ubo_bindings :: proc(ctx: ^Context, src: []UBO_Binding) -> []UBO_Binding {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]UBO_Binding, len(src), ctx.allocator)
+	for u, i in src {
+		dst[i] = u
+		dst[i].block_name = strings.clone(u.block_name, ctx.allocator)
+	}
+	return dst
+}
+
+free_ubo_bindings :: proc(ctx: ^Context, list: []UBO_Binding) {
+	if len(list) == 0 {
+		return
+	}
+	for u in list {
+		delete(u.block_name, ctx.allocator)
+	}
+	delete(list, ctx.allocator)
+}
+
+clone_attributes :: proc(ctx: ^Context, src: []Attribute_Desc) -> []Attribute_Desc {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]Attribute_Desc, len(src), ctx.allocator)
+	for a, i in src {
+		dst[i] = a
+		if len(a.name) > 0 {
+			dst[i].name = strings.clone(a.name, ctx.allocator)
+		}
+	}
+	return dst
+}
+
+free_attributes :: proc(ctx: ^Context, list: []Attribute_Desc) {
+	if len(list) == 0 {
+		return
+	}
+	for a in list {
+		if len(a.name) > 0 {
+			delete(a.name, ctx.allocator)
+		}
+	}
+	delete(list, ctx.allocator)
+}
+
+command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bool) {
+	prog_idx := -1
+	if len(desc.vert) > 0 && len(desc.frag) > 0 {
+		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode)
+		if !ok {
+			return {}, false
+		}
+		prog_idx = idx
+	}
+
+	internal_vao: VAO_Handle
+	if desc.vao.id == 0 && prog_idx >= 0 && (len(desc.attributes) > 0 || desc.elements.id != 0) {
+		gl_vao := ctx.backend.create_vao(&ctx.backend)
+		if gl_vao == 0 {
+			if prog_idx >= 0 {
+				program_release(ctx, prog_idx)
+			}
+			set_error(ctx, "failed to create internal command VAO")
+			return {}, false
+		}
+		if !configure_vao_attributes(ctx, gl_vao, prog_idx, desc.attributes, desc.elements) {
+			ctx.backend.delete_vao(&ctx.backend, gl_vao)
+			if prog_idx >= 0 {
+				program_release(ctx, prog_idx)
+			}
+			set_error(ctx, "failed to bind command attributes")
+			return {}, false
+		}
+		vres := VAO_Resource{
+			gl_id    = gl_vao,
+			elements = desc.elements,
+		}
+		internal_vao = VAO_Handle(pool_alloc(&ctx.vaos, vres))
+		ctx.stats.vao_count += 1
+	}
+
+	res := Command_Resource{
+		program_idx  = prog_idx,
+		internal_vao = internal_vao,
+		explicit_vao = desc.vao,
+		elements     = desc.elements,
+		attributes   = clone_attributes(ctx, desc.attributes),
+		uniforms     = clone_uniform_bindings(ctx, desc.uniforms),
+		ubos         = clone_ubo_bindings(ctx, desc.ubos),
+		state        = desc.state,
+		primitive    = desc.primitive,
+		count        = desc.count,
+		offset       = desc.offset,
+		instances    = desc.instances,
+		has_tf       = len(desc.tf_varyings) > 0,
+	}
+
+	handle := Command_Handle(pool_alloc(&ctx.commands, res))
+	ctx.stats.command_count += 1
+	return handle, true
+}
+
+command_destroy :: proc(ctx: ^Context, handle: Command_Handle) {
+	res, ok := pool_free(&ctx.commands, Handle(handle))
+	if !ok {
+		return
+	}
+	if res.internal_vao.id != 0 {
+		vao_destroy(ctx, res.internal_vao)
+	}
+	if res.program_idx >= 0 {
+		program_release(ctx, res.program_idx)
+	}
+	free_attributes(ctx, res.attributes)
+	free_uniform_bindings(ctx, res.uniforms)
+	free_ubo_bindings(ctx, res.ubos)
+	ctx.stats.command_count -= 1
+}
+
+upload_uniform :: proc(
+	ctx: ^Context,
+	prog_idx: int,
+	u: Uniform_Binding,
+	bound_units: ^[MAX_TEXTURE_UNITS]i32,
+	bound_count: ^int,
+) {
+	loc := program_uniform_location(ctx, prog_idx, u.name)
+	if loc < 0 {
+		return
+	}
+
+	b := &ctx.backend
+	switch v in u.value {
+	case f32:
+		b.uniform_1f(b, loc, v)
+	case [2]f32:
+		b.uniform_2f(b, loc, v[0], v[1])
+	case [3]f32:
+		b.uniform_3f(b, loc, v[0], v[1], v[2])
+	case [4]f32:
+		b.uniform_4f(b, loc, v[0], v[1], v[2], v[3])
+	case i32:
+		b.uniform_1i(b, loc, v)
+	case [2]i32:
+		b.uniform_2i(b, loc, v[0], v[1])
+	case [3]i32:
+		b.uniform_3i(b, loc, v[0], v[1], v[2])
+	case [4]i32:
+		b.uniform_4i(b, loc, v[0], v[1], v[2], v[3])
+	case u32:
+		b.uniform_1ui(b, loc, v)
+	case [2]u32:
+		b.uniform_2ui(b, loc, v[0], v[1])
+	case [3]u32:
+		b.uniform_3ui(b, loc, v[0], v[1], v[2])
+	case [4]u32:
+		b.uniform_4ui(b, loc, v[0], v[1], v[2], v[3])
+	case bool:
+		b.uniform_1i(b, loc, v ? 1 : 0)
+	case matrix[2, 2]f32:
+		b.uniform_mat2(b, loc, v)
+	case matrix[3, 3]f32:
+		b.uniform_mat3(b, loc, v)
+	case matrix[4, 4]f32:
+		b.uniform_mat4(b, loc, v)
+	case []f32:
+		b.uniform_1fv(b, loc, v)
+	case [][2]f32:
+		b.uniform_2fv(b, loc, v)
+	case [][3]f32:
+		b.uniform_3fv(b, loc, v)
+	case [][4]f32:
+		b.uniform_4fv(b, loc, v)
+	case []i32:
+		b.uniform_1iv(b, loc, v)
+	case Texture_Handle:
+		if unit, ok := bind_texture_unit(ctx, v, u.sampler); ok {
+			b.uniform_1i(b, loc, unit)
+			if bound_count^ < MAX_TEXTURE_UNITS {
+				bound_units[bound_count^] = unit
+				bound_count^ += 1
+			}
+		}
+	case Framebuffer_Handle:
+		tex := framebuffer_color_texture(ctx, v, 0)
+		if tex.id != 0 {
+			if unit, ok := bind_texture_unit(ctx, tex, u.sampler); ok {
+				b.uniform_1i(b, loc, unit)
+				if bound_count^ < MAX_TEXTURE_UNITS {
+					bound_units[bound_count^] = unit
+					bound_count^ += 1
+				}
+			}
+		}
+	}
+}
+
+bind_ubo_list :: proc(ctx: ^Context, prog_idx: int, ubos: []UBO_Binding, next_slot: ^u32) {
+	if len(ubos) == 0 || prog_idx < 0 {
+		return
+	}
+	prog_gl := ctx.programs[prog_idx].gl_id
+	b := &ctx.backend
+	max_slots := u32(ctx.limits.max_ubo_bindings)
+
+	for ubo in ubos {
+		if next_slot^ >= max_slots {
+			break
+		}
+		block_idx := program_ubo_index(ctx, prog_idx, ubo.block_name)
+		if block_idx < 0 {
+			continue
+		}
+		buf_res, bok := pool_get(&ctx.buffers, Handle(ubo.buffer))
+		if !bok {
+			continue
+		}
+		slot := next_slot^
+		next_slot^ += 1
+		b.uniform_block_binding(b, prog_gl, u32(block_idx), slot)
+		if ubo.size > 0 {
+			b.bind_buffer_range(b, GL_UNIFORM_BUFFER, slot, buf_res.gl_id, ubo.offset, ubo.size)
+		} else {
+			b.bind_buffer_base(b, GL_UNIFORM_BUFFER, slot, buf_res.gl_id)
+		}
+	}
+}
+
+draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool {
+	cmd, ok := pool_get(&ctx.commands, Handle(handle))
+	if !ok {
+		return false
+	}
+
+	prog_idx := cmd.program_idx
+	if prog_idx < 0 {
+		prog_idx = ctx.scoped_program
+	}
+	if prog_idx < 0 || prog_idx >= len(ctx.programs) || !ctx.programs[prog_idx].alive {
+		set_error(ctx, "draw command has no active shader program")
+		return false
+	}
+
+	desired := apply_state_overrides(ctx, ctx.next_state, cmd.state)
+	if args != nil {
+		desired = apply_state_overrides(ctx, desired, args.state)
+	}
+	sync_pipeline_state(ctx, desired)
+	ctx.state_dirty = true
+
+	prog := &ctx.programs[prog_idx]
+	use_program_cached(ctx, prog.gl_id)
+
+	bound_units: [MAX_TEXTURE_UNITS]i32
+	bound_count := 0
+	defer release_texture_units(ctx, bound_units[:bound_count])
+
+	for u in ctx.scoped_uniforms {
+		upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+	}
+	for u in cmd.uniforms {
+		upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+	}
+	if args != nil {
+		for u in args.uniforms {
+			upload_uniform(ctx, prog_idx, u, &bound_units, &bound_count)
+		}
+	}
+
+	ubo_slot: u32 = 0
+	bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_slot)
+	bind_ubo_list(ctx, prog_idx, cmd.ubos, &ubo_slot)
+	if args != nil {
+		bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_slot)
+	}
+
+	active_vao := cmd.explicit_vao
+	if active_vao.id == 0 {
+		active_vao = cmd.internal_vao
+	}
+	if args != nil {
+		if av, has_av := args.vao.?; has_av {
+			active_vao = av
+		}
+	}
+	if active_vao.id == 0 {
+		active_vao = ctx.scoped_vao
+	}
+
+	active_elements := cmd.elements
+	if args != nil {
+		if ae, has_ae := args.elements.?; has_ae {
+			active_elements = ae
+		}
+	}
+	if active_elements.id == 0 && active_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+			active_elements = vres.elements
+		}
+	}
+	if active_elements.id == 0 {
+		active_elements = ctx.scoped_elements
+	}
+
+	has_dynamic_attrs := len(ctx.scoped_attribs) > 0 || (args != nil && len(args.attributes) > 0) ||
+	                     (active_vao.id == 0 && len(cmd.attributes) > 0)
+
+	temp_vao: u32 = 0
+	if has_dynamic_attrs {
+		temp_vao = ctx.backend.create_vao(&ctx.backend)
+		all_attrs := make([dynamic]Attribute_Desc, 0, len(ctx.scoped_attribs) + len(cmd.attributes) + (args != nil ? len(args.attributes) : 0), ctx.allocator)
+		defer delete(all_attrs)
+		append(&all_attrs, ..ctx.scoped_attribs[:])
+		if active_vao.id == 0 {
+			append(&all_attrs, ..cmd.attributes)
+		}
+		if args != nil {
+			append(&all_attrs, ..args.attributes)
+		}
+		if !configure_vao_attributes(ctx, temp_vao, prog_idx, all_attrs[:], active_elements) {
+			ctx.backend.delete_vao(&ctx.backend, temp_vao)
+			return false
+		}
+		bind_vao_cached(ctx, temp_vao)
+	} else if active_vao.id != 0 {
+		vres, vok := pool_get(&ctx.vaos, Handle(active_vao))
+		if !vok {
+			return false
+		}
+		bind_vao_cached(ctx, vres.gl_id)
+		if active_elements.id != 0 && active_elements != vres.elements {
+			if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
+				ctx.backend.bind_buffer(&ctx.backend, GL_ELEMENT_ARRAY_BUFFER, el_res.gl_id)
+			}
+		}
+	} else {
+		bind_vao_cached(ctx, ctx.empty_vao)
+	}
+
+	defer if temp_vao != 0 {
+		bind_vao_cached(ctx, ctx.empty_vao)
+		ctx.backend.delete_vao(&ctx.backend, temp_vao)
+	}
+
+	prim := Primitive.Triangles
+	if p, ok_p := ctx.scoped_primitive.?; ok_p {
+		prim = p
+	}
+	if active_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+			if p, ok_p := vres.primitive.?; ok_p {
+				prim = p
+			}
+		}
+	}
+	if active_elements.id != 0 {
+		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
+			prim = el_res.primitive
+		}
+	}
+	if p, ok_p := cmd.primitive.?; ok_p {
+		prim = p
+	}
+	if args != nil {
+		if p, ok_p := args.primitive.?; ok_p {
+			prim = p
+		}
+	}
+
+	count: i32 = 0
+	if c, ok_c := ctx.scoped_count.?; ok_c {
+		count = c
+	}
+	if active_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+			if c, ok_c := vres.count.?; ok_c {
+				count = c
+			}
+		}
+	}
+	if active_elements.id != 0 {
+		if el_res, eok := pool_get(&ctx.elements, Handle(active_elements)); eok {
+			count = el_res.count
+		}
+	}
+	if c, ok_c := cmd.count.?; ok_c {
+		count = c
+	}
+	if args != nil {
+		if c, ok_c := args.count.?; ok_c {
+			count = c
+		}
+	}
+
+	offset: i32 = 0
+	if o, ok_o := ctx.scoped_offset.?; ok_o {
+		offset = o
+	}
+	if active_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+			if o, ok_o := vres.offset.?; ok_o {
+				offset = o
+			}
+		}
+	}
+	if o, ok_o := cmd.offset.?; ok_o {
+		offset = o
+	}
+	if args != nil {
+		if o, ok_o := args.offset.?; ok_o {
+			offset = o
+		}
+	}
+
+	instances: i32 = -1
+	if inst, ok_i := ctx.scoped_instances.?; ok_i {
+		instances = inst
+	}
+	if active_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(active_vao)); vok {
+			if inst, ok_i := vres.instances.?; ok_i {
+				instances = inst
+			}
+		}
+	}
+	if inst, ok_i := cmd.instances.?; ok_i {
+		instances = inst
+	}
+	if args != nil {
+		if inst, ok_i := args.instances.?; ok_i {
+			instances = inst
+		}
+	}
+
+	if count <= 0 {
+		return true
+	}
+
+	b := &ctx.backend
+	gl_mode := primitive_to_gl(prim)
+	if active_elements.id != 0 {
+		el_res, eok := pool_get(&ctx.elements, Handle(active_elements))
+		if !eok {
+			return false
+		}
+		gl_idx := index_type_to_gl(el_res.index_type)
+		byte_off := uintptr(offset) * uintptr(index_type_size(el_res.index_type))
+		if instances > 0 {
+			b.draw_elements_instanced(b, gl_mode, count, gl_idx, byte_off, instances)
+		} else {
+			b.draw_elements(b, gl_mode, count, gl_idx, byte_off)
+		}
+	} else {
+		if instances > 0 {
+			b.draw_arrays_instanced(b, gl_mode, offset, count, instances)
+		} else {
+			b.draw_arrays(b, gl_mode, offset, count)
+		}
+	}
+
+	ctx.stats.draw_calls += 1
+	return true
+}
+
+draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool {
+	if len(items) == 0 {
+		return true
+	}
+	for i in 0 ..< len(items) {
+		if !draw(ctx, handle, &items[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool {
+	if ctx.scope_depth >= MAX_SCOPE_DEPTH {
+		set_error(ctx, "scope stack overflow")
+		return false
+	}
+	cmd, ok := pool_get(&ctx.commands, Handle(handle))
+	if !ok {
+		return false
+	}
+
+	frame := &ctx.scope_stack[ctx.scope_depth]
+	frame^ = Scope_Frame{
+		prev_state     = ctx.next_state,
+		prev_program   = ctx.scoped_program,
+		prev_vao       = ctx.scoped_vao,
+		prev_elements  = ctx.scoped_elements,
+		prev_primitive = ctx.scoped_primitive,
+		prev_count     = ctx.scoped_count,
+		prev_offset    = ctx.scoped_offset,
+		prev_instances = ctx.scoped_instances,
+		uniform_start  = len(ctx.scoped_uniforms),
+		ubo_start      = len(ctx.scoped_ubos),
+		attrib_start   = len(ctx.scoped_attribs),
+	}
+	ctx.scope_depth += 1
+
+	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, cmd.state)
+	if args != nil {
+		ctx.next_state = apply_state_overrides(ctx, ctx.next_state, args.state)
+	}
+	ctx.state_dirty = true
+
+	if cmd.program_idx >= 0 {
+		ctx.scoped_program = cmd.program_idx
+	}
+	if cmd.explicit_vao.id != 0 {
+		ctx.scoped_vao = cmd.explicit_vao
+	} else if cmd.internal_vao.id != 0 {
+		ctx.scoped_vao = cmd.internal_vao
+	}
+	if cmd.elements.id != 0 {
+		ctx.scoped_elements = cmd.elements
+	}
+	if p, has := cmd.primitive.?; has {
+		ctx.scoped_primitive = p
+	}
+	if c, has := cmd.count.?; has {
+		ctx.scoped_count = c
+	}
+	if o, has := cmd.offset.?; has {
+		ctx.scoped_offset = o
+	}
+	if inst, has := cmd.instances.?; has {
+		ctx.scoped_instances = inst
+	}
+
+	append(&ctx.scoped_uniforms, ..cmd.uniforms)
+	append(&ctx.scoped_ubos, ..cmd.ubos)
+	if cmd.internal_vao.id == 0 && len(cmd.attributes) > 0 {
+		append(&ctx.scoped_attribs, ..cmd.attributes)
+	}
+
+	if args != nil {
+		if av, has := args.vao.?; has {
+			ctx.scoped_vao = av
+		}
+		if ae, has := args.elements.?; has {
+			ctx.scoped_elements = ae
+		}
+		if p, has := args.primitive.?; has {
+			ctx.scoped_primitive = p
+		}
+		if c, has := args.count.?; has {
+			ctx.scoped_count = c
+		}
+		if o, has := args.offset.?; has {
+			ctx.scoped_offset = o
+		}
+		if inst, has := args.instances.?; has {
+			ctx.scoped_instances = inst
+		}
+		append(&ctx.scoped_uniforms, ..args.uniforms)
+		append(&ctx.scoped_ubos, ..args.ubos)
+		append(&ctx.scoped_attribs, ..args.attributes)
+	}
+
+	return true
+}
+
+scope_end :: proc(ctx: ^Context) {
+	if ctx.scope_depth <= 0 {
+		return
+	}
+	ctx.scope_depth -= 1
+	frame := &ctx.scope_stack[ctx.scope_depth]
+
+	ctx.next_state = frame.prev_state
+	ctx.scoped_program = frame.prev_program
+	ctx.scoped_vao = frame.prev_vao
+	ctx.scoped_elements = frame.prev_elements
+	ctx.scoped_primitive = frame.prev_primitive
+	ctx.scoped_count = frame.prev_count
+	ctx.scoped_offset = frame.prev_offset
+	ctx.scoped_instances = frame.prev_instances
+	for len(ctx.scoped_uniforms) > frame.uniform_start {
+		pop(&ctx.scoped_uniforms)
+	}
+	for len(ctx.scoped_ubos) > frame.ubo_start {
+		pop(&ctx.scoped_ubos)
+	}
+	for len(ctx.scoped_attribs) > frame.attrib_start {
+		pop(&ctx.scoped_attribs)
+	}
+	ctx.state_dirty = true
+}
+
+scope_call :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool {
+	if !scope_begin(ctx, handle, args) {
+		return false
+	}
+	defer scope_end(ctx)
+	if body != nil {
+		body(ctx, user_data)
+	}
+	return true
+}

@@ -1,0 +1,497 @@
+#+build js
+package oregl
+
+import "base:runtime"
+import "core:strings"
+import webgl "vendor:wasm/WebGL"
+
+WebGL2_State :: struct {
+	allocator: runtime.Allocator,
+	log_buf:   [2048]byte,
+}
+
+create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
+	canvas_id := opts.canvas_id
+	if len(canvas_id) == 0 {
+		canvas_id = "canvas"
+	}
+
+	attrs := webgl.ContextAttributes{}
+	if !opts.alpha {
+		attrs += {.disableAlpha}
+	}
+	if !opts.antialias {
+		attrs += {.disableAntialias}
+	}
+	if !opts.depth {
+		attrs += {.disableDepth}
+	}
+	if opts.stencil {
+		attrs += {.stencil}
+	}
+	if opts.preserve_drawing {
+		attrs += {.preserveDrawingBuffer}
+	}
+
+	if !webgl.CreateCurrentContextById(canvas_id, attrs) {
+		if !webgl.SetCurrentContextById(canvas_id) {
+			return {}, false
+		}
+	}
+
+	if !webgl.IsWebGL2Supported() {
+		return {}, false
+	}
+
+	state := new(WebGL2_State, allocator)
+	state.allocator = allocator
+
+	b := GL_Backend{
+		kind = .WebGL2,
+		data = state,
+
+		destroy_backend = proc(b: ^GL_Backend) {
+			s := cast(^WebGL2_State)b.data
+			if s != nil {
+				free(s, s.allocator)
+				b.data = nil
+			}
+		},
+
+		get_error = proc(b: ^GL_Backend) -> GL_Enum {
+			return GL_Enum(webgl.GetError())
+		},
+		get_integer = proc(b: ^GL_Backend, pname: GL_Enum) -> i32 {
+			return webgl.GetParameter(webgl.Enum(pname))
+		},
+		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+			if !webgl.IsExtensionSupported(name) {
+				return false
+			}
+			webgl.GetExtension(name)
+			return true
+		},
+		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
+			return webgl.DrawingBufferWidth(), webgl.DrawingBufferHeight()
+		},
+
+		enable = proc(b: ^GL_Backend, cap: GL_Enum) {
+			webgl.Enable(webgl.Enum(cap))
+		},
+		disable = proc(b: ^GL_Backend, cap: GL_Enum) {
+			webgl.Disable(webgl.Enum(cap))
+		},
+		viewport = proc(b: ^GL_Backend, x, y, w, h: i32) {
+			webgl.Viewport(x, y, w, h)
+		},
+		scissor = proc(b: ^GL_Backend, x, y, w, h: i32) {
+			webgl.Scissor(x, y, w, h)
+		},
+		depth_mask = proc(b: ^GL_Backend, flag: bool) {
+			webgl.DepthMask(flag)
+		},
+		depth_func = proc(b: ^GL_Backend, fn: GL_Enum) {
+			webgl.DepthFunc(webgl.Enum(fn))
+		},
+		depth_range = proc(b: ^GL_Backend, near_val, far_val: f32) {
+			webgl.DepthRange(near_val, far_val)
+		},
+		blend_func_separate = proc(b: ^GL_Backend, src_rgb, dst_rgb, src_a, dst_a: GL_Enum) {
+			webgl.BlendFuncSeparate(webgl.Enum(src_rgb), webgl.Enum(dst_rgb), webgl.Enum(src_a), webgl.Enum(dst_a))
+		},
+		blend_equation_separate = proc(b: ^GL_Backend, eq_rgb, eq_a: GL_Enum) {
+			webgl.BlendEquationSeparate(webgl.Enum(eq_rgb), webgl.Enum(eq_a))
+		},
+		blend_color = proc(b: ^GL_Backend, r, g, b_col, a: f32) {
+			webgl.BlendColor(r, g, b_col, a)
+		},
+		stencil_mask_separate = proc(b: ^GL_Backend, face: GL_Enum, mask: u32) {
+			webgl.StencilMaskSeparate(webgl.Enum(face), mask)
+		},
+		stencil_func_separate = proc(b: ^GL_Backend, face, fn: GL_Enum, ref: i32, mask: u32) {
+			webgl.StencilFuncSeparate(webgl.Enum(face), webgl.Enum(fn), ref, mask)
+		},
+		stencil_op_separate = proc(b: ^GL_Backend, face, fail, zfail, zpass: GL_Enum) {
+			webgl.StencilOpSeparate(webgl.Enum(face), webgl.Enum(fail), webgl.Enum(zfail), webgl.Enum(zpass))
+		},
+		cull_face = proc(b: ^GL_Backend, face: GL_Enum) {
+			webgl.CullFace(webgl.Enum(face))
+		},
+		front_face = proc(b: ^GL_Backend, face: GL_Enum) {
+			webgl.FrontFace(webgl.Enum(face))
+		},
+		polygon_offset = proc(b: ^GL_Backend, factor, units: f32) {
+			webgl.PolygonOffset(factor, units)
+		},
+		color_mask = proc(b: ^GL_Backend, r, g, b_col, a: bool) {
+			webgl.ColorMask(r, g, b_col, a)
+		},
+		line_width = proc(b: ^GL_Backend, width: f32) {
+			webgl.LineWidth(width)
+		},
+		sample_coverage = proc(b: ^GL_Backend, value: f32, invert: bool) {
+			webgl.SampleCoverage(value, invert)
+		},
+
+		clear_color = proc(b: ^GL_Backend, r, g, b_col, a: f32) {
+			webgl.ClearColor(r, g, b_col, a)
+		},
+		clear_depth = proc(b: ^GL_Backend, d: f32) {
+			webgl.ClearDepth(d)
+		},
+		clear_stencil = proc(b: ^GL_Backend, s: i32) {
+			webgl.ClearStencil(s)
+		},
+		clear = proc(b: ^GL_Backend, mask: u32) {
+			webgl.Clear(mask)
+		},
+		clear_buffer_fv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []f32) {
+			webgl.ClearBufferfv(webgl.Enum(buffer), drawbuffer, values)
+		},
+		clear_buffer_iv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []i32) {
+			webgl.ClearBufferiv(webgl.Enum(buffer), drawbuffer, values)
+		},
+		clear_buffer_uiv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []u32) {
+			webgl.ClearBufferuiv(webgl.Enum(buffer), drawbuffer, values)
+		},
+		clear_buffer_fi = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, depth: f32, stencil: i32) {
+			webgl.ClearBufferfi(webgl.Enum(buffer), drawbuffer, depth, stencil)
+		},
+
+		create_buffer = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateBuffer())
+		},
+		delete_buffer = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteBuffer(webgl.Buffer(id))
+		},
+		bind_buffer = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			webgl.BindBuffer(webgl.Enum(target), webgl.Buffer(id))
+		},
+		buffer_data = proc(b: ^GL_Backend, target: GL_Enum, size: int, data: rawptr, usage: GL_Enum) {
+			webgl.BufferData(webgl.Enum(target), size, data, webgl.Enum(usage))
+		},
+		buffer_sub_data = proc(b: ^GL_Backend, target: GL_Enum, offset: uintptr, size: int, data: rawptr) {
+			webgl.BufferSubData(webgl.Enum(target), offset, size, data)
+		},
+		copy_buffer_sub_data = proc(b: ^GL_Backend, read_target, write_target: GL_Enum, read_off, write_off, size: int) {
+			webgl.CopyBufferSubData(webgl.Enum(read_target), webgl.Enum(write_target), read_off, write_off, size)
+		},
+		get_buffer_sub_data = proc(b: ^GL_Backend, target: GL_Enum, src_offset: int, dst: []byte) {
+			webgl.GetBufferSubData(webgl.Enum(target), src_offset, dst, 0, len(dst))
+		},
+		bind_buffer_base = proc(b: ^GL_Backend, target: GL_Enum, index: u32, buffer: u32) {
+			webgl.BindBufferBase(webgl.Enum(target), i32(index), webgl.Buffer(buffer))
+		},
+		bind_buffer_range = proc(b: ^GL_Backend, target: GL_Enum, index: u32, buffer: u32, offset, size: int) {
+			webgl.BindBufferRange(webgl.Enum(target), i32(index), webgl.Buffer(buffer), offset, size)
+		},
+
+		create_texture = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateTexture())
+		},
+		delete_texture = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteTexture(webgl.Texture(id))
+		},
+		active_texture = proc(b: ^GL_Backend, unit: i32) {
+			webgl.ActiveTexture(webgl.Enum(u32(GL_TEXTURE0) + u32(unit)))
+		},
+		bind_texture = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			webgl.BindTexture(webgl.Enum(target), webgl.Texture(id))
+		},
+		tex_parameter_i = proc(b: ^GL_Backend, target, pname: GL_Enum, param: i32) {
+			webgl.TexParameteri(webgl.Enum(target), webgl.Enum(pname), param)
+		},
+		tex_parameter_f = proc(b: ^GL_Backend, target, pname: GL_Enum, param: f32) {
+			webgl.TexParameterf(webgl.Enum(target), webgl.Enum(pname), param)
+		},
+		pixel_store_i = proc(b: ^GL_Backend, pname: GL_Enum, param: i32) {
+			webgl.PixelStorei(webgl.Enum(pname), param)
+		},
+		tex_storage_2d = proc(b: ^GL_Backend, target: GL_Enum, levels: i32, internal_fmt, fmt, pixel_type: GL_Enum, w, h: i32) {
+			webgl.TexStorage2D(webgl.Enum(target), levels, webgl.Enum(internal_fmt), w, h)
+		},
+		tex_storage_3d = proc(b: ^GL_Backend, target: GL_Enum, levels: i32, internal_fmt, fmt, pixel_type: GL_Enum, w, h, d: i32) {
+			webgl.TexStorage3D(webgl.Enum(target), levels, webgl.Enum(internal_fmt), w, h, d)
+		},
+		tex_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
+			webgl.TexImage2D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, 0, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
+		},
+		tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
+			webgl.TexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
+		},
+		tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
+			webgl.TexImage3D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, d, 0, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
+		},
+		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {
+			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
+		},
+		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
+			webgl.GenerateMipmap(webgl.Enum(target))
+		},
+
+		create_sampler = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateSampler())
+		},
+		delete_sampler = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteSampler(webgl.Sampler(id))
+		},
+		bind_sampler = proc(b: ^GL_Backend, unit: i32, id: u32) {
+			webgl.BindSampler(webgl.Enum(unit), webgl.Sampler(id))
+		},
+		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {
+			webgl.SamplerParameteri(webgl.Sampler(id), webgl.Enum(pname), param)
+		},
+
+		create_renderbuffer = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateRenderbuffer())
+		},
+		delete_renderbuffer = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteRenderbuffer(webgl.Renderbuffer(id))
+		},
+		bind_renderbuffer = proc(b: ^GL_Backend, id: u32) {
+			webgl.BindRenderbuffer(webgl.RENDERBUFFER, webgl.Renderbuffer(id))
+		},
+		renderbuffer_storage = proc(b: ^GL_Backend, internal_fmt: GL_Enum, w, h: i32) {
+			webgl.RenderbufferStorage(webgl.RENDERBUFFER, webgl.Enum(internal_fmt), w, h)
+		},
+		renderbuffer_storage_multisample = proc(b: ^GL_Backend, samples: i32, internal_fmt: GL_Enum, w, h: i32) {
+			webgl.RenderbufferStorageMultisample(webgl.RENDERBUFFER, samples, webgl.Enum(internal_fmt), w, h)
+		},
+
+		create_framebuffer = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateFramebuffer())
+		},
+		delete_framebuffer = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteFramebuffer(webgl.Framebuffer(id))
+		},
+		bind_framebuffer = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			webgl.BindFramebuffer(webgl.Enum(target), webgl.Framebuffer(id))
+		},
+		framebuffer_texture_2d = proc(b: ^GL_Backend, target, attachment, tex_target: GL_Enum, tex: u32, level: i32) {
+			webgl.FramebufferTexture2D(webgl.Enum(target), webgl.Enum(attachment), webgl.Enum(tex_target), webgl.Texture(tex), level)
+		},
+		framebuffer_texture_layer = proc(b: ^GL_Backend, target, attachment: GL_Enum, tex: u32, level, layer: i32) {
+			webgl.FramebufferTextureLayer(webgl.Enum(target), webgl.Enum(attachment), webgl.Texture(tex), level, layer)
+		},
+		framebuffer_renderbuffer = proc(b: ^GL_Backend, target, attachment: GL_Enum, rb: u32) {
+			webgl.FramebufferRenderbuffer(webgl.Enum(target), webgl.Enum(attachment), webgl.RENDERBUFFER, webgl.Renderbuffer(rb))
+		},
+		check_framebuffer_status = proc(b: ^GL_Backend, target: GL_Enum) -> GL_Enum {
+			return GL_Enum(webgl.CheckFramebufferStatus(webgl.Enum(target)))
+		},
+		draw_buffers = proc(b: ^GL_Backend, buffers: []GL_Enum, is_default_fb: bool) {
+			if is_default_fb {
+				back := [1]webgl.Enum{webgl.BACK}
+				webgl.DrawBuffers(back[:])
+				return
+			}
+			tmp: [MAX_COLOR_ATTACHMENTS]webgl.Enum
+			n := min(len(buffers), MAX_COLOR_ATTACHMENTS)
+			for i in 0 ..< n {
+				tmp[i] = webgl.Enum(buffers[i])
+			}
+			webgl.DrawBuffers(tmp[:n])
+		},
+		read_buffer = proc(b: ^GL_Backend, src: GL_Enum) {
+			webgl.ReadBuffer(webgl.Enum(src))
+		},
+		blit_framebuffer = proc(b: ^GL_Backend, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1: i32, mask: u32, filter: GL_Enum) {
+			webgl.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, webgl.Enum(filter))
+		},
+		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {
+			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), len(dst), raw_data(dst))
+		},
+
+		create_vao = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateVertexArray())
+		},
+		delete_vao = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteVertexArray(webgl.VertexArrayObject(id))
+		},
+		bind_vao = proc(b: ^GL_Backend, id: u32) {
+			webgl.BindVertexArray(webgl.VertexArrayObject(id))
+		},
+		enable_vertex_attrib = proc(b: ^GL_Backend, loc: u32) {
+			webgl.EnableVertexAttribArray(i32(loc))
+		},
+		disable_vertex_attrib = proc(b: ^GL_Backend, loc: u32) {
+			webgl.DisableVertexAttribArray(i32(loc))
+		},
+		vertex_attrib_pointer = proc(b: ^GL_Backend, loc: u32, size: i32, typ: GL_Enum, norm: bool, stride: i32, offset: uintptr) {
+			webgl.VertexAttribPointer(i32(loc), int(size), webgl.Enum(typ), norm, int(stride), offset)
+		},
+		vertex_attrib_i_pointer = proc(b: ^GL_Backend, loc: u32, size: i32, typ: GL_Enum, stride: i32, offset: uintptr) {
+			webgl.VertexAttribIPointer(i32(loc), int(size), webgl.Enum(typ), int(stride), offset)
+		},
+		vertex_attrib_divisor = proc(b: ^GL_Backend, loc: u32, divisor: u32) {
+			webgl.VertexAttribDivisor(loc, divisor)
+		},
+		vertex_attrib_4f = proc(b: ^GL_Backend, loc: u32, x, y, z, w: f32) {
+			webgl.VertexAttrib4f(i32(loc), x, y, z, w)
+		},
+
+		create_shader = proc(b: ^GL_Backend, kind: GL_Enum) -> u32 {
+			return u32(webgl.CreateShader(webgl.Enum(kind)))
+		},
+		delete_shader = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteShader(webgl.Shader(id))
+		},
+		shader_source = proc(b: ^GL_Backend, id: u32, src: string) {
+			srcs := [1]string{src}
+			webgl.ShaderSource(webgl.Shader(id), srcs[:])
+		},
+		compile_shader = proc(b: ^GL_Backend, id: u32) -> (bool, string) {
+			s := cast(^WebGL2_State)b.data
+			sh := webgl.Shader(id)
+			webgl.CompileShader(sh)
+			if webgl.GetShaderiv(sh, webgl.COMPILE_STATUS) == 0 {
+				msg := webgl.GetShaderInfoLog(sh, s.log_buf[:])
+				return false, strings.trim_right_null(msg)
+			}
+			return true, ""
+		},
+		create_program = proc(b: ^GL_Backend) -> u32 {
+			return u32(webgl.CreateProgram())
+		},
+		delete_program = proc(b: ^GL_Backend, id: u32) {
+			webgl.DeleteProgram(webgl.Program(id))
+		},
+		attach_shader = proc(b: ^GL_Backend, prog, shader: u32) {
+			webgl.AttachShader(webgl.Program(prog), webgl.Shader(shader))
+		},
+		detach_shader = proc(b: ^GL_Backend, prog, shader: u32) {
+			webgl.DetachShader(webgl.Program(prog), webgl.Shader(shader))
+		},
+		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {
+			webgl.TransformFeedbackVaryings(webgl.Program(prog), varyings, webgl.Enum(mode))
+		},
+		link_program = proc(b: ^GL_Backend, prog: u32) -> (bool, string) {
+			s := cast(^WebGL2_State)b.data
+			p := webgl.Program(prog)
+			webgl.LinkProgram(p)
+			if webgl.GetProgramParameter(p, webgl.LINK_STATUS) == 0 {
+				msg := webgl.GetProgramInfoLog(p, s.log_buf[:])
+				return false, strings.trim_right_null(msg)
+			}
+			return true, ""
+		},
+		use_program = proc(b: ^GL_Backend, prog: u32) {
+			webgl.UseProgram(webgl.Program(prog))
+		},
+		get_attrib_location = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			return webgl.GetAttribLocation(webgl.Program(prog), name)
+		},
+		get_uniform_location = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			return webgl.GetUniformLocation(webgl.Program(prog), name)
+		},
+		get_uniform_block_index = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			idx := webgl.GetUniformBlockIndex(webgl.Program(prog), name)
+			if u32(idx) == 0xFFFFFFFF {
+				return -1
+			}
+			return idx
+		},
+		uniform_block_binding = proc(b: ^GL_Backend, prog: u32, block_index, binding: u32) {
+			webgl.UniformBlockBinding(webgl.Program(prog), i32(block_index), i32(binding))
+		},
+
+		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {
+			webgl.Uniform1f(loc, v0)
+		},
+		uniform_2f = proc(b: ^GL_Backend, loc: i32, v0, v1: f32) {
+			webgl.Uniform2f(loc, v0, v1)
+		},
+		uniform_3f = proc(b: ^GL_Backend, loc: i32, v0, v1, v2: f32) {
+			webgl.Uniform3f(loc, v0, v1, v2)
+		},
+		uniform_4f = proc(b: ^GL_Backend, loc: i32, v0, v1, v2, v3: f32) {
+			webgl.Uniform4f(loc, v0, v1, v2, v3)
+		},
+		uniform_1i = proc(b: ^GL_Backend, loc: i32, v0: i32) {
+			webgl.Uniform1i(loc, v0)
+		},
+		uniform_2i = proc(b: ^GL_Backend, loc: i32, v0, v1: i32) {
+			webgl.Uniform2i(loc, v0, v1)
+		},
+		uniform_3i = proc(b: ^GL_Backend, loc: i32, v0, v1, v2: i32) {
+			webgl.Uniform3i(loc, v0, v1, v2)
+		},
+		uniform_4i = proc(b: ^GL_Backend, loc: i32, v0, v1, v2, v3: i32) {
+			webgl.Uniform4i(loc, v0, v1, v2, v3)
+		},
+		uniform_1ui = proc(b: ^GL_Backend, loc: i32, v0: u32) {
+			webgl.Uniform1ui(loc, v0)
+		},
+		uniform_2ui = proc(b: ^GL_Backend, loc: i32, v0, v1: u32) {
+			webgl.Uniform2ui(loc, v0, v1)
+		},
+		uniform_3ui = proc(b: ^GL_Backend, loc: i32, v0, v1, v2: u32) {
+			webgl.Uniform3ui(loc, v0, v1, v2)
+		},
+		uniform_4ui = proc(b: ^GL_Backend, loc: i32, v0, v1, v2, v3: u32) {
+			webgl.Uniform4ui(loc, v0, v1, v2, v3)
+		},
+		uniform_1fv = proc(b: ^GL_Backend, loc: i32, v: []f32) {
+			if len(v) > 0 {
+				webgl.Uniform1fv(loc, v)
+			}
+		},
+		uniform_2fv = proc(b: ^GL_Backend, loc: i32, v: [][2]f32) {
+			if len(v) > 0 {
+				webgl.Uniform2fv(loc, v)
+			}
+		},
+		uniform_3fv = proc(b: ^GL_Backend, loc: i32, v: [][3]f32) {
+			if len(v) > 0 {
+				webgl.Uniform3fv(loc, v)
+			}
+		},
+		uniform_4fv = proc(b: ^GL_Backend, loc: i32, v: [][4]f32) {
+			if len(v) > 0 {
+				webgl.Uniform4fv(loc, v)
+			}
+		},
+		uniform_1iv = proc(b: ^GL_Backend, loc: i32, v: []i32) {
+			if len(v) > 0 {
+				webgl.Uniform1iv(loc, v)
+			}
+		},
+		uniform_mat2 = proc(b: ^GL_Backend, loc: i32, m: matrix[2, 2]f32) {
+			webgl.UniformMatrix2fv(loc, m)
+		},
+		uniform_mat3 = proc(b: ^GL_Backend, loc: i32, m: matrix[3, 3]f32) {
+			webgl.UniformMatrix3fv(loc, m)
+		},
+		uniform_mat4 = proc(b: ^GL_Backend, loc: i32, m: matrix[4, 4]f32) {
+			webgl.UniformMatrix4fv(loc, m)
+		},
+
+		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {
+			webgl.BeginTransformFeedback(webgl.Enum(mode))
+		},
+		end_transform_feedback = proc(b: ^GL_Backend) {
+			webgl.EndTransformFeedback()
+		},
+
+		draw_arrays = proc(b: ^GL_Backend, mode: GL_Enum, first, count: i32) {
+			webgl.DrawArrays(webgl.Enum(mode), int(first), int(count))
+		},
+		draw_elements = proc(b: ^GL_Backend, mode: GL_Enum, count: i32, index_type: GL_Enum, offset: uintptr) {
+			webgl.DrawElements(webgl.Enum(mode), int(count), webgl.Enum(index_type), rawptr(offset))
+		},
+		draw_arrays_instanced = proc(b: ^GL_Backend, mode: GL_Enum, first, count, instances: i32) {
+			webgl.DrawArraysInstanced(webgl.Enum(mode), int(first), int(count), int(instances))
+		},
+		draw_elements_instanced = proc(b: ^GL_Backend, mode: GL_Enum, count: i32, index_type: GL_Enum, offset: uintptr, instances: i32) {
+			webgl.DrawElementsInstanced(webgl.Enum(mode), int(count), webgl.Enum(index_type), int(offset), int(instances))
+		},
+		finish = proc(b: ^GL_Backend) {
+			webgl.Finish()
+		},
+		flush = proc(b: ^GL_Backend) {
+			webgl.Flush()
+		},
+	}
+
+	return b, true
+}
