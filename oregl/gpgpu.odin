@@ -389,6 +389,7 @@ compute_pass_step :: proc(
 	state_uniform_name: string = "u_state",
 	extra_uniforms: []Uniform_Binding = nil,
 	ubos: []UBO_Binding = nil,
+	sampler: Sampler_Handle = {},
 ) -> bool {
 	total := 1 + len(extra_uniforms)
 	stack_buf: [32]Uniform_Binding
@@ -403,8 +404,9 @@ compute_pass_step :: proc(
 	defer if len(heap_buf) > 0 { delete(heap_buf, ctx.allocator) }
 
 	bindings[0] = Uniform_Binding{
-		name  = state_uniform_name,
-		value = ping_pong_read_texture(ctx, pp, 0),
+		name    = state_uniform_name,
+		value   = ping_pong_read_texture(ctx, pp, 0),
+		sampler = sampler,
 	}
 	for u, i in extra_uniforms {
 		bindings[1 + i] = u
@@ -927,6 +929,7 @@ compute_pass_step_3d :: proc(
 	layer_uniform_name: string = "u_layer",
 	extra_uniforms: []Uniform_Binding = nil,
 	ubos: []UBO_Binding = nil,
+	sampler: Sampler_Handle = {},
 ) -> bool {
 	total := 2 + len(extra_uniforms)
 	stack_buf: [32]Uniform_Binding
@@ -940,7 +943,7 @@ compute_pass_step_3d :: proc(
 	}
 	defer if len(heap_buf) > 0 { delete(heap_buf, ctx.allocator) }
 
-	bindings[0] = Uniform_Binding{name = state_uniform_name, value = ping_pong_3d_read_texture(pp)}
+	bindings[0] = Uniform_Binding{name = state_uniform_name, value = ping_pong_3d_read_texture(pp), sampler = sampler}
 	for u, i in extra_uniforms {
 		bindings[2 + i] = u
 	}

@@ -56,6 +56,8 @@ Sampler_Resource :: struct {
 	anisotropy:   f32,
 	compare_mode: bool,
 	compare_func: Compare_Func,
+	min_lod:      Maybe(f32),
+	max_lod:      Maybe(f32),
 }
 
 Sampler_Desc :: struct {
@@ -67,6 +69,8 @@ Sampler_Desc :: struct {
 	anisotropy:   f32,
 	compare_mode: bool,
 	compare_func: Compare_Func,
+	min_lod:      Maybe(f32),
+	max_lod:      Maybe(f32),
 }
 
 calc_mip_levels :: proc(w, h, d: i32) -> i32 {
@@ -196,7 +200,7 @@ release_texture_units :: proc(ctx: ^Context, units: []i32) {
 apply_texture_params :: proc(ctx: ^Context, gl_target: GL_Enum, target: Texture_Target, res: ^Texture_Resource) {
 	b := &ctx.backend
 	b.tex_parameter_i(b, gl_target, GL_TEXTURE_MIN_FILTER, filter_to_gl(res.min_filter))
-	b.tex_parameter_i(b, gl_target, GL_TEXTURE_MAG_FILTER, filter_to_gl(res.mag_filter))
+	b.tex_parameter_i(b, gl_target, GL_TEXTURE_MAG_FILTER, mag_filter_to_gl(res.mag_filter))
 	b.tex_parameter_i(b, gl_target, GL_TEXTURE_WRAP_S, wrap_to_gl(res.wrap_s))
 	b.tex_parameter_i(b, gl_target, GL_TEXTURE_WRAP_T, wrap_to_gl(res.wrap_t))
 	if target == .Tex_3D || target == .Tex_Cube {
@@ -696,26 +700,41 @@ texture_destroy :: proc(ctx: ^Context, handle: Texture_Handle) {
 	texture_dec_ref(ctx, handle)
 }
 
+apply_sampler_params :: proc(ctx: ^Context, gl_id: u32, s: ^Sampler_Resource) {
+	b := &ctx.backend
+	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MIN_FILTER, filter_to_gl(s.min_filter))
+	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MAG_FILTER, mag_filter_to_gl(s.mag_filter))
+	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_S, wrap_to_gl(s.wrap_s))
+	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_T, wrap_to_gl(s.wrap_t))
+	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_R, wrap_to_gl(s.wrap_r))
+	min_lod := f32(-1000.0)
+	if v, ok := s.min_lod.?; ok {
+		min_lod = v
+	}
+	max_lod := f32(1000.0)
+	if v, ok := s.max_lod.?; ok {
+		max_lod = v
+	}
+	b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MIN_LOD, min_lod)
+	b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MAX_LOD, max_lod)
+	if ctx.limits.max_anisotropy > 1.0 {
+		aniso := clamp(max(s.anisotropy, f32(1.0)), f32(1.0), ctx.limits.max_anisotropy)
+		b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso)
+	}
+	if s.compare_mode {
+		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
+		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(s.compare_func)))
+	} else {
+		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_MODE, i32(GL_NONE))
+	}
+}
+
 sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bool) {
 	b := &ctx.backend
 	gl_id := b.create_sampler(b)
 	if gl_id == 0 {
 		set_error(ctx, "failed to create sampler")
 		return {}, false
-	}
-
-	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MIN_FILTER, filter_to_gl(desc.min_filter))
-	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MAG_FILTER, filter_to_gl(desc.mag_filter))
-	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_S, wrap_to_gl(desc.wrap_s))
-	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_T, wrap_to_gl(desc.wrap_t))
-	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_R, wrap_to_gl(desc.wrap_r))
-	if desc.anisotropy > 1.0 && ctx.limits.max_anisotropy > 1.0 {
-		aniso := min(desc.anisotropy, ctx.limits.max_anisotropy)
-		b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso)
-	}
-	if desc.compare_mode {
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(desc.compare_func)))
 	}
 
 	res := Sampler_Resource{
@@ -728,10 +747,34 @@ sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bo
 		anisotropy   = desc.anisotropy,
 		compare_mode = desc.compare_mode,
 		compare_func = desc.compare_func,
+		min_lod      = desc.min_lod,
+		max_lod      = desc.max_lod,
 	}
+	apply_sampler_params(ctx, gl_id, &res)
 	h := Sampler_Handle(pool_alloc(&ctx.samplers, res))
 	ctx.stats.sampler_count += 1
 	return h, true
+}
+
+sampler_update :: proc(ctx: ^Context, handle: Sampler_Handle, desc: Sampler_Desc) -> bool {
+	res, ok := pool_get(&ctx.samplers, Handle(handle))
+	if !ok {
+		return false
+	}
+	res.min_filter = desc.min_filter
+	res.mag_filter = desc.mag_filter
+	res.wrap_s = desc.wrap_s
+	res.wrap_t = desc.wrap_t
+	res.wrap_r = desc.wrap_r
+	res.anisotropy = desc.anisotropy
+	res.compare_mode = desc.compare_mode
+	res.compare_func = desc.compare_func
+	res.min_lod = desc.min_lod
+	res.max_lod = desc.max_lod
+	if !ctx.context_lost && res.gl_id != 0 {
+		apply_sampler_params(ctx, res.gl_id, res)
+	}
+	return true
 }
 
 sampler_destroy :: proc(ctx: ^Context, handle: Sampler_Handle) {
@@ -808,17 +851,6 @@ restore_textures_and_samplers :: proc(ctx: ^Context) {
 		if gl_id == 0 {
 			continue
 		}
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MIN_FILTER, filter_to_gl(s.min_filter))
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MAG_FILTER, filter_to_gl(s.mag_filter))
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_S, wrap_to_gl(s.wrap_s))
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_T, wrap_to_gl(s.wrap_t))
-		b.sampler_parameter_i(b, gl_id, GL_TEXTURE_WRAP_R, wrap_to_gl(s.wrap_r))
-		if s.anisotropy > 1.0 && ctx.limits.max_anisotropy > 1.0 {
-			b.sampler_parameter_f(b, gl_id, GL_TEXTURE_MAX_ANISOTROPY_EXT, min(s.anisotropy, ctx.limits.max_anisotropy))
-		}
-		if s.compare_mode {
-			b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_MODE, i32(GL_COMPARE_REF_TO_TEXTURE))
-			b.sampler_parameter_i(b, gl_id, GL_TEXTURE_COMPARE_FUNC, i32(compare_to_gl(s.compare_func)))
-		}
+		apply_sampler_params(ctx, gl_id, s)
 	}
 }

@@ -155,6 +155,8 @@ GL_LINEAR_MIPMAP_LINEAR   :: GL_Enum(0x2703)
 GL_REPEAT          :: GL_Enum(0x2901)
 GL_CLAMP_TO_EDGE   :: GL_Enum(0x812F)
 GL_MIRRORED_REPEAT :: GL_Enum(0x8370)
+GL_TEXTURE_MIN_LOD :: GL_Enum(0x813A)
+GL_TEXTURE_MAX_LOD :: GL_Enum(0x813B)
 
 GL_UNPACK_ALIGNMENT :: GL_Enum(0x0CF5)
 GL_PACK_ALIGNMENT   :: GL_Enum(0x0D05)
@@ -230,6 +232,8 @@ GL_SEPARATE_ATTRIBS    :: GL_Enum(0x8C8D)
 GL_ANY_SAMPLES_PASSED                      :: GL_Enum(0x8C2F)
 GL_ANY_SAMPLES_PASSED_CONSERVATIVE         :: GL_Enum(0x8D6A)
 GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN   :: GL_Enum(0x8C88)
+GL_TIME_ELAPSED                            :: GL_Enum(0x88BF)
+GL_GPU_DISJOINT_EXT                        :: GL_Enum(0x8FBB)
 GL_QUERY_RESULT                            :: GL_Enum(0x8866)
 GL_QUERY_RESULT_AVAILABLE                  :: GL_Enum(0x8867)
 
@@ -432,6 +436,7 @@ Query_Target :: enum {
 	Any_Samples_Passed,
 	Any_Samples_Passed_Conservative,
 	Transform_Feedback_Primitives_Written,
+	Time_Elapsed,
 }
 
 Shader_Define :: struct {
@@ -444,6 +449,7 @@ query_target_to_gl :: proc(t: Query_Target) -> GL_Enum {
 	case .Any_Samples_Passed:                    return GL_ANY_SAMPLES_PASSED
 	case .Any_Samples_Passed_Conservative:       return GL_ANY_SAMPLES_PASSED_CONSERVATIVE
 	case .Transform_Feedback_Primitives_Written: return GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN
+	case .Time_Elapsed:                          return GL_TIME_ELAPSED
 	}
 	return GL_ANY_SAMPLES_PASSED
 }
@@ -626,6 +632,16 @@ filter_to_gl :: proc(f: Filter_Mode) -> i32 {
 	case .Linear_Mipmap_Nearest:  return i32(GL_LINEAR_MIPMAP_NEAREST)
 	case .Nearest_Mipmap_Linear:  return i32(GL_NEAREST_MIPMAP_LINEAR)
 	case .Linear_Mipmap_Linear:   return i32(GL_LINEAR_MIPMAP_LINEAR)
+	}
+	return i32(GL_NEAREST)
+}
+
+mag_filter_to_gl :: proc(f: Filter_Mode) -> i32 {
+	switch f {
+	case .Nearest, .Nearest_Mipmap_Nearest, .Nearest_Mipmap_Linear:
+		return i32(GL_NEAREST)
+	case .Linear, .Linear_Mipmap_Nearest, .Linear_Mipmap_Linear:
+		return i32(GL_LINEAR)
 	}
 	return i32(GL_NEAREST)
 }
@@ -911,6 +927,7 @@ Limits :: struct {
 	max_anisotropy:            f32,
 	color_buffer_float:        bool,
 	texture_float_linear:      bool,
+	timer_query:               bool,
 	is_webgl2:                 bool,
 }
 
@@ -935,6 +952,8 @@ Stats :: struct {
 Command_Stats :: struct {
 	draw_count:  u64,
 	cpu_time_ns: i64,
+	gpu_time_ns: u64,
+	gpu_samples: u64,
 }
 
 Context_Callback :: proc(ctx: ^Context, user_data: rawptr)
@@ -950,4 +969,5 @@ Init_Options :: struct {
 	stencil:           bool,
 	alpha:             bool,
 	preserve_drawing:  bool,
+	profile:           bool,
 }

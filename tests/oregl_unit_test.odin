@@ -576,3 +576,167 @@ test_phase5_to_7_mock_invariants :: proc(t: ^testing.T) {
 	oregl.buffer_destroy(ctx, pbuf)
 	oregl.destroy(ctx)
 }
+
+@(test)
+test_samplers_and_gpu_profiling_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 320, height = 240})
+	testing.expect(t, ok)
+	testing.expect(t, ctx.limits.timer_query)
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	s1, s1ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_filter   = .Nearest,
+		mag_filter   = .Linear_Mipmap_Linear,
+		wrap_s       = .Clamp_To_Edge,
+		wrap_t       = .Clamp_To_Edge,
+		anisotropy   = 8.0,
+		compare_mode = true,
+		compare_func = .Lequal,
+		min_lod      = f32(0.0),
+		max_lod      = f32(4.0),
+	})
+	s2, s2ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_filter = .Linear,
+		mag_filter = .Linear,
+		wrap_s     = .Repeat,
+		wrap_t     = .Repeat,
+	})
+	testing.expect(t, s1ok && s2ok)
+	testing.expect_value(t, ctx.stats.sampler_count, 2)
+	testing.expect_value(t, ms.live_samplers, 2)
+
+	params_before := ms.sampler_param_calls
+	testing.expect(t, oregl.sampler_update(ctx, s1, oregl.Sampler_Desc{
+		min_filter   = .Nearest,
+		mag_filter   = .Nearest,
+		wrap_s       = .Clamp_To_Edge,
+		wrap_t       = .Clamp_To_Edge,
+		anisotropy   = 0.0,
+		compare_mode = false,
+		min_lod      = f32(0.5),
+		max_lod      = f32(2.0),
+	}))
+	testing.expect(t, ms.sampler_param_calls > params_before)
+
+	tex, tok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .RGBA8})
+	testing.expect(t, tok)
+
+	dual_cmd, dok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+	})
+	testing.expect(t, dok)
+
+	dual_u := [2]oregl.Uniform_Binding{
+		{name = "u_a", value = tex, sampler = s1},
+		{name = "u_b", value = tex, sampler = s2},
+	}
+	dual_args := oregl.Draw_Args{uniforms = dual_u[:]}
+	binds_before := ms.bind_sampler_calls
+	testing.expect(t, oregl.draw(ctx, dual_cmd, &dual_args))
+	testing.expect(t, ms.bind_sampler_calls >= binds_before + 2)
+
+	oregl.notify_context_lost(ctx)
+	testing.expect_value(t, ms.live_samplers, 0)
+	oregl.notify_context_restored(ctx)
+	testing.expect_value(t, ms.live_samplers, 2)
+
+	oregl.sampler_destroy(ctx, s2)
+	testing.expect_value(t, ctx.stats.sampler_count, 1)
+	testing.expect(t, !oregl.sampler_update(ctx, s2, oregl.Sampler_Desc{}))
+
+	cmd_prof, cpok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		profile = true,
+	})
+	cmd_plain, cplok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+	})
+	scope_cmd, scok := oregl.command_create(ctx, oregl.Command_Desc{
+		profile = true,
+	})
+	testing.expect(t, cpok && cplok && scok)
+
+	testing.expect(t, oregl.draw(ctx, cmd_plain))
+	testing.expect_value(t, oregl.pending_timer_queries(ctx), 0)
+
+	ms.mock_query_available = false
+	ms.mock_query_result_u64 = 250_000
+	testing.expect(t, oregl.draw(ctx, cmd_prof))
+	testing.expect_value(t, oregl.pending_timer_queries(ctx), 1)
+	testing.expect_value(t, oregl.poll_timers(ctx), 1)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_prof).gpu_samples, u64(0))
+
+	ms.mock_query_available = true
+	oregl.begin_frame(ctx, 0.016)
+	testing.expect_value(t, oregl.pending_timer_queries(ctx), 0)
+	st := oregl.command_stats(ctx, cmd_prof)
+	testing.expect_value(t, st.draw_count, u64(1))
+	testing.expect_value(t, st.gpu_samples, u64(1))
+	testing.expect_value(t, st.gpu_time_ns, u64(250_000))
+
+	live_q_before := ms.live_queries
+	testing.expect(t, oregl.draw(ctx, cmd_prof))
+	testing.expect_value(t, ms.live_queries, live_q_before)
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_prof).gpu_time_ns, u64(500_000))
+	oregl.command_reset_stats(ctx, cmd_prof)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_prof).gpu_time_ns, u64(0))
+
+	ms.mock_query_result_u64 = 100_000
+	testing.expect(t, oregl.scope_begin(ctx, scope_cmd))
+	testing.expect(t, oregl.draw(ctx, cmd_plain))
+	testing.expect(t, oregl.draw(ctx, cmd_plain))
+	oregl.scope_end(ctx)
+	testing.expect_value(t, oregl.pending_timer_queries(ctx), 2)
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	scope_st := oregl.command_stats(ctx, scope_cmd)
+	testing.expect_value(t, scope_st.gpu_samples, u64(1))
+	testing.expect_value(t, scope_st.gpu_time_ns, u64(200_000))
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_plain).gpu_samples, u64(0))
+
+	ms.mock_timer_disjoint = true
+	testing.expect(t, oregl.draw(ctx, cmd_prof))
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_prof).gpu_samples, u64(0))
+	testing.expect_value(t, oregl.command_stats(ctx, cmd_prof).gpu_time_ns, u64(0))
+	ms.mock_timer_disjoint = false
+
+	temp_cmd, tcok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		profile = true,
+	})
+	testing.expect(t, tcok)
+	ms.mock_query_available = false
+	testing.expect(t, oregl.draw(ctx, temp_cmd))
+	oregl.command_destroy(ctx, temp_cmd)
+	ms.mock_query_available = true
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+
+	tq, tqok := oregl.query_create(ctx, .Time_Elapsed)
+	testing.expect(t, tqok)
+	testing.expect(t, oregl.query_begin(ctx, tq))
+	testing.expect(t, oregl.draw(ctx, cmd_prof))
+	testing.expect_value(t, oregl.pending_timer_queries(ctx), 0)
+	testing.expect(t, oregl.query_end(ctx, tq))
+	q_ns, q_ok := oregl.query_result_u64(ctx, tq)
+	testing.expect(t, q_ok)
+	testing.expect_value(t, q_ns, u64(100_000))
+	oregl.query_destroy(ctx, tq)
+
+	oregl.command_destroy(ctx, scope_cmd)
+	oregl.command_destroy(ctx, cmd_plain)
+	oregl.command_destroy(ctx, cmd_prof)
+	oregl.command_destroy(ctx, dual_cmd)
+	oregl.texture_destroy(ctx, tex)
+	oregl.sampler_destroy(ctx, s1)
+	oregl.destroy(ctx)
+}

@@ -487,11 +487,99 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 		}
 	}
 
+	query_ok := false
+	if q, qok := oregl.query_create(ctx, .Any_Samples_Passed); qok {
+		defer oregl.query_destroy(ctx, q)
+		if oregl.query_begin(ctx, q) {
+			_ = oregl.compute_pass_step(ctx, add_pass, &pp, "u_state", u[:])
+			_ = oregl.query_end(ctx, q)
+			if !ctx.limits.is_webgl2 {
+				ctx.backend.finish(&ctx.backend)
+				avail := oregl.query_result_available(ctx, q)
+				res_val, rok := oregl.query_result(ctx, q)
+				query_ok = avail && rok && res_val > 0
+			} else {
+				_ = oregl.query_result_available(ctx, q)
+				query_ok = oregl.get_error(ctx) == oregl.GL_NO_ERROR
+			}
+		}
+	}
+
+	sync_ok := false
+	f_check := oregl.fence_create(ctx)
+	if f_check != 0 {
+		if !ctx.limits.is_webgl2 {
+			ctx.backend.finish(&ctx.backend)
+			sync_ok = oregl.fence_is_signaled(ctx, f_check)
+		} else {
+			_ = oregl.fence_is_signaled(ctx, f_check)
+			sync_ok = oregl.get_error(ctx) == oregl.GL_NO_ERROR
+		}
+		oregl.fence_destroy(ctx, f_check)
+	}
+
+	sampler_ok := false
+	if stex, stok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 2,
+		height     = 1,
+		format     = .RGBA8,
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		wrap_s     = .Clamp_To_Edge,
+		wrap_t     = .Clamp_To_Edge,
+	}); stok {
+		defer oregl.texture_destroy(ctx, stex)
+		spix := [2][4]u8{{255, 0, 0, 255}, {0, 255, 0, 255}}
+		if oregl.texture_subimage(ctx, stex, slice.to_bytes(spix[:])) {
+			s_near, snok := oregl.sampler_create(ctx, oregl.Sampler_Desc{min_filter = .Nearest, mag_filter = .Nearest, wrap_s = .Clamp_To_Edge, wrap_t = .Clamp_To_Edge})
+			s_lin, slok := oregl.sampler_create(ctx, oregl.Sampler_Desc{min_filter = .Linear, mag_filter = .Linear, wrap_s = .Clamp_To_Edge, wrap_t = .Clamp_To_Edge})
+			if snok && slok {
+				defer oregl.sampler_destroy(ctx, s_near)
+				defer oregl.sampler_destroy(ctx, s_lin)
+				if sfb, sfbok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 1, height = 1, color_format = .RGBA8}); sfbok {
+					defer oregl.framebuffer_destroy(ctx, sfb)
+					s_frag := `#version 300 es
+precision highp float;
+uniform sampler2D u_near;
+uniform sampler2D u_lin;
+out vec4 o_color;
+void main() {
+	vec4 n = texture(u_near, vec2(0.5, 0.5));
+	vec4 l = texture(u_lin, vec2(0.5, 0.5));
+	o_color = vec4(n.r, n.g, l.r, l.g);
+}
+`
+					if scmd, scok := oregl.command_create(ctx, oregl.Command_Desc{
+						vert  = oregl.GPGPU_FULLSCREEN_VERT,
+						frag  = s_frag,
+						count = 3,
+						state = oregl.State_Overrides{framebuffer = sfb, depth = oregl.depth_state(enable = false, mask = false)},
+					}); scok {
+						defer oregl.command_destroy(ctx, scmd)
+						su := [2]oregl.Uniform_Binding{
+							{name = "u_near", value = stex, sampler = s_near},
+							{name = "u_lin", value = stex, sampler = s_lin},
+						}
+						sargs := oregl.Draw_Args{uniforms = su[:]}
+						if oregl.draw(ctx, scmd, &sargs) {
+							out_px: [4]u8
+							if oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = sfb, format = .RGBA8}, out_px[:]) {
+								n_sharp := (out_px[0] == 255 && out_px[1] == 0) || (out_px[0] == 0 && out_px[1] == 255)
+								l_blend := out_px[2] >= 120 && out_px[2] <= 136 && out_px[3] >= 120 && out_px[3] <= 136
+								sampler_ok = n_sharp && l_blend
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	gl_err = u32(oregl.get_error(ctx))
 	reduced_sum = sum_vec[0]
 	expected_r := f32(16) * (1.0 + 4.0 * 0.5)
 	expected_g := f32(16) * (2.0 + 4.0 * 1.0)
 	ok_r := abs(sum_vec[0] - expected_r) < 0.01
 	ok_g := abs(sum_vec[1] - expected_g) < 0.01
-	return ok4 && pbo_ok && unpack_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
+	return ok4 && pbo_ok && unpack_ok && query_ok && sync_ok && sampler_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
 }

@@ -62,6 +62,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			   name == "OES_texture_float_linear" || name == "EXT_texture_filter_anisotropic" {
 				return true
 			}
+			if name == "EXT_disjoint_timer_query_webgl2" {
+				return gl.impl_GetQueryObjectui64v != nil
+			}
 			return false
 		},
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
@@ -438,6 +441,19 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			val: u32
 			gl.GetQueryObjectuiv(id, u32(GL_QUERY_RESULT), &val)
 			return val
+		},
+		get_query_result_u64 = proc(b: ^GL_Backend, id: u32) -> u64 {
+			if gl.impl_GetQueryObjectui64v != nil {
+				val: u64
+				gl.GetQueryObjectui64v(id, u32(GL_QUERY_RESULT), &val)
+				return val
+			}
+			val32: u32
+			gl.GetQueryObjectuiv(id, u32(GL_QUERY_RESULT), &val32)
+			return u64(val32)
+		},
+		is_timer_disjoint = proc(b: ^GL_Backend) -> bool {
+			return false
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {

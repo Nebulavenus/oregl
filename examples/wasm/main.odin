@@ -10,6 +10,13 @@ g_ctx: ^oregl.Context
 g_demo: demo_shared.Demo
 g_ready: bool
 g_self_test_passed: bool
+g_probe_started: bool
+g_probe_done: bool
+g_probe_query: oregl.Query_Handle
+g_probe_fence: oregl.Sync_Id
+g_probe_query_ok: bool
+g_probe_fence_ok: bool
+g_probe_query_val: u32
 
 main :: proc() {
 	ctx, ok := oregl.init(oregl.Init_Options{
@@ -19,6 +26,7 @@ main :: proc() {
 		depth            = true,
 		alpha            = false,
 		preserve_drawing = true,
+		profile          = true,
 	})
 	if !ok {
 		fmt.eprintln("oregl wasm init failed")
@@ -46,7 +54,51 @@ step :: proc "contextless" (dt: f64) -> bool {
 	if !g_ready {
 		return false
 	}
+	if !g_probe_started {
+		g_probe_started = true
+		if q, ok := oregl.query_create(g_ctx, .Any_Samples_Passed); ok {
+			g_probe_query = q
+			_ = oregl.query_begin(g_ctx, g_probe_query)
+			demo_shared.demo_step(&g_demo, f32(dt))
+			_ = oregl.query_end(g_ctx, g_probe_query)
+		} else {
+			demo_shared.demo_step(&g_demo, f32(dt))
+		}
+		g_probe_fence = oregl.fence_create(g_ctx)
+		return true
+	}
+
 	demo_shared.demo_step(&g_demo, f32(dt))
+
+	if !g_probe_done {
+		if !g_probe_fence_ok && g_probe_fence != 0 {
+			if oregl.fence_is_signaled(g_ctx, g_probe_fence) {
+				g_probe_fence_ok = true
+				oregl.fence_destroy(g_ctx, g_probe_fence)
+				g_probe_fence = 0
+			}
+		}
+		if !g_probe_query_ok && g_probe_query != {} {
+			if oregl.query_result_available(g_ctx, g_probe_query) {
+				if val, rok := oregl.query_result(g_ctx, g_probe_query); rok {
+					g_probe_query_val = val
+					g_probe_query_ok = val > 0
+				}
+				oregl.query_destroy(g_ctx, g_probe_query)
+				g_probe_query = {}
+			}
+		}
+		if g_probe_fence_ok && g_probe_query_ok {
+			timer_ready := !g_ctx.limits.timer_query || oregl.command_stats(g_ctx, g_demo.display_cmd).gpu_samples > 0
+			if timer_ready {
+				g_probe_done = true
+				st := oregl.command_stats(g_ctx, g_demo.display_cmd)
+				gl_err := u32(oregl.get_error(g_ctx))
+				fmt.printf("OREGL_WASM_ASYNC_PASS query_res=%d fence=true timer_query=%v gpu_samples=%d gpu_ns=%d gl_err=%d\n",
+					g_probe_query_val, g_ctx.limits.timer_query, st.gpu_samples, st.gpu_time_ns, gl_err)
+			}
+		}
+	}
 	return true
 }
 

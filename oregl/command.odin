@@ -23,6 +23,7 @@ Command_Desc :: struct {
 	count:       Maybe(i32),
 	offset:      Maybe(i32),
 	instances:   Maybe(i32),
+	profile:     bool,
 }
 
 Draw_Args :: struct {
@@ -54,6 +55,7 @@ Command_Resource :: struct {
 	offset:         Maybe(i32),
 	instances:      Maybe(i32),
 	has_tf:         bool,
+	profile:        bool,
 	stats:          Command_Stats,
 }
 
@@ -198,6 +200,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		offset       = desc.offset,
 		instances    = desc.instances,
 		has_tf       = len(desc.tf_varyings) > 0,
+		profile      = desc.profile,
 	}
 
 	handle := Command_Handle(pool_alloc(&ctx.commands, res))
@@ -233,6 +236,12 @@ command_stats :: proc(ctx: ^Context, handle: Command_Handle) -> Command_Stats {
 		return res.stats
 	}
 	return {}
+}
+
+command_reset_stats :: proc(ctx: ^Context, handle: Command_Handle) {
+	if res, ok := pool_get(&ctx.commands, Handle(handle)); ok {
+		res.stats = {}
+	}
 }
 
 restore_commands :: proc(ctx: ^Context) {
@@ -691,8 +700,9 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		return false
 	}
 
+	want_cpu := ctx.profiling_enabled || cmd.profile
 	start_tick: time.Tick
-	if ctx.profiling_enabled {
+	if want_cpu {
 		start_tick = time.tick_now()
 	}
 
@@ -748,12 +758,22 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		return false
 	}
 
-	if !issue_draw_call(ctx, cmd, args, active_vao, active_elements) {
+	want_gpu := want_cpu || ctx.profile_scope_depth > 0
+	timer_q: u32 = 0
+	timer_started := false
+	if want_gpu {
+		timer_q, timer_started = timer_begin_gpu(ctx)
+	}
+	draw_ok := issue_draw_call(ctx, cmd, args, active_vao, active_elements)
+	if timer_started {
+		timer_end_gpu(ctx, timer_q, handle, want_cpu)
+	}
+	if !draw_ok {
 		return false
 	}
 
 	cmd.stats.draw_count += 1
-	if ctx.profiling_enabled {
+	if want_cpu {
 		cmd.stats.cpu_time_ns += i64(time.tick_since(start_tick))
 	}
 	return true
@@ -818,8 +838,9 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		return false
 	}
 
+	want_cpu := ctx.profiling_enabled || cmd.profile
 	start_tick: time.Tick
-	if ctx.profiling_enabled {
+	if want_cpu {
 		start_tick = time.tick_now()
 	}
 
@@ -866,6 +887,16 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 
 	prev_had_state_override := false
 	prev_had_geom_override := false
+
+	want_gpu := want_cpu || ctx.profile_scope_depth > 0
+	timer_q: u32 = 0
+	timer_started := false
+	if want_gpu {
+		timer_q, timer_started = timer_begin_gpu(ctx)
+	}
+	defer if timer_started {
+		timer_end_gpu(ctx, timer_q, handle, want_cpu)
+	}
 
 	for i in 0 ..< len(items) {
 		item := &items[i]
@@ -922,7 +953,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		cmd.stats.draw_count += 1
 	}
 
-	if ctx.profiling_enabled {
+	if want_cpu {
 		cmd.stats.cpu_time_ns += i64(time.tick_since(start_tick))
 	}
 	return true
@@ -938,21 +969,29 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 		return false
 	}
 
+	want_scope_profile := ctx.profiling_enabled || cmd.profile
 	frame := &ctx.scope_stack[ctx.scope_depth]
 	frame^ = Scope_Frame{
-		prev_state     = ctx.next_state,
-		prev_program   = ctx.scoped_program,
-		prev_vao       = ctx.scoped_vao,
-		prev_elements  = ctx.scoped_elements,
-		prev_primitive = ctx.scoped_primitive,
-		prev_count     = ctx.scoped_count,
-		prev_offset    = ctx.scoped_offset,
-		prev_instances = ctx.scoped_instances,
-		uniform_start  = len(ctx.scoped_uniforms),
-		ubo_start      = len(ctx.scoped_ubos),
-		attrib_start   = len(ctx.scoped_attribs),
+		prev_state          = ctx.next_state,
+		prev_program        = ctx.scoped_program,
+		prev_vao            = ctx.scoped_vao,
+		prev_elements       = ctx.scoped_elements,
+		prev_primitive      = ctx.scoped_primitive,
+		prev_count          = ctx.scoped_count,
+		prev_offset         = ctx.scoped_offset,
+		prev_instances      = ctx.scoped_instances,
+		uniform_start       = len(ctx.scoped_uniforms),
+		ubo_start           = len(ctx.scoped_ubos),
+		attrib_start        = len(ctx.scoped_attribs),
+		profile_active      = want_scope_profile,
+		profile_cmd         = handle,
+		profile_query_start = len(ctx.timer.pending_queries),
+		profile_start_tick  = want_scope_profile ? time.tick_now() : {},
 	}
 	ctx.scope_depth += 1
+	if want_scope_profile {
+		ctx.profile_scope_depth += 1
+	}
 
 	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, cmd.state)
 	if args != nil {
@@ -1040,6 +1079,15 @@ scope_end :: proc(ctx: ^Context) {
 	}
 	for len(ctx.scoped_attribs) > frame.attrib_start {
 		pop(&ctx.scoped_attribs)
+	}
+	if frame.profile_active {
+		if ctx.profile_scope_depth > 0 {
+			ctx.profile_scope_depth -= 1
+		}
+		timer_push_scope_stat(ctx, frame.profile_cmd, frame.profile_query_start, len(ctx.timer.pending_queries))
+		if scmd, ok := pool_get(&ctx.commands, Handle(frame.profile_cmd)); ok {
+			scmd.stats.cpu_time_ns += i64(time.tick_since(frame.profile_start_tick))
+		}
 	}
 	ctx.state_dirty = true
 }

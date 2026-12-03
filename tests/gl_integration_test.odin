@@ -772,5 +772,119 @@ void main() {
 	oregl.framebuffer_invalidate(ctx, fb8, false, true, false)
 	oregl.transient_reset(ctx, &tb)
 
+	sampler_src_tex, sst_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 2,
+		height     = 1,
+		format     = .RGBA8,
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		wrap_s     = .Clamp_To_Edge,
+		wrap_t     = .Clamp_To_Edge,
+	})
+	testing.expect(t, sst_ok)
+	defer oregl.texture_destroy(ctx, sampler_src_tex)
+	sampler_pixels := [2][4]u8{{255, 0, 0, 255}, {0, 255, 0, 255}}
+	testing.expect(t, oregl.texture_subimage(ctx, sampler_src_tex, slice.to_bytes(sampler_pixels[:])))
+
+	s_near, sn_ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		wrap_s     = .Clamp_To_Edge,
+		wrap_t     = .Clamp_To_Edge,
+		min_lod    = f32(0.0),
+		max_lod    = f32(0.0),
+	})
+	s_lin, sl_ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_filter = .Linear,
+		mag_filter = .Linear,
+		wrap_s     = .Clamp_To_Edge,
+		wrap_t     = .Clamp_To_Edge,
+		min_lod    = f32(0.0),
+		max_lod    = f32(0.0),
+	})
+	testing.expect(t, sn_ok && sl_ok)
+	defer oregl.sampler_destroy(ctx, s_near)
+	defer oregl.sampler_destroy(ctx, s_lin)
+
+	dual_sampler_frag := `#version 300 es
+precision highp float;
+uniform sampler2D u_near;
+uniform sampler2D u_lin;
+out vec4 o_color;
+void main() {
+	vec4 n = texture(u_near, vec2(0.5, 0.5));
+	vec4 l = texture(u_lin, vec2(0.5, 0.5));
+	o_color = vec4(n.r, n.g, l.r, l.g);
+}
+`
+	ds_fb, dsfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 1, height = 1, color_format = .RGBA8})
+	testing.expect(t, dsfb_ok)
+	defer oregl.framebuffer_destroy(ctx, ds_fb)
+
+	ds_cmd, dsc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = oregl.GPGPU_FULLSCREEN_VERT,
+		frag    = dual_sampler_frag,
+		count   = 3,
+		profile = true,
+		state   = oregl.State_Overrides{
+			framebuffer = ds_fb,
+			depth       = oregl.depth_state(enable = false, mask = false),
+		},
+	})
+	testing.expect(t, dsc_ok)
+	defer oregl.command_destroy(ctx, ds_cmd)
+
+	ds_u := [2]oregl.Uniform_Binding{
+		{name = "u_near", value = sampler_src_tex, sampler = s_near},
+		{name = "u_lin", value = sampler_src_tex, sampler = s_lin},
+	}
+	ds_args := oregl.Draw_Args{uniforms = ds_u[:]}
+	testing.expect(t, oregl.draw(ctx, ds_cmd, &ds_args))
+	ds_px: [4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = ds_fb, format = .RGBA8}, ds_px[:]))
+	near_is_sharp := (ds_px[0] == 255 && ds_px[1] == 0) || (ds_px[0] == 0 && ds_px[1] == 255)
+	lin_is_blended := ds_px[2] >= 120 && ds_px[2] <= 136 && ds_px[3] >= 120 && ds_px[3] <= 136
+	testing.expect(t, near_is_sharp, "nearest sampler should pick an exact texel")
+	testing.expect(t, lin_is_blended, "linear sampler should blend red and green texels")
+
+	testing.expect(t, oregl.sampler_update(ctx, s_lin, oregl.Sampler_Desc{
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		wrap_s     = .Clamp_To_Edge,
+		wrap_t     = .Clamp_To_Edge,
+	}))
+	testing.expect(t, oregl.draw(ctx, ds_cmd, &ds_args))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = ds_fb, format = .RGBA8}, ds_px[:]))
+	lin_now_sharp := (ds_px[2] == 255 && ds_px[3] == 0) || (ds_px[2] == 0 && ds_px[3] == 255)
+	testing.expect(t, lin_now_sharp, "updated sampler should now sample nearest")
+
+	testing.expect(t, ctx.limits.timer_query)
+	prof_scope, psc_ok := oregl.command_create(ctx, oregl.Command_Desc{profile = true})
+	testing.expect(t, psc_ok)
+	defer oregl.command_destroy(ctx, prof_scope)
+	testing.expect(t, oregl.scope_begin(ctx, prof_scope))
+	testing.expect(t, oregl.draw(ctx, ds_cmd, &ds_args))
+	oregl.scope_end(ctx)
+
+	gl.Finish()
+	testing.expect_value(t, oregl.poll_timers(ctx), 0)
+	ds_stats := oregl.command_stats(ctx, ds_cmd)
+	ps_stats := oregl.command_stats(ctx, prof_scope)
+	testing.expect(t, ds_stats.gpu_samples >= 3)
+	testing.expect(t, ds_stats.gpu_time_ns > 0)
+	testing.expect(t, ps_stats.gpu_samples >= 1)
+	testing.expect(t, ps_stats.gpu_time_ns > 0)
+
+	tq, tq_ok := oregl.query_create(ctx, .Time_Elapsed)
+	testing.expect(t, tq_ok)
+	defer oregl.query_destroy(ctx, tq)
+	testing.expect(t, oregl.query_begin(ctx, tq))
+	testing.expect(t, oregl.draw(ctx, ds_cmd, &ds_args))
+	testing.expect(t, oregl.query_end(ctx, tq))
+	gl.Finish()
+	testing.expect(t, oregl.query_result_available(ctx, tq))
+	tq_ns, tq_rok := oregl.query_result_u64(ctx, tq)
+	testing.expect(t, tq_rok && tq_ns > 0)
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

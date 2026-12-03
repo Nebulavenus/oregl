@@ -25,8 +25,12 @@ Mock_Backend_State :: struct {
 	use_program_calls:   int,
 	bind_fbo_calls:      int,
 	bind_vao_calls:      int,
-	bind_texture_calls:  int,
-	uniform_calls:       int,
+	bind_texture_calls:   int,
+	bind_sampler_calls:   int,
+	sampler_param_calls:  int,
+	begin_query_calls:    int,
+	end_query_calls:      int,
+	uniform_calls:        int,
 	draw_arrays_calls:   int,
 	draw_elements_calls: int,
 	draw_instanced_calls: int,
@@ -40,11 +44,16 @@ Mock_Backend_State :: struct {
 	tf_begin_calls:      int,
 	tf_end_calls:        int,
 	vao_create_calls:    int,
-	mock_sync_ready:     bool,
-	mock_query_result:   u32,
-	last_program:        u32,
-	last_fbo:            u32,
-	last_vao:            u32,
+	mock_sync_ready:      bool,
+	mock_query_result:    u32,
+	mock_query_result_u64: u64,
+	mock_query_available: bool,
+	mock_timer_supported: bool,
+	mock_timer_disjoint:  bool,
+	last_program:         u32,
+	last_fbo:             u32,
+	last_vao:             u32,
+	last_sampler:         u32,
 	last_viewport:       Rect,
 	last_draw_mode:      GL_Enum,
 	last_draw_count:     i32,
@@ -70,6 +79,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.next_id = 1
 	state.mock_sync_ready = true
 	state.mock_query_result = 1
+	state.mock_query_result_u64 = 1000
+	state.mock_query_available = true
+	state.mock_timer_supported = true
 	state.enabled_caps = make(map[GL_Enum]bool, 16, allocator)
 
 	return GL_Backend{
@@ -112,6 +124,10 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			return 0
 		},
 		enable_extension = proc(b: ^GL_Backend, name: string) -> bool {
+			s := cast(^Mock_Backend_State)b.data
+			if name == "EXT_disjoint_timer_query_webgl2" {
+				return s.mock_timer_supported
+			}
 			return true
 		},
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
@@ -256,9 +272,19 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				s.live_samplers -= 1
 			}
 		},
-		bind_sampler = proc(b: ^GL_Backend, unit: i32, id: u32) {},
-		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {},
-		sampler_parameter_f = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: f32) {},
+		bind_sampler = proc(b: ^GL_Backend, unit: i32, id: u32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.bind_sampler_calls += 1
+			s.last_sampler = id
+		},
+		sampler_parameter_i = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: i32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.sampler_param_calls += 1
+		},
+		sampler_parameter_f = proc(b: ^GL_Backend, id: u32, pname: GL_Enum, param: f32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.sampler_param_calls += 1
+		},
 
 		create_renderbuffer = proc(b: ^GL_Backend) -> u32 {
 			s := cast(^Mock_Backend_State)b.data
@@ -351,13 +377,25 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				s.live_queries -= 1
 			}
 		},
-		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {},
-		end_query = proc(b: ^GL_Backend, target: GL_Enum) {},
+		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.begin_query_calls += 1
+		},
+		end_query = proc(b: ^GL_Backend, target: GL_Enum) {
+			s := cast(^Mock_Backend_State)b.data
+			s.end_query_calls += 1
+		},
 		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
-			return true
+			return (cast(^Mock_Backend_State)b.data).mock_query_available
 		},
 		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
 			return (cast(^Mock_Backend_State)b.data).mock_query_result
+		},
+		get_query_result_u64 = proc(b: ^GL_Backend, id: u32) -> u64 {
+			return (cast(^Mock_Backend_State)b.data).mock_query_result_u64
+		},
+		is_timer_disjoint = proc(b: ^GL_Backend) -> bool {
+			return (cast(^Mock_Backend_State)b.data).mock_timer_disjoint
 		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {

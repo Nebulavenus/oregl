@@ -394,6 +394,12 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
 			return _wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT))
 		},
+		get_query_result_u64 = proc(b: ^GL_Backend, id: u32) -> u64 {
+			return u64(_wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT)))
+		},
+		is_timer_disjoint = proc(b: ^GL_Backend) -> bool {
+			return webgl.GetParameter(webgl.Enum(GL_GPU_DISJOINT_EXT)) != 0
+		},
 
 		create_vao = proc(b: ^GL_Backend) -> u32 {
 			return u32(webgl.CreateVertexArray())

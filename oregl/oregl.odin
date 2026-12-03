@@ -2,6 +2,7 @@ package oregl
 
 import "base:runtime"
 import "core:strings"
+import "core:time"
 
 Query_Resource :: struct {
 	gl_id:  u32,
@@ -17,18 +18,39 @@ Texture_Unit_Slot :: struct {
 	last_used:  u64,
 }
 
+Pending_Timer_Stat :: struct {
+	cmd:         Command_Handle,
+	start_query: int,
+	end_query:   int,
+	sum_ns:      u64,
+	disjoint:    bool,
+}
+
+GPU_Timer_State :: struct {
+	query_pool:       [dynamic]u32,
+	pending_queries:  [dynamic]u32,
+	pending_stats:    [dynamic]Pending_Timer_Stat,
+	time_sum_buf:     [dynamic]u64,
+	query_ptr_buf:    [dynamic]int,
+	gpu_query_active: bool,
+}
+
 Scope_Frame :: struct {
-	prev_state:      Pipeline_State,
-	prev_program:    int,
-	prev_vao:        VAO_Handle,
-	prev_elements:   Elements_Handle,
-	prev_primitive:  Maybe(Primitive),
-	prev_count:      Maybe(i32),
-	prev_offset:     Maybe(i32),
-	prev_instances:  Maybe(i32),
-	uniform_start:   int,
-	ubo_start:       int,
-	attrib_start:    int,
+	prev_state:          Pipeline_State,
+	prev_program:        int,
+	prev_vao:            VAO_Handle,
+	prev_elements:       Elements_Handle,
+	prev_primitive:      Maybe(Primitive),
+	prev_count:          Maybe(i32),
+	prev_offset:         Maybe(i32),
+	prev_instances:      Maybe(i32),
+	uniform_start:       int,
+	ubo_start:           int,
+	attrib_start:        int,
+	profile_active:      bool,
+	profile_cmd:         Command_Handle,
+	profile_query_start: int,
+	profile_start_tick:  time.Tick,
 }
 
 Context :: struct {
@@ -56,6 +78,8 @@ Context :: struct {
 	texture_units:   [MAX_TEXTURE_UNITS]Texture_Unit_Slot,
 
 	profiling_enabled:   bool,
+	profile_scope_depth: int,
+	timer:               GPU_Timer_State,
 	context_lost:        bool,
 	on_context_lost:     Context_Callback,
 	on_context_restored: Context_Callback,
@@ -147,6 +171,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	ctx.allocator = allocator
 	ctx.backend = backend
 	ctx.pixel_ratio = actual_opts.pixel_ratio
+	ctx.profiling_enabled = actual_opts.profile
 	ctx.scoped_program = -1
 
 	w, h := backend.drawing_buffer_size(&ctx.backend)
@@ -175,6 +200,11 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	ctx.scoped_uniforms = make([dynamic]Uniform_Binding, allocator)
 	ctx.scoped_ubos = make([dynamic]UBO_Binding, allocator)
 	ctx.scoped_attribs = make([dynamic]Attribute_Desc, allocator)
+	ctx.timer.query_pool = make([dynamic]u32, allocator)
+	ctx.timer.pending_queries = make([dynamic]u32, allocator)
+	ctx.timer.pending_stats = make([dynamic]Pending_Timer_Stat, allocator)
+	ctx.timer.time_sum_buf = make([dynamic]u64, allocator)
+	ctx.timer.query_ptr_buf = make([dynamic]int, allocator)
 
 	ctx.empty_vao = ctx.backend.create_vao(&ctx.backend)
 	ctx.scratch_vao = ctx.backend.create_vao(&ctx.backend)
@@ -205,6 +235,7 @@ query_limits :: proc(ctx: ^Context) {
 		max_anisotropy           = 1.0,
 		color_buffer_float       = b.enable_extension(b, "EXT_color_buffer_float"),
 		texture_float_linear     = b.enable_extension(b, "OES_texture_float_linear"),
+		timer_query              = b.enable_extension(b, "EXT_disjoint_timer_query_webgl2"),
 		is_webgl2                = b.kind == .WebGL2,
 	}
 	if b.enable_extension(b, "EXT_texture_filter_anisotropic") {
@@ -336,6 +367,22 @@ destroy :: proc(ctx: ^Context) {
 	pool_destroy(&ctx.elements)
 	pool_destroy(&ctx.buffers)
 
+	for q in ctx.timer.query_pool {
+		if q != 0 {
+			ctx.backend.delete_query(&ctx.backend, q)
+		}
+	}
+	for q in ctx.timer.pending_queries {
+		if q != 0 {
+			ctx.backend.delete_query(&ctx.backend, q)
+		}
+	}
+	delete(ctx.timer.query_pool)
+	delete(ctx.timer.pending_queries)
+	delete(ctx.timer.pending_stats)
+	delete(ctx.timer.time_sum_buf)
+	delete(ctx.timer.query_ptr_buf)
+
 	delete(ctx.scoped_uniforms)
 	delete(ctx.scoped_ubos)
 	delete(ctx.scoped_attribs)
@@ -378,6 +425,7 @@ begin_frame :: proc(ctx: ^Context, dt: f64) {
 			resize(ctx, w, h)
 		}
 	}
+	_ = poll_timers(ctx)
 }
 
 poll :: proc(ctx: ^Context) {
@@ -413,6 +461,7 @@ set_context_callbacks :: proc(ctx: ^Context, on_lost, on_restored: Context_Callb
 
 notify_context_lost :: proc(ctx: ^Context) {
 	ctx.context_lost = true
+	timer_reset_without_delete(ctx)
 	if ctx.backend.kind == .Mock {
 		if ms := mock_state(ctx); ms != nil {
 			ms.live_buffers = 0
@@ -561,6 +610,10 @@ fence_destroy :: proc(ctx: ^Context, id: Sync_Id) {
 }
 
 query_create :: proc(ctx: ^Context, target: Query_Target = .Any_Samples_Passed) -> (Query_Handle, bool) {
+	if target == .Time_Elapsed && !ctx.limits.timer_query {
+		set_error(ctx, "timer queries are not supported by this backend")
+		return {}, false
+	}
 	gl_id := ctx.backend.create_query(&ctx.backend)
 	if gl_id == 0 {
 		set_error(ctx, "failed to create GL query")
@@ -580,6 +633,12 @@ query_begin :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
 	if !ok || res.active {
 		return false
 	}
+	if res.target == .Time_Elapsed {
+		if !ctx.limits.timer_query || ctx.timer.gpu_query_active {
+			return false
+		}
+		ctx.timer.gpu_query_active = true
+	}
 	ctx.backend.begin_query(&ctx.backend, query_target_to_gl(res.target), res.gl_id)
 	res.active = true
 	return true
@@ -592,6 +651,9 @@ query_end :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
 	}
 	ctx.backend.end_query(&ctx.backend, query_target_to_gl(res.target))
 	res.active = false
+	if res.target == .Time_Elapsed {
+		ctx.timer.gpu_query_active = false
+	}
 	return true
 }
 
@@ -611,10 +673,21 @@ query_result :: proc(ctx: ^Context, handle: Query_Handle) -> (u32, bool) {
 	return ctx.backend.get_query_result(&ctx.backend, res.gl_id), true
 }
 
+query_result_u64 :: proc(ctx: ^Context, handle: Query_Handle) -> (u64, bool) {
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok || res.active {
+		return 0, false
+	}
+	return ctx.backend.get_query_result_u64(&ctx.backend, res.gl_id), true
+}
+
 query_destroy :: proc(ctx: ^Context, handle: Query_Handle) {
 	res, ok := pool_free(&ctx.queries, Handle(handle))
 	if !ok {
 		return
+	}
+	if res.active && res.target == .Time_Elapsed {
+		ctx.timer.gpu_query_active = false
 	}
 	if res.gl_id != 0 {
 		ctx.backend.delete_query(&ctx.backend, res.gl_id)
@@ -622,7 +695,136 @@ query_destroy :: proc(ctx: ^Context, handle: Query_Handle) {
 	ctx.stats.query_count -= 1
 }
 
+timer_reset_without_delete :: proc(ctx: ^Context) {
+	runtime.clear_dynamic_array(&ctx.timer.query_pool)
+	runtime.clear_dynamic_array(&ctx.timer.pending_queries)
+	runtime.clear_dynamic_array(&ctx.timer.pending_stats)
+	ctx.timer.gpu_query_active = false
+}
+
+timer_alloc_query :: proc(ctx: ^Context) -> u32 {
+	if len(ctx.timer.query_pool) > 0 {
+		return pop(&ctx.timer.query_pool)
+	}
+	return ctx.backend.create_query(&ctx.backend)
+}
+
+timer_begin_gpu :: proc(ctx: ^Context) -> (u32, bool) {
+	if !ctx.limits.timer_query || ctx.timer.gpu_query_active || ctx.context_lost {
+		return 0, false
+	}
+	q := timer_alloc_query(ctx)
+	if q == 0 {
+		return 0, false
+	}
+	ctx.backend.begin_query(&ctx.backend, GL_TIME_ELAPSED, q)
+	ctx.timer.gpu_query_active = true
+	return q, true
+}
+
+timer_end_gpu :: proc(ctx: ^Context, q: u32, handle: Command_Handle, credit_cmd: bool) {
+	if q == 0 || !ctx.timer.gpu_query_active {
+		return
+	}
+	ctx.backend.end_query(&ctx.backend, GL_TIME_ELAPSED)
+	ctx.timer.gpu_query_active = false
+	idx := len(ctx.timer.pending_queries)
+	append(&ctx.timer.pending_queries, q)
+	if credit_cmd {
+		append(&ctx.timer.pending_stats, Pending_Timer_Stat{
+			cmd         = handle,
+			start_query = idx,
+			end_query   = idx + 1,
+		})
+	}
+}
+
+timer_push_scope_stat :: proc(ctx: ^Context, handle: Command_Handle, start_query, end_query: int) {
+	if end_query <= start_query {
+		return
+	}
+	append(&ctx.timer.pending_stats, Pending_Timer_Stat{
+		cmd         = handle,
+		start_query = start_query,
+		end_query   = end_query,
+	})
+}
+
+pending_timer_queries :: proc(ctx: ^Context) -> int {
+	return len(ctx.timer.pending_queries)
+}
+
+poll_timers :: proc(ctx: ^Context) -> int {
+	if ctx.context_lost {
+		return 0
+	}
+	t := &ctx.timer
+	n := len(t.pending_queries)
+	if n == 0 {
+		if len(t.pending_stats) > 0 {
+			runtime.clear_dynamic_array(&t.pending_stats)
+		}
+		return 0
+	}
+
+	b := &ctx.backend
+	disjoint := ctx.limits.timer_query && b.is_timer_disjoint(b)
+
+	runtime.resize_dynamic_array(&t.time_sum_buf, n + 1)
+	runtime.resize_dynamic_array(&t.query_ptr_buf, n + 1)
+	t.time_sum_buf[0] = 0
+	t.query_ptr_buf[0] = 0
+
+	query_time: u64 = 0
+	ptr := 0
+	for i in 0 ..< n {
+		q := t.pending_queries[i]
+		if b.get_query_result_available(b, q) {
+			ns := b.get_query_result_u64(b, q)
+			if !disjoint {
+				query_time += ns
+			}
+			append(&t.query_pool, q)
+		} else {
+			t.pending_queries[ptr] = q
+			ptr += 1
+		}
+		t.time_sum_buf[i + 1] = query_time
+		t.query_ptr_buf[i + 1] = ptr
+	}
+	runtime.resize_dynamic_array(&t.pending_queries, ptr)
+
+	s_ptr := 0
+	for i in 0 ..< len(t.pending_stats) {
+		ps := t.pending_stats[i]
+		start := ps.start_query
+		end := ps.end_query
+		if disjoint {
+			ps.disjoint = true
+		}
+		ps.sum_ns += t.time_sum_buf[end] - t.time_sum_buf[start]
+		start_ptr := t.query_ptr_buf[start]
+		end_ptr := t.query_ptr_buf[end]
+		if end_ptr == start_ptr {
+			if !ps.disjoint {
+				if cmd, ok := pool_get(&ctx.commands, Handle(ps.cmd)); ok {
+					cmd.stats.gpu_time_ns += ps.sum_ns
+					cmd.stats.gpu_samples += 1
+				}
+			}
+		} else {
+			ps.start_query = start_ptr
+			ps.end_query = end_ptr
+			t.pending_stats[s_ptr] = ps
+			s_ptr += 1
+		}
+	}
+	runtime.resize_dynamic_array(&t.pending_stats, s_ptr)
+	return len(t.pending_queries)
+}
+
 restore_queries :: proc(ctx: ^Context) {
+	timer_reset_without_delete(ctx)
 	b := &ctx.backend
 	for &slot in ctx.queries.slots {
 		if !slot.alive {
