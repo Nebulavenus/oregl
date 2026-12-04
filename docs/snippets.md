@@ -1,0 +1,556 @@
+# `oregl` API Snippets Cookbook
+
+Practical, copy-pasteable Odin snippets mirroring every section of [`docs/api_reference.md`](api_reference.md) 1:1.
+
+---
+
+## 1. Context, Frame, Clear, Readback & Blit
+
+### Initialize, Resize, Frame Loop & Teardown
+
+```odin
+ctx, ok := oregl.init(oregl.Init_Options{
+    backend = .OpenGL, // or .WebGL2 (with canvas_id = "glCanvas"), or .Mock
+    width   = 1280,
+    height  = 720,
+    profile = true,
+})
+if !ok { return }
+defer oregl.destroy(ctx)
+
+// On window or canvas resize:
+oregl.resize(ctx, new_w, new_h)
+
+// Start of each frame:
+oregl.begin_frame(ctx, dt)
+
+// Query active viewport / target dimensions & extensions:
+vp := oregl.current_viewport(ctx)
+fb_w, fb_h := oregl.current_framebuffer_size(ctx)
+has_aniso := ctx.limits.max_anisotropy > 1.0
+has_ext := oregl.has_extension(ctx, "EXT_color_buffer_float")
+
+// Re-sync cached GL state if external GL code ran:
+oregl.refresh(ctx)
+
+// Drain async timers / check GL error:
+oregl.poll(ctx)
+gl_err := oregl.get_error(ctx)
+```
+
+### Context-Loss Callbacks (WebGL2)
+
+```odin
+on_lost :: proc(ctx: ^oregl.Context, user_data: rawptr) {
+    // Pause dynamic GPU work while context is lost
+}
+on_restored :: proc(ctx: ^oregl.Context, user_data: rawptr) {
+    // Re-seed dynamic FBOs / ping-pong targets after oregl restores static resources
+}
+
+oregl.set_context_callbacks(ctx, on_lost, on_restored, my_state_ptr)
+// Wire browser events to:
+//   oregl.notify_context_lost(ctx)
+//   oregl.notify_context_restored(ctx)
+```
+
+### Clearing Buffers & MRT Attachments
+
+```odin
+// Clear default framebuffer (or pass framebuffer = my_fbo):
+oregl.clear(ctx, oregl.Clear_Options{
+    color   = [4]f32{0.06, 0.07, 0.10, 1.0},
+    depth   = f32(1.0),
+    stencil = i32(0),
+})
+
+// Clear individual MRT attachments (float / signed int / unsigned int):
+oregl.clear_color_attachment_f32(ctx, gbuf_fbo, 0, {0, 0, 0, 0})
+oregl.clear_color_attachment_i32(ctx, id_fbo,   1, {-1, 0, 0, 0})
+oregl.clear_color_attachment_u32(ctx, mask_fbo, 2, {0, 0, 0, 0})
+
+// Clear depth + stencil only:
+oregl.clear_depth_stencil(ctx, gbuf_fbo, 1.0, 0)
+
+// Hint driver to discard transient depth/stencil at pass end:
+oregl.framebuffer_invalidate(ctx, gbuf_fbo, color = false, depth = true, stencil = true)
+```
+
+### Synchronous Pixel Readback & Framebuffer Blit
+
+```odin
+// Read a 4x4 float region from an FBO color attachment:
+pixels: [4 * 4 * 4]f32
+ok := oregl.read_pixels(ctx, oregl.Read_Options{
+    x           = 0,
+    y           = 0,
+    width       = 4,
+    height      = 4,
+    framebuffer = hdr_fbo,
+    attachment  = 0,
+    format      = .RGBA32F,
+}, slice.to_bytes(pixels[:]))
+
+// Blit (or MSAA-resolve) from src_fbo into dst_fbo (Framebuffer_Handle{} = screen):
+_ = oregl.blit_framebuffer(ctx, oregl.Blit_Options{
+    src_fbo = msaa_fbo,
+    dst_fbo = oregl.Framebuffer_Handle{},
+    color   = true,
+    filter  = .Linear,
+})
+```
+
+---
+
+## 2. Buffers, Elements & Transient Ring
+
+### Vertex, Uniform & Copy Buffers
+
+```odin
+Vertex :: struct { pos: [3]f32, uv: [2]f32 }
+
+// Create & upload typed slice (persistent = true keeps CPU shadow copy for WebGL2 restore):
+vbo, _ := oregl.buffer_create_slice(ctx, verts[:], .Array, .Static_Draw, persistent = true)
+defer oregl.buffer_destroy(ctx, vbo)
+
+// Full reallocation or partial in-place update:
+_ = oregl.buffer_update_slice(ctx, vbo, new_verts[:])
+_ = oregl.buffer_subdata_slice(ctx, vbo, updated_slice[:], byte_offset = 0)
+
+// Empty dynamic UBO + per-frame upload:
+ubo, _ := oregl.buffer_create(ctx, oregl.Buffer_Desc{
+    target = .Uniform,
+    usage  = .Dynamic_Draw,
+    size   = size_of(Camera_UBO),
+})
+_ = oregl.buffer_subdata(ctx, ubo, slice.bytes_from_ptr(&cam_data, size_of(Camera_UBO)))
+
+// GPU-to-GPU buffer copy and CPU readback:
+_ = oregl.buffer_copy(ctx, src_buf, dst_buf, src_offset = 0, dst_offset = 0, size = byte_len)
+_ = oregl.buffer_read(ctx, dst_buf, cpu_dst_bytes, src_offset = 0)
+n_bytes := oregl.buffer_size(ctx, vbo)
+```
+
+### Index Buffers (`Elements_Handle`)
+
+```odin
+indices := [6]u16{0, 1, 2, 0, 2, 3}
+ebo, _ := oregl.elements_create_u16(ctx, indices[:], .Triangles, .Static_Draw, persistent = true)
+defer oregl.elements_destroy(ctx, ebo)
+
+// Update indices or sub-range later:
+_ = oregl.elements_update_slice(ctx, ebo, new_indices[:])
+_ = oregl.elements_subdata_slice(ctx, ebo, patch_indices[:], byte_offset = 0)
+idx_count := oregl.elements_count(ctx, ebo)
+```
+
+### Per-Frame Streaming Ring (`Transient_Buffer`)
+
+```odin
+ring, _ := oregl.transient_buffer_create(ctx, 128 * 1024, .Array)
+defer oregl.transient_destroy(ctx, &ring)
+
+// Once per frame before allocating:
+oregl.transient_reset(ctx, &ring)
+
+if buf, byte_off, ok := oregl.transient_alloc_slice(ctx, &ring, quads[:n], align = 16); ok {
+    attrs := [1]oregl.Attribute_Desc{
+        {location = 0, buffer = buf, size = 4, type = .F32, stride = size_of(Quad_Vert), offset = byte_off},
+    }
+    args := oregl.Draw_Args{attributes = attrs[:], count = i32(n)}
+    _ = oregl.draw(ctx, quad_cmd, &args)
+}
+```
+
+---
+
+## 3. Vertex Array Objects (`VAO_Handle`)
+
+```odin
+attrs := [5]oregl.Attribute_Desc{
+    // Interleaved float attributes:
+    {location = 0, buffer = mesh_vbo, size = 3, type = .F32, stride = size_of(Mesh_Vert), offset = offset_of(Mesh_Vert, pos)},
+    // True integer attribute (glVertexAttribIPointer -> in uvec4 a_joints):
+    {location = 1, buffer = mesh_vbo, size = 4, type = .U16, integer = true, stride = size_of(Mesh_Vert), offset = offset_of(Mesh_Vert, joints)},
+    // Constant vertex attribute (re-applied automatically on every VAO bind):
+    {location = 2, constant = [4]f32{1, 1, 1, 1}},
+    // Per-instance mat4 attribute (auto-expands across locations 3, 4, 5, 6):
+    {location = 3, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(matrix[4, 4]f32), divisor = 1, matrix_cols = 4},
+    // Per-instance tint color:
+    {location = 7, buffer = tint_vbo, size = 4, type = .F32, stride = size_of([4]f32), divisor = 1},
+}
+
+vao, _ := oregl.vao_create(ctx, oregl.VAO_Desc{
+    attributes = attrs[:],
+    elements   = ebo,
+})
+defer oregl.vao_destroy(ctx, vao)
+
+// Reconfigure an existing VAO handle in place without rebuilding commands:
+_ = oregl.vao_update(ctx, vao, oregl.VAO_Desc{attributes = new_attrs[:], elements = new_ebo})
+```
+
+---
+
+## 4. Textures & Samplers
+
+### 2D, Cube, 2D-Array & 3D Textures
+
+```odin
+// 2D mipmapped texture with flip_y and context-loss persistence:
+albedo, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
+    width      = 512,
+    height     = 512,
+    format     = .SRGB8_Alpha8,
+    min_filter = .Linear_Mipmap_Linear,
+    mag_filter = .Linear,
+    wrap_s     = .Repeat,
+    wrap_t     = .Repeat,
+    anisotropy = 8.0,
+    mipmap     = true,
+    flip_y     = true,
+    persistent = true,
+    data       = rgba_bytes,
+})
+defer oregl.texture_destroy(ctx, albedo)
+
+// Cubemap:
+sky_cube, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
+    target     = .Tex_Cube,
+    width      = 256,
+    height     = 256,
+    format     = .RGBA8,
+    min_filter = .Linear,
+    mag_filter = .Linear,
+    wrap_s     = .Clamp_To_Edge,
+    wrap_t     = .Clamp_To_Edge,
+    cube_faces = {px, nx, py, ny, pz, nz},
+})
+
+// 3D integer lookup grid (e.g., clustered light grid):
+grid_3d, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
+    target     = .Tex_3D,
+    width      = 16,
+    height     = 8,
+    depth      = 16,
+    format     = .RGBA8UI,
+    min_filter = .Nearest,
+    mag_filter = .Nearest,
+    wrap_s     = .Clamp_To_Edge,
+    wrap_t     = .Clamp_To_Edge,
+    wrap_r     = .Clamp_To_Edge,
+    data       = slice.to_bytes(grid_cells[:]),
+})
+```
+
+### Subimage, PBO Unpack, Framebuffer Copy & Resize
+
+```odin
+// CPU partial upload:
+_ = oregl.texture_subimage(ctx, albedo, patch_bytes, x = 32, y = 32, w = 64, h = 64)
+
+// GPU-to-texture upload from a PIXEL_UNPACK_BUFFER:
+_ = oregl.texture_subimage_from_buffer(ctx, albedo, unpack_pbo, byte_offset = 0, x = 0, y = 0, w = 512, h = 512)
+
+// Copy directly from an FBO (supports 2D, Cube face, or 3D/2D-Array dst_z slice):
+_ = oregl.texture_copy_from_framebuffer(ctx, tex_2d, src_fbo = my_fbo, src_x = 0, src_y = 0, w = 256, h = 256)
+_ = oregl.texture_copy_from_framebuffer(ctx, tex_3d, src_fbo = my_fbo, w = 64, h = 64, dst_z = slice_idx)
+
+// Resize & regenerate mipmaps:
+_ = oregl.texture_resize(ctx, dynamic_tex, 1024, 1024)
+_ = oregl.texture_generate_mipmaps(ctx, albedo)
+tw, th, td := oregl.texture_dimensions(ctx, grid_3d)
+```
+
+### Hardware Sampler Objects (incl. Shadow PCF Compare)
+
+```odin
+shadow_sampler, _ := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+    min_filter   = .Linear,
+    mag_filter   = .Linear,
+    wrap_s       = .Clamp_To_Edge,
+    wrap_t       = .Clamp_To_Edge,
+    compare_mode = true,
+    compare_func = .Lequal,
+})
+defer oregl.sampler_destroy(ctx, shadow_sampler)
+
+// Bind sampler alongside texture in any Uniform_Binding:
+u := [1]oregl.Uniform_Binding{
+    {name = "u_shadow_map", value = shadow_depth_tex, sampler = shadow_sampler},
+}
+```
+
+---
+
+## 5. Renderbuffers & Framebuffers
+
+### Mixed-Format MRT + Shared Depth Renderbuffer
+
+```odin
+fmts := [3]oregl.Texture_Format{.RGBA32F, .RGBA16F, .RGBA8}
+gbuf, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width         = w,
+    height        = h,
+    color_formats = fmts[:],
+    color_filter  = .Nearest,
+    color_wrap    = .Clamp_To_Edge,
+    depth         = true,
+    depth_format  = .Depth24,
+})
+defer oregl.framebuffer_destroy(ctx, gbuf)
+
+pos_tex   := oregl.framebuffer_color_texture(ctx, gbuf, 0)
+norm_tex  := oregl.framebuffer_color_texture(ctx, gbuf, 1)
+depth_rb  := oregl.framebuffer_depth_renderbuffer(ctx, gbuf)
+
+// Forward pass sharing the exact same depth renderbuffer:
+fwd_fbo, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width            = w,
+    height           = h,
+    color_format     = .RGBA16F,
+    depth_attachment = {renderbuffer = depth_rb},
+})
+
+// Resize both cleanly when resolution changes:
+_ = oregl.framebuffer_resize(ctx, gbuf, new_w, new_h)
+_ = oregl.framebuffer_resize(ctx, fwd_fbo, new_w, new_h)
+```
+
+### Depth-Texture Shadow Map & Cubemap Framebuffer
+
+```odin
+shadow_fbo, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width         = 1024,
+    height        = 1024,
+    no_color      = true,
+    depth         = true,
+    depth_texture = true,
+    depth_format  = .Depth24,
+})
+shadow_tex := oregl.framebuffer_depth_texture(ctx, shadow_fbo)
+
+cube_fbo, _ := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{
+    radius       = 256,
+    color_format = .RGBA16F,
+    depth        = true,
+})
+defer oregl.framebuffer_cube_destroy(ctx, cube_fbo)
+
+oregl.framebuffer_cube_clear(ctx, cube_fbo, oregl.Clear_Options{
+    color = [4]f32{0, 0, 0, 1},
+    depth = f32(1.0),
+})
+for face in 0 ..< 6 {
+    face_fb := oregl.framebuffer_cube_face(ctx, cube_fbo, face)
+    args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = face_fb}}
+    _ = oregl.draw(ctx, scene_cmd, &args)
+}
+env_tex := oregl.framebuffer_cube_color_texture(ctx, cube_fbo, 0)
+```
+
+---
+
+## 6. Commands, Scopes & State
+
+### Command Creation (`defines`, `attrib_locations`, `State_Overrides`)
+
+```odin
+defs := [1]oregl.Shader_Define{{name = "ENABLE_FOG", value = "1"}}
+locs := [2]oregl.Attrib_Location_Binding{{name = "a_pos", location = 0}, {name = "a_uv", location = 1}}
+
+cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert             = VERT_SRC,
+    frag             = FRAG_SRC,
+    defines          = defs[:],
+    attrib_locations = locs[:],
+    vao              = mesh_vao,
+    ubos             = {{block_name = "CameraBlock", buffer = cam_ubo}},
+    uniforms         = {{name = "u_albedo", value = albedo_tex}},
+    state = oregl.State_Overrides{
+        depth = oregl.depth_state(enable = true, mask = true, func = .Less),
+        cull  = oregl.cull_state(enable = true, face = .Back),
+        blend = oregl.blend_disabled(),
+    },
+    profile = true,
+})
+defer oregl.command_destroy(ctx, cmd)
+
+// Single draw with per-draw uniform override:
+u := [1]oregl.Uniform_Binding{{name = "u_model", value = model_mat}}
+args := oregl.Draw_Args{uniforms = u[:]}
+_ = oregl.draw(ctx, cmd, &args)
+```
+
+### Invariant-Hoisted Batching (`draw_batch` / `draw_batch_count`)
+
+```odin
+batch: [64]oregl.Draw_Args
+u_store: [64][1]oregl.Uniform_Binding
+for i in 0 ..< 64 {
+    u_store[i][0] = {name = "u_model", value = transforms[i]}
+    batch[i] = oregl.Draw_Args{uniforms = u_store[i][:]}
+}
+_ = oregl.draw_batch(ctx, cmd, batch[:])
+
+// Or N identical draws:
+_ = oregl.draw_batch_count(ctx, particle_cmd, 4)
+```
+
+### Scopes, `draw_scoped` & Single-Stage Shader Composition
+
+```odin
+// Parent scope supplies shared fragment shader, FBO, UBO, and raster state:
+pass_scope, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    frag  = SHARED_GBUFFER_FRAG,
+    ubos  = {{block_name = "CameraBlock", buffer = cam_ubo}},
+    state = oregl.State_Overrides{
+        framebuffer = gbuf,
+        depth       = oregl.depth_state(enable = true, mask = true),
+    },
+})
+
+// Child command supplies only the vertex stage + VAO:
+static_cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert = STATIC_MESH_VERT,
+    vao  = static_vao,
+})
+
+if oregl.scope_begin(ctx, pass_scope) {
+    defer oregl.scope_end(ctx)
+    _ = oregl.draw(ctx, static_cmd)
+    _ = oregl.draw_scoped(ctx, &extra_args) // if scope also provided vert
+}
+```
+
+---
+
+## 7. GPGPU Primitives
+
+### 2D / MRT `Ping_Pong` + `Compute_Pass`
+
+```odin
+pp, _ := oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{
+    width = 256, height = 256, format = .RGBA32F, filter = .Nearest, wrap = .Repeat,
+})
+defer oregl.ping_pong_destroy(ctx, &pp)
+
+_ = oregl.ping_pong_upload_slice(ctx, &pp, init_data[:])
+
+pass, _ := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = SIM_FRAG})
+defer oregl.compute_pass_destroy(ctx, &pass)
+
+// Single-target step (binds read texture to "u_state", renders to write FBO, swaps):
+_ = oregl.compute_pass_step(ctx, pass, &pp, "u_state", extra_uniforms[:])
+
+// Or MRT step:
+mrt_names := [2]string{"u_vel", "u_pressure"}
+_ = oregl.compute_pass_step_mrt(ctx, mrt_pass, &mrt_pp, mrt_names[:], extra_uniforms[:])
+
+result_tex := oregl.ping_pong_read_texture(ctx, &pp)
+```
+
+### 3D Volumetric `Ping_Pong_3D`
+
+```odin
+pp3d, _ := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{
+    width = 32, height = 32, depth = 32, target = .Tex_3D, format = .RGBA16F, filter = .Linear, wrap = .Clamp_To_Edge,
+})
+defer oregl.ping_pong_3d_destroy(ctx, &pp3d)
+
+_ = oregl.compute_pass_step_3d(ctx, pass3d, &pp3d, "u_state", "u_layer", extra_uniforms[:])
+vol_tex := oregl.ping_pong_3d_read_texture(&pp3d)
+```
+
+### `Reduction_Pyramid`
+
+```odin
+red, _ := oregl.reduction_create(ctx, 256, 256, op = .Sum, format = .RGBA32F)
+defer oregl.reduction_destroy(ctx, &red)
+
+sum_rgba, ok := oregl.reduction_run(ctx, &red, result_tex)
+```
+
+### `TF_Ping_Pong` (Interleaved & Separate SOA)
+
+```odin
+tf, _ := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+    vert           = PARTICLE_TF_VERT,
+    varyings       = {"v_pos", "v_vel"},
+    attributes     = particle_attrs[:],
+    element_count  = 1024,
+    element_stride = size_of(Particle),
+    initial_data   = slice.to_bytes(init_particles[:]),
+    mode           = .Interleaved, // or .Separate with separate_strides + separate_initial_data
+})
+defer oregl.tf_ping_pong_destroy(ctx, &tf)
+
+_ = oregl.tf_ping_pong_step(ctx, &tf, step_uniforms[:])
+latest_vbo := oregl.tf_ping_pong_read_buffer(&tf)
+latest_vao := oregl.tf_ping_pong_read_vao(&tf)
+```
+
+### Non-Blocking `Async_Readback`
+
+```odin
+rb, _ := oregl.async_readback_create(ctx, 64, 64, .RGBA32F)
+defer oregl.async_readback_destroy(ctx, &rb)
+
+// Each frame:
+if oregl.async_readback_poll(ctx, &rb, dst_bytes) {
+    // Previous frame's pixels are ready in dst_bytes with zero stall
+}
+_ = oregl.async_readback_begin(ctx, &rb, sim_fbo, attachment = 0)
+```
+
+---
+
+## 8. Fence Sync, Queries & Timers
+
+### `Fence_Sync`
+
+```odin
+fence := oregl.fence_create(ctx)
+defer oregl.fence_destroy(ctx, fence)
+
+// Non-blocking poll (required on WebGL2, safe on Desktop GL):
+if oregl.fence_is_signaled(ctx, fence) {
+    // GPU has passed fence point
+}
+
+// Desktop GL blocking wait (non-blocking poll on WebGL2):
+done := oregl.fence_wait(ctx, fence, timeout_ns = 10_000_000)
+```
+
+### Hardware Queries (`Query_Handle`)
+
+```odin
+q, _ := oregl.query_create(ctx, .Any_Samples_Passed) // or .Transform_Feedback_Primitives_Written, .Time_Elapsed
+defer oregl.query_destroy(ctx, q)
+
+if oregl.query_begin(ctx, q) {
+    _ = oregl.draw(ctx, occluder_cmd)
+    _ = oregl.query_end(ctx, q)
+}
+
+// Next frame (non-blocking):
+if oregl.query_result_available(ctx, q) {
+    if val, ok := oregl.query_result(ctx, q); ok {
+        // val > 0 means samples passed (use query_result_u64 for 64-bit Time_Elapsed)
+    }
+}
+```
+
+### Per-Command GPU + CPU Profiling
+
+```odin
+oregl.set_profiling(ctx, true)
+
+// End of frame:
+_ = oregl.poll_timers(ctx)
+st := oregl.command_stats(ctx, cmd)
+if st.gpu_samples > 0 {
+    avg_gpu_ms := f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6
+}
+oregl.command_reset_stats(ctx, cmd)
+```

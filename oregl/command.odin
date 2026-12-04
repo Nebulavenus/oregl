@@ -941,6 +941,15 @@ bind_geometry_for_draw :: proc(
 		}
 	} else {
 		bind_vao_cached(ctx, ctx.empty_vao)
+		ebo_gl: u32 = 0
+		if active_elements.id != 0 {
+			el_res, eok := pool_get(&ctx.elements, Handle(active_elements))
+			if !eok {
+				return {}, {}, false
+			}
+			ebo_gl = el_res.gl_id
+		}
+		ctx.backend.bind_buffer(&ctx.backend, GL_ELEMENT_ARRAY_BUFFER, ebo_gl)
 	}
 
 	return active_vao, active_elements, true

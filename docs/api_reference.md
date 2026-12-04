@@ -2,6 +2,8 @@
 
 Concise reference of the public surface of `package oregl`. Every resource uses generational handles (`{id, gen}`) and reports failures via explicit `bool` returns plus diagnostics on `ctx.last_error`.
 
+For copy-pasteable Odin usage examples matching every section below 1:1, see **[`docs/snippets.md`](snippets.md)**.
+
 ---
 
 ## 1. Context, Frame & Utilities (`oregl/oregl.odin`)

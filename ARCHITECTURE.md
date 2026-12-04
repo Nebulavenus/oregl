@@ -36,7 +36,9 @@ oregl/
 │   ├── getting_started.md     # Cross-platform setup & core tutorials
 │   ├── commands_and_state.md  # Commands, scopes, draw_batch, FBOs, profiling & Mock testing
 │   ├── gpgpu_tutorial.md      # Ping_Pong, Ping_Pong_3D, Reductions, TF & Async_Readback
+│   ├── modern_rendering.md    # PVP, ubershaders, pseudo-bindless, visibility buffer, CSM & TBDR
 │   ├── api_reference.md       # Complete `package oregl` public API reference
+│   ├── snippets.md            # Copy-pasteable Odin snippets mirroring `api_reference.md`
 │   ├── gpgpu_readback.md      # Pixel readback & PBO repacking deep dive
 │   ├── limitations.md         # SDK bugs, audit log & regl parity notes
 │   └── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits

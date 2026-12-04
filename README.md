@@ -151,7 +151,9 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 - **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, triangles, indexed meshes, textures/samplers, UBOs, portable GLSL, resize, and context-loss recovery.
 - **[Commands, State & Scopes](docs/commands_and_state.md)** — `State_Overrides`, nested scopes, `draw_batch`, instancing, `Transient_Buffer`, MRT/MSAA/Cube framebuffers, profiling, and Mock unit testing.
 - **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid`, `TF_Ping_Pong` (Interleaved & SOA), and `Async_Readback`.
+- **[Modern Rendering Patterns](docs/modern_rendering.md)** — Programmable Vertex Pulling (PVP), ubershaders & single-stage scoping, pseudo-bindless `Tex_2D_Array`, Visibility Buffers, CSM hardware PCF, occlusion culling, and TBDR invalidation.
 - **[API Reference](docs/api_reference.md)** — Concise reference of all `package oregl` types, descriptors, and procedures.
+- **[API Snippets Cookbook](docs/snippets.md)** — Copy-pasteable Odin usage examples mirroring every section of `api_reference.md`.
 
 ### Architecture & Platform Reference
 - **[Architecture](ARCHITECTURE.md)** — Module breakdown, backend vtable, handle pool, state diffing, and coding conventions.

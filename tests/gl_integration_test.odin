@@ -1269,5 +1269,60 @@ void main() {
 	testing.expect(t, fsfb_ok)
 	defer oregl.framebuffer_destroy(ctx, fwd_shared_fb)
 
+	pvp_verts := [4][4]f32{
+		{-1.0, -1.0, 0.0, 1.0},
+		{ 1.0, -1.0, 0.0, 1.0},
+		{ 1.0,  1.0, 0.0, 1.0},
+		{-1.0,  1.0, 0.0, 1.0},
+	}
+	pvp_tex, pvp_tok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target     = .Tex_2D,
+		format     = .RGBA32F,
+		width      = 4,
+		height     = 1,
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
+		data       = slice.to_bytes(pvp_verts[:]),
+	})
+	testing.expect(t, pvp_tok)
+	defer oregl.texture_destroy(ctx, pvp_tex)
+	pvp_indices := [6]u16{0, 1, 2, 0, 2, 3}
+	pvp_ebo, pvp_eok := oregl.elements_create_u16(ctx, pvp_indices[:])
+	testing.expect(t, pvp_eok)
+	defer oregl.elements_destroy(ctx, pvp_ebo)
+	PVP_VERT :: `#version 300 es
+precision highp float;
+uniform sampler2D u_vpool;
+void main() {
+	vec4 v = texelFetch(u_vpool, ivec2(gl_VertexID, 0), 0);
+	gl_Position = vec4(v.xy, 0.0, 1.0);
+}
+`
+	PVP_FRAG :: `#version 300 es
+precision highp float;
+out vec4 out_col;
+void main() {
+	out_col = vec4(0.0, 1.0, 0.0, 1.0);
+}
+`
+	pvp_cmd, pvp_cok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert     = PVP_VERT,
+		frag     = PVP_FRAG,
+		uniforms = {{name = "u_vpool", value = pvp_tex}},
+		state    = oregl.State_Overrides{
+			framebuffer = arr_dst_fb,
+			depth       = oregl.depth_state(enable = false, mask = false),
+			cull        = oregl.cull_state(enable = false),
+		},
+	})
+	testing.expect(t, pvp_cok)
+	defer oregl.command_destroy(ctx, pvp_cmd)
+	oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{0, 0, 0, 1}, framebuffer = arr_dst_fb})
+	pvp_args := oregl.Draw_Args{elements = pvp_ebo}
+	testing.expect(t, oregl.draw(ctx, pvp_cmd, &pvp_args))
+	pvp_px: [6 * 6 * 4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 6, height = 6, framebuffer = arr_dst_fb, format = .RGBA8}, pvp_px[:]))
+	testing.expect(t, pvp_px[0] == 0 && pvp_px[1] == 255 && pvp_px[2] == 0 && pvp_px[3] == 255)
+
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

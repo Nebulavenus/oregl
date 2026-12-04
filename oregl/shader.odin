@@ -64,7 +64,7 @@ prepare_shader_source :: proc(
 		} else {
 			strings.write_string(&b, "#version 300 es\n")
 			write_shader_defines(&b, defines)
-			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\n")
+			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\nprecision highp sampler2DArrayShadow;\n")
 			strings.write_string(&b, src)
 		}
 		return strings.to_string(b)

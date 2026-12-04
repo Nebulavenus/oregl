@@ -94,6 +94,10 @@ test_shader_dedup_adaptation_and_errors :: proc(t: ^testing.T) {
 	defer delete(adapted_wgl)
 	testing.expect(t, strings.has_prefix(adapted_wgl, "#version 300 es"), "WebGL2 should keep 300 es header")
 
+	versionless_wgl := oregl.prepare_shader_source("void main() {}", .WebGL2, context.allocator)
+	defer delete(versionless_wgl)
+	testing.expect(t, strings.contains(versionless_wgl, "precision highp sampler2DArrayShadow;"), "WebGL2 preamble should include sampler2DArrayShadow")
+
 	cmd1, ok1 := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, count = 3})
 	cmd2, ok2 := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, count = 3})
 	testing.expect(t, ok1 && ok2)
@@ -1207,6 +1211,21 @@ test_goal_extended_features_mock :: proc(t: ^testing.T) {
 	oregl.framebuffer_destroy(ctx, fwd_fb)
 	oregl.texture_destroy(ctx, u16_grid)
 	oregl.texture_destroy(ctx, u8_grid)
+
+	pvp_idx := [3]u16{0, 1, 2}
+	pvp_ebo, pvp_ebo_ok := oregl.elements_create_u16(ctx, pvp_idx[:])
+	testing.expect(t, pvp_ebo_ok)
+	pvp_cmd, pvp_cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert = MOCK_VERT,
+		frag = MOCK_FRAG,
+	})
+	testing.expect(t, pvp_cmd_ok)
+	pvp_args := oregl.Draw_Args{elements = pvp_ebo}
+	testing.expect(t, oregl.draw(ctx, pvp_cmd, &pvp_args))
+	pvp_batch := [2]oregl.Draw_Args{{elements = pvp_ebo}, {count = 3}}
+	testing.expect(t, oregl.draw_batch(ctx, pvp_cmd, pvp_batch[:]))
+	oregl.command_destroy(ctx, pvp_cmd)
+	oregl.elements_destroy(ctx, pvp_ebo)
 
 	oregl.framebuffer_cube_destroy(ctx, cube)
 	oregl.renderbuffer_destroy(ctx, rb)
