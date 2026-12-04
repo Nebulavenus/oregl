@@ -100,8 +100,8 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle)
 texture_create                :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool)
 texture_update                :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc) -> bool
 texture_subimage              :: proc(ctx: ^Context, handle: Texture_Handle, data: []byte, x, y, w, h, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
-texture_subimage_from_buffer  :: proc(ctx: ^Context, handle: Texture_Handle, buf: Buffer_Handle, byte_offset: uintptr = 0, x, y, w, h, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
-texture_copy_from_framebuffer :: proc(ctx: ^Context, handle: Texture_Handle, src_fbo: Maybe(Framebuffer_Handle) = nil, src_x, src_y, w, h, dst_x, dst_y, dst_z, level, face: i32 = 0) -> bool
+texture_subimage_from_buffer  :: proc(ctx: ^Context, handle: Texture_Handle, buf: Buffer_Handle, byte_offset: uintptr = 0, x, y, w, h, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0, image_size: int = 0) -> bool
+texture_copy_from_framebuffer :: proc(ctx: ^Context, handle: Texture_Handle, src_fbo: Maybe(Framebuffer_Handle) = nil, src_x, src_y, w, h, dst_x, dst_y, level, face, dst_z: i32 = 0) -> bool
 texture_resize                :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32, depth: i32 = 1) -> bool
 texture_generate_mipmaps      :: proc(ctx: ^Context, handle: Texture_Handle) -> bool
 texture_size                  :: proc(ctx: ^Context, handle: Texture_Handle) -> (i32, i32)
@@ -114,7 +114,12 @@ sampler_destroy               :: proc(ctx: ^Context, handle: Sampler_Handle)
 ```
 
 Supported `Texture_Target`: `.Tex_2D`, `.Tex_Cube`, `.Tex_2D_Array`, `.Tex_3D`.
-Supported `Texture_Format` groups: normalized (`R8`..`RGBA8`, `SRGB8_Alpha8`, `RGB10_A2`), float/half-float (`R16F`..`RGBA16F`, `R32F`..`RGBA32F`, `R11F_G11F_B10F`), signed/unsigned integer (`R8I`..`RGBA32UI`, `RGBA8UI`, `RGBA16UI`), depth/stencil (`Depth16`, `Depth24`, `Depth32F`, `Depth24_Stencil8`, `Depth32F_Stencil8`, `Stencil8`), and compressed (`ETC2`, `BC1`, `BC3`, `ASTC`).
+Supported `Texture_Format`:
+- Normalized: `.RGBA8`, `.RGB8`, `.RG8`, `.R8`, `.SRGB8_Alpha8`
+- Float / Half-float: `.R16F`, `.RG16F`, `.RGBA16F`, `.R32F`, `.RG32F`, `.RGBA32F`, `.R11F_G11F_B10F`
+- Integer: `.R32I`, `.RG32I`, `.RGBA32I`, `.R32UI`, `.RG32UI`, `.RGBA32UI`, `.RGBA8UI`, `.RGBA16UI`
+- Depth / Stencil: `.Depth16`, `.Depth24`, `.Depth32F`, `.Depth24_Stencil8`, `.Stencil8`
+- Compressed: `.ETC2_RGB8`, `.ETC2_RGBA8`, `.BC1_RGB`, `.BC1_RGBA`, `.BC3_RGBA`, `.ASTC_4x4`
 
 ---
 
@@ -191,9 +196,9 @@ ping_pong_destroy      :: proc(ctx: ^Context, pp: ^Ping_Pong)
 // Compute Pass
 compute_pass_create    :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_Pass, bool)
 compute_pass_dispatch  :: proc(ctx: ^Context, pass: Compute_Pass, dst_fbo: Framebuffer_Handle, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
-compute_pass_step      :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_name: string = "u_state", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
+compute_pass_step      :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_name: string = "u_state", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
 compute_pass_step_mrt  :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_names: []string, extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
-compute_pass_step_3d   :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong_3D, state_uniform_name: string = "u_state", layer_uniform_name: string = "u_layer", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
+compute_pass_step_3d   :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong_3D, state_uniform_name: string = "u_state", layer_uniform_name: string = "u_layer", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
 compute_pass_destroy   :: proc(ctx: ^Context, pass: ^Compute_Pass)
 
 // 3D / Layered Ping-Pong
@@ -251,3 +256,171 @@ query_destroy          :: proc(ctx: ^Context, handle: Query_Handle)
 poll_timers            :: proc(ctx: ^Context) -> int
 pending_timer_queries  :: proc(ctx: ^Context) -> int
 ```
+
+---
+
+## 9. Core Descriptor Structs, `Uniform_Value` & `Context` Telemetry
+
+### Context Telemetry (`^oregl.Context`)
+
+```odin
+// Public read-only telemetry fields on Context:
+ctx.width, ctx.height: i32    // Default framebuffer pixel dimensions
+ctx.pixel_ratio: f32          // Configured pixel ratio
+ctx.tick: u64                 // Frame counter incremented by begin_frame
+ctx.time: f64                 // Accumulated elapsed seconds
+ctx.last_error: string        // Last diagnostic message from failed create/draw/validate
+ctx.context_lost: bool        // True between notify_context_lost and notify_context_restored
+ctx.limits: Limits            // Probed GPU/driver capabilities
+ctx.stats: Stats              // Live resource counts, byte estimates, draw_calls, state_changes
+```
+
+```odin
+Limits :: struct {
+    max_texture_size, max_cube_map_size, max_3d_texture_size: i32,
+    max_array_texture_layers, max_renderbuffer_size:          i32,
+    max_texture_units, max_combined_tex_units:                i32,
+    max_vertex_attribs, max_draw_buffers:                     i32,
+    max_color_attachments, max_ubo_bindings:                  i32,
+    max_samples, max_tf_separate_attribs:                     i32,
+    max_viewport_dims:                                        [2]i32,
+    max_varying_vectors:                                      i32,
+    max_anisotropy:                                           f32,
+    color_buffer_float, texture_float_linear:                 bool,
+    timer_query, is_webgl2:                                   bool,
+    vendor, renderer, version, glsl_version:                  string,
+}
+
+Stats :: struct {
+    buffer_count, elements_count, texture_count, sampler_count: int,
+    renderbuffer_count, framebuffer_count, vao_count:           int,
+    program_count, command_count, query_count:                  int,
+    draw_calls, state_changes:                                  u64,
+    buffer_bytes, texture_bytes, renderbuffer_bytes:            int,
+}
+```
+
+### Key Descriptor Structs
+
+```odin
+Init_Options :: struct {
+    backend:          Backend_Kind,   // .Auto, .WebGL2, .OpenGL, .Mock
+    canvas_id:        string,         // WebGL2 canvas element ID
+    width, height:    i32,            // Initial pixel dimensions (Desktop / Mock)
+    pixel_ratio:      f32,
+    antialias:        Maybe(bool),    // nil -> true
+    depth:            Maybe(bool),    // nil -> true
+    stencil:          bool,
+    alpha:            Maybe(bool),    // nil -> true
+    preserve_drawing: bool,
+    profile:          bool,
+}
+
+Buffer_Desc :: struct {
+    target:     Buffer_Target, // default .Array
+    usage:      Buffer_Usage,  // default .Static_Draw
+    size:       int,
+    data:       []byte,
+    persistent: bool,          // Retain CPU copy for WebGL2 context restore
+}
+
+Elements_Desc :: struct {
+    usage:      Buffer_Usage,  // default .Static_Draw
+    index_type: Index_Type,    // default .U16
+    primitive:  Primitive,     // default .Triangles
+    count:      i32,
+    data:       []byte,
+    persistent: bool,
+}
+
+Texture_Desc :: struct {
+    target:       Texture_Target, // default .Tex_2D
+    format:       Texture_Format, // default .RGBA8
+    width, height, depth, levels: i32,
+    min_filter, mag_filter: Filter_Mode, // default .Nearest
+    wrap_s, wrap_t, wrap_r: Wrap_Mode,   // default .Clamp_To_Edge
+    anisotropy:   f32,
+    compare_mode: bool,
+    compare_func: Compare_Func,   // default .Less
+    mipmap, immutable, persistent, flip_y: bool,
+    alignment:    i32,            // default 4
+    data:         []byte,
+    cube_faces:   [6][]byte,
+}
+
+Sampler_Desc :: struct {
+    min_filter, mag_filter: Filter_Mode,
+    wrap_s, wrap_t, wrap_r: Wrap_Mode,
+    anisotropy:   f32,
+    compare_mode: bool,
+    compare_func: Compare_Func,
+    min_lod, max_lod: Maybe(f32),
+}
+
+Framebuffer_Desc :: struct {
+    width, height:    i32,
+    color_count:      int,
+    no_color:         bool,
+    color_format:     Texture_Format,
+    color_formats:    []Texture_Format,
+    color_filter:     Filter_Mode,
+    color_wrap:       Wrap_Mode,
+    colors:           []Framebuffer_Attachment,
+    depth, stencil, depth_texture: bool,
+    depth_format:     Texture_Format,
+    depth_attachment: Framebuffer_Attachment,
+    samples:          i32,
+}
+
+Command_Desc :: struct {
+    vert, frag:       string,
+    defines:          []Shader_Define,
+    attrib_locations: []Attrib_Location_Binding,
+    tf_varyings:      []string,
+    tf_mode:          Transform_Feedback_Mode,
+    vao:              VAO_Handle,
+    attributes:       []Attribute_Desc,
+    elements:         Elements_Handle,
+    uniforms:         []Uniform_Binding,
+    ubos:             []UBO_Binding,
+    state:            State_Overrides,
+    primitive:        Maybe(Primitive),
+    count, offset, instances: Maybe(i32),
+    profile:          Maybe(bool),
+}
+
+Draw_Args :: struct {
+    uniforms:   []Uniform_Binding,
+    ubos:       []UBO_Binding,
+    attributes: []Attribute_Desc,
+    vao:        Maybe(VAO_Handle),
+    elements:   Maybe(Elements_Handle),
+    state:      State_Overrides,
+    primitive:  Maybe(Primitive),
+    count, offset, instances: Maybe(i32),
+}
+```
+
+### `Uniform_Value` Union
+
+```odin
+Uniform_Value :: union {
+    f32, [2]f32, [3]f32, [4]f32,
+    i32, [2]i32, [3]i32, [4]i32,
+    u32, [2]u32, [3]u32, [4]u32,
+    bool, [2]bool, [3]bool, [4]bool, []bool,
+    matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
+    matrix[2, 3]f32, matrix[3, 2]f32,
+    matrix[2, 4]f32, matrix[4, 2]f32,
+    matrix[3, 4]f32, matrix[4, 3]f32,
+    []f32, [][2]f32, [][3]f32, [][4]f32,
+    []i32, [][2]i32, [][3]i32, [][4]i32,
+    []u32, [][2]u32, [][3]u32, [][4]u32,
+    []matrix[2, 2]f32, []matrix[3, 3]f32, []matrix[4, 4]f32,
+    Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle,
+}
+```
+
+> **Non-Square Matrix Convention**: Odin's column-major `matrix[Rows, Cols]f32` maps to GLSL's `mat<Cols>x<Rows>` (e.g., `matrix[3, 4]f32` uploads via `glUniformMatrix4x3fv` for a GLSL `mat4x3`, and `matrix[4, 3]f32` uploads via `glUniformMatrix3x4fv` for a GLSL `mat3x4`).
+
+For zero-value enum defaults, internal hard caps, allocation boundaries, and `Mock_Backend_State` fields, see [`docs/architecture_and_perf.md`](architecture_and_perf.md).

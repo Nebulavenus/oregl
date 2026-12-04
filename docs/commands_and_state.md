@@ -4,6 +4,32 @@ In `oregl`, you never toggle global GL flags directly (`glEnable`, `glBlendFunc`
 
 ---
 
+## 0. Mental Model: Generational Handles & Precedence Rules
+
+### Generational Handles (`{id, gen}`)
+Every GPU resource (`Buffer_Handle`, `Texture_Handle`, `Framebuffer_Handle`, `VAO_Handle`, `Command_Handle`, etc.) is a tiny 8-byte `{id, gen}` value safe to copy freely:
+- Zero handle (`{id = 0}`) represents **null** (or the default window/canvas backbuffer for `Framebuffer_Handle{}`).
+- Destroying a resource increments its pool slot's generation, so passing a stale or double-destroyed handle fails safely (`false` / no-op) instead of corrupting another object.
+
+### Override Precedence Stack
+
+When scopes, commands, and per-draw arguments are nested, bindings resolve strictly from lowest to highest priority:
+
+```text
+default_pipeline_state  <  outer scope  <  inner scope  <  Command_Desc  <  Draw_Args
+```
+
+Exact rules per category:
+- **Pipeline State (`State_Overrides`)**: Every `Maybe(T)` field merges top-down; omitted (`nil`) fields inherit from the layer below. Changing `framebuffer` automatically resets `viewport` and `scissor` to `use_full_fb = true` unless explicitly overridden at the same level.
+- **Uniforms & UBOs**: Applied in order `scoped` → `Command_Desc` → `Draw_Args` (last write wins).
+- **Geometry (`vao`, `elements`, `attributes`, `count`, `primitive`, `offset`, `instances`)**:
+  - `VAO`: `scoped_vao` → `Command_Desc.vao` → `Draw_Args.vao`.
+  - `Elements`: `scoped_elements` → `VAO_Desc.elements` → `Command_Desc.elements` → `Draw_Args.elements`.
+  - `count` & `primitive`: `Elements` intrinsic count/primitive → `VAO_Desc` → `scoped` → `Command_Desc` → `Draw_Args`.
+  - `attributes`: Merged by location (`scoped_attribs` → `VAO`/command attributes → `Draw_Args.attributes`); whenever dynamic attributes are present, `oregl` binds them via `ctx.scratch_vao` with zero heap allocations.
+
+---
+
 ## 1. Pipeline State & `State_Overrides`
 
 Every field on `State_Overrides` is a `Maybe(T)`. Omitted (`nil`) fields inherit from the active scope (or `default_pipeline_state` at the root):
@@ -22,7 +48,7 @@ state := oregl.State_Overrides{
 
 ### Safe State Builders
 
-Always prefer the builder helpers in `oregl/state.odin` so nested subfields (`depth.mask`, `blend` factors/equations, `stencil` masks) get safe defaults rather than zero-initialized traps:
+> **Warning — Avoid raw zero-initialized state structs**: Writing `depth = oregl.Depth_State{enable = true}` leaves `mask = false` and `range_far = 0.0` (flattening the depth range to `[0, 0]`), and writing `blend = oregl.Blend_State{enable = true}` leaves factors at `.One`/`.One`. Always use the builder helpers below so every subfield gets a valid default.
 
 | Helper | Purpose |
 | --- | --- |
@@ -95,6 +121,55 @@ _ = oregl.draw_batch(ctx, mesh_cmd, items)
 ```
 
 `draw_batch` binds the program, base pipeline state, VAO, static uniforms, and static UBOs **once** before the loop and only applies per-item deltas (and restores overridden state/uniforms/UBOs cleanly between items). For `N` identical draws, `draw_batch_count(ctx, cmd, N)` is also available.
+
+### Sorting on Top of `oregl`: Frame-Local Render Queue Pattern
+
+Because `oregl` is intentionally a **stateless, declarative immediate API** (not a retained scene graph), a common question is: *"How do I sort opaque meshes by shader/material/front-to-back depth, or sort transparent objects back-to-front?"*
+
+Because `oregl` handles (`Command_Handle`, `VAO_Handle`, `Texture_Handle`) are plain 8-byte value structs, you can add a tiny ~35-line render queue in your game layer using `context.temp_allocator`—getting full sorting and automatic `draw_batch` coalescing while keeping `oregl` lean and easy to reason about:
+
+```odin
+import "core:slice"
+
+Render_Item :: struct {
+    sort_key: u64,
+    cmd:      oregl.Command_Handle,
+    args:     oregl.Draw_Args,
+}
+
+make_sort_key :: proc(transparent: bool, cmd: oregl.Command_Handle, mat_id: u16, depth_u16: u16) -> u64 {
+    if transparent {
+        // Transparent: bucket 1, sorted strictly back-to-front (descending depth)
+        return (u64(1) << 63) | (u64(0xFFFF - depth_u16) << 47) | (u64(cmd.id & 0xFFFF) << 16) | u64(mat_id)
+    }
+    // Opaque: bucket 0, sorted by (cmd, material, front-to-back depth) to minimize state changes & overdraw
+    return (u64(cmd.id & 0xFFFF) << 32) | (u64(mat_id) << 16) | u64(depth_u16)
+}
+
+flush_render_queue :: proc(ctx: ^oregl.Context, queue: []Render_Item) {
+    if len(queue) == 0 { return }
+    slice.sort_by_key(queue, proc(it: Render_Item) -> u64 { return it.sort_key })
+
+    // Coalesce consecutive items sharing the same Command_Handle into draw_batch:
+    batch := make([]oregl.Draw_Args, len(queue), context.temp_allocator)
+    i := 0
+    for i < len(queue) {
+        cmd := queue[i].cmd
+        start := i
+        for i < len(queue) && queue[i].cmd == cmd {
+            batch[i] = queue[i].args
+            i += 1
+        }
+        if i - start == 1 {
+            _ = oregl.draw(ctx, cmd, &batch[start])
+        } else {
+            _ = oregl.draw_batch(ctx, cmd, batch[start:i])
+        }
+    }
+}
+```
+
+During gameplay traversal, push `Render_Item`s into a `[dynamic]Render_Item` backed by `context.temp_allocator` (along with any per-draw `Uniform_Binding` slices), call `flush_render_queue(ctx, queue[:])`, and call `free_all(context.temp_allocator)` at the end of the frame. For a full multi-pass guide (64-bit bit layouts, `temp_allocator` slice-lifetime safety, combining with `oregl` scopes, and auto-instancing via `Transient_Buffer`), see [`docs/render_queue.md`](render_queue.md).
 
 ### Hardware Instancing & Matrix Attributes
 

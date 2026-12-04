@@ -33,11 +33,15 @@ oregl/
 │   ├── gothic_rt_wasm/        # #+build js — WebGL2 runner + Inspector UI for Gothic RT
 │   └── gothic_rt_native/      # #+build !js — Native SDL3 + OpenGL runner for Gothic RT
 ├── docs/
-│   ├── getting_started.md     # Cross-platform setup & core tutorials
-│   ├── commands_and_state.md  # Commands, scopes, draw_batch, FBOs, profiling & Mock testing
+│   ├── README.md              # Documentation hub (Beginner Path vs. Advanced / Engine Path)
+│   ├── getting_started.md     # Cross-platform setup, CLI builds, index.html, stb/image & core tutorials
+│   ├── commands_and_state.md  # Precedence rules, commands, scopes, draw_batch, FBOs, profiling & Mock
+│   ├── troubleshooting.md     # "Why is my screen black?" FAQ, std140, HiDPI & WebGL2 gotchas
+│   ├── architecture_and_perf.md # Enum defaults, caps, allocation model, ref-counting, ImGui refresh(), Mock API
 │   ├── gpgpu_tutorial.md      # Ping_Pong, Ping_Pong_3D, Reductions, TF & Async_Readback
-│   ├── modern_rendering.md    # PVP, ubershaders, pseudo-bindless, visibility buffer, CSM & TBDR
-│   ├── api_reference.md       # Complete `package oregl` public API reference
+│   ├── modern_rendering.md    # PVP (EBO & zero-EBO), ubershaders, pseudo-bindless, visibility buffer, CSM & TBDR
+│   ├── render_queue.md        # Frame-local 64-bit sorted render queue, draw_batch coalescing & auto-instancing
+│   ├── api_reference.md       # Complete `package oregl` procedures, descriptors & Context telemetry
 │   ├── snippets.md            # Copy-pasteable Odin snippets mirroring `api_reference.md`
 │   ├── gpgpu_readback.md      # Pixel readback & PBO repacking deep dive
 │   ├── limitations.md         # SDK bugs, audit log & regl parity notes

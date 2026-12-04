@@ -329,7 +329,7 @@ The exact same pattern powers **3D camera-facing ribbons/trails** (extrude along
 `oregl` combines three complementary mechanisms to avoid combinatorial shader bloat:
 
 1. **Compile-Time Permutations (`Command_Desc.defines`)**: `#define` macros are injected directly after `#version`, and identical `(vert, frag, defines, attrib_locations)` programs are deduplicated and ref-counted.
-2. **Runtime Material UBO Sub-Ranges (`UBO_Binding.offset` / `.size`)**: Pack all material parameters into a single `std140` UBO aligned to `ctx.limits.uniform_buffer_offset_alignment` (typically 256 bytes) and bind `UBO_Binding{block_name = "MaterialBlock", buffer = mat_ubo, offset = mat_id * stride, size = stride}` per draw.
+2. **Runtime Material UBO Sub-Ranges (`UBO_Binding.offset` / `.size`)**: Pack all material parameters into a single `std140` UBO aligned to 256 bytes (the WebGL2 / OpenGL 3.3 `UNIFORM_BUFFER_OFFSET_ALIGNMENT` maximum) and bind `UBO_Binding{block_name = "MaterialBlock", buffer = mat_ubo, offset = mat_id * stride, size = stride}` per draw.
 3. **Single-Stage Shader Scoping**: Put a pass-level fragment shader on a scope (`shadow_pass_scope`, `gbuf_pass_scope`, `forward_pass_scope`) and geometry-level vertex shaders on mesh commands (`static_cmd`, `skinned_cmd`, `foliage_cmd`). `oregl` links and caches each `(vert, frag)` pair on demand:
 
 ```odin

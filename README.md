@@ -147,16 +147,21 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 
 ## Documentation
 
+Browse the full **[Documentation Hub](docs/README.md)**, or jump straight to a guide:
+
 ### Tutorials & Guides
-- **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, triangles, indexed meshes, textures/samplers, UBOs, portable GLSL, resize, and context-loss recovery.
-- **[Commands, State & Scopes](docs/commands_and_state.md)** — `State_Overrides`, nested scopes, `draw_batch`, instancing, `Transient_Buffer`, MRT/MSAA/Cube framebuffers, profiling, and Mock unit testing.
+- **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, CLI build commands, standalone `index.html`, PNG asset loading, indexed meshes, textures/samplers, UBOs, and context-loss recovery.
+- **[Commands, State & Scopes](docs/commands_and_state.md)** — Precedence rules, `State_Overrides`, nested scopes, `draw_batch`, instancing, `Transient_Buffer`, MRT/MSAA/Cube framebuffers, profiling, and Mock unit testing.
+- **[Troubleshooting FAQ](docs/troubleshooting.md)** — "Why is my screen black?" checklist, `std140` rules, HiDPI, `ODIN_DEBUG` diagnostics, and WebGL2 gotchas.
 - **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid`, `TF_Ping_Pong` (Interleaved & SOA), and `Async_Readback`.
-- **[Modern Rendering Patterns](docs/modern_rendering.md)** — Programmable Vertex Pulling (PVP), ubershaders & single-stage scoping, pseudo-bindless `Tex_2D_Array`, Visibility Buffers, CSM hardware PCF, occlusion culling, and TBDR invalidation.
-- **[API Reference](docs/api_reference.md)** — Concise reference of all `package oregl` types, descriptors, and procedures.
+- **[Modern Rendering Patterns](docs/modern_rendering.md)** — Programmable Vertex Pulling (EBO & zero-EBO `R32UI`, wide lines/wireframes), ubershaders & single-stage scoping, pseudo-bindless `Tex_2D_Array`, Visibility Buffers, CSM hardware PCF, occlusion culling, and TBDR invalidation.
+- **[Sorted Render Queue Pattern](docs/render_queue.md)** — 64-bit opaque/transparent sorting, `context.temp_allocator` safety, `oregl` scope passes, `draw_batch` coalescing, and `Transient_Buffer` auto-instancing.
+- **[API Reference](docs/api_reference.md)** — Complete `package oregl` procedures, descriptor structs, `Uniform_Value`, and `Context`/`Limits`/`Stats`.
 - **[API Snippets Cookbook](docs/snippets.md)** — Copy-pasteable Odin usage examples mirroring every section of `api_reference.md`.
 
-### Architecture & Platform Reference
-- **[Architecture](ARCHITECTURE.md)** — Module breakdown, backend vtable, handle pool, state diffing, and coding conventions.
+### Architecture, Contracts & Platform Reference
+- **[Architecture, Performance & Testing Contracts](docs/architecture_and_perf.md)** — Enum defaults, fixed caps, allocation boundaries, FBO ref-counting, raw-GL `refresh()` interop, shader preprocessor contract, and `Mock` backend testing.
+- **[Repository Architecture](ARCHITECTURE.md)** — Module breakdown, backend vtable, handle pool, state diffing, and coding conventions.
 - **[GPGPU & Pixel Readback Deep Dive](docs/gpgpu_readback.md)** — How WebGL2/Desktop GL `read_pixels`, PBO `Async_Readback`, and format repacking work.
 - **[Limitations & Resolution Log](docs/limitations.md)** — Upstream SDK notes, audit history, and `regl` parity status.
 - **[Hard Platform & Spec Limits](docs/platform_limits.md)** — Non-eliminable WebGL2, OpenGL 3.3 Core, and browser constraints.

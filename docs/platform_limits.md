@@ -17,7 +17,7 @@ These constraints are mandated by the Khronos WebGL 2.0 specification and browse
 
 ### 1.2 Same-Event-Loop-Turn Query & Fence Deferral
 - **Spec Limit:** To prevent GPU timing side-channel attacks, WebGL2 requires `SYNC_STATUS` (`gl.getSyncParameter`) and `QUERY_RESULT_AVAILABLE` (`gl.getQueryParameter`) to **never** report ready during the same JavaScript event-loop turn in which the sync/query was issued — even after calling `gl.flush()` or `gl.finish()`.
-- **`oregl` Behavior:** `oregl.begin_frame`, `oregl.poll`, `oregl.poll_timers`, `oregl.fence_is_signaled`, `oregl.query_available`, and `oregl.async_readback_poll` remain safe when polled every frame and resolve on the next `requestAnimationFrame` callback.
+- **`oregl` Behavior:** `oregl.begin_frame`, `oregl.poll`, `oregl.poll_timers`, `oregl.fence_is_signaled`, `oregl.query_result_available`, and `oregl.async_readback_poll` remain safe when polled every frame and resolve on the next `requestAnimationFrame` callback.
 - **Impact:** Never spin-loop on a fence, query, or `Async_Readback` inside a single WASM frame; poll across frames.
 
 ### 1.3 32-Bit `GetQueryParameter` Timer Wrap (~4.29 Seconds)

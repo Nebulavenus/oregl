@@ -177,7 +177,72 @@ on_context_restored :: proc "contextless" () {
 }
 ```
 
-In `index.html`, load `odin.js`, instantiate the `.wasm` module with `odin.runWasm("app.wasm", null, { gl: ... })`, wire `webglcontextlost`/`webglcontextrestored` events to `on_context_lost`/`on_context_restored`, and call `exports.step(dt)` inside `requestAnimationFrame`. See [`examples/wasm/index.html`](../examples/wasm/index.html) for a complete working harness.
+### Minimal Standalone `index.html`
+
+> **Note on `step(dt: f64)`**: Odin's default `odin.js` animation loop calls an exported `step(dt: f32)` if you omit a JS frame loop. When driving `requestAnimationFrame` manually (as below and in [`examples/wasm/index.html`](../examples/wasm/index.html)), you control the exact signature (`f64`), HiDPI canvas resize, and context-loss events:
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>oregl WebGL2 App</title>
+  <style>html,body,canvas{margin:0;width:100vw;height:100vh;display:block;overflow:hidden;}</style>
+</head>
+<body>
+  <canvas id="oregl-canvas"></canvas>
+  <script src="odin.js"></script>
+  <script>
+    (async () => {
+      const canvas = document.getElementById("oregl-canvas");
+      const syncSize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+        const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; return true; }
+        return false;
+      };
+      syncSize();
+      const mem = new odin.WasmMemoryInterface();
+      await odin.runWasm("app.wasm", null, {}, mem);
+      const ex = mem.exports;
+      canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); ex.on_context_lost?.(); });
+      canvas.addEventListener("webglcontextrestored", () => ex.on_context_restored?.());
+      let last = performance.now();
+      const loop = (now) => {
+        if (syncSize()) ex.on_resize?.(canvas.width, canvas.height);
+        ex.step?.(Math.min(0.05, (now - last) * 0.001));
+        last = now;
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
+```
+
+### Building & Running (CLI Commands)
+
+```bash
+# 1. Desktop Native (Windows / Linux / macOS)
+odin build native -out:build/app.exe -debug      # Debug build (enables ODIN_DEBUG feedback-loop checks)
+odin build native -out:build/app.exe -o:speed    # Optimized release build
+
+# On Windows, copy SDL3.dll next to the executable (from `$(odin root)/vendor/sdl3/SDL3.dll`).
+
+# 2. WebAssembly (WebGL2)
+odin build wasm -target:js_wasm32 -out:build/web/app.wasm -o:speed
+
+# Stage index.html and odin.js into build/web/:
+# - Copy `examples/wasm/odin.js` (patched for WebGL2 PBOs, GetSyncParameter, and GetQueryParameter
+#   until the upstream Odin PR merges; see docs/limitations.md).
+# - For apps not using PBO/sync/queries, `$(odin root)/core/sys/wasm/js/odin.js` also works.
+
+# 3. Serve over HTTP (browsers block WebAssembly streaming over file://):
+python -m http.server 8080 --directory build/web
+# Then open http://localhost:8080
+```
 
 ---
 
@@ -300,6 +365,40 @@ u := [2]oregl.Uniform_Binding{
 }
 ```
 
+### Loading PNG / JPG Assets Portably (`#load` + `vendor:stb/image`)
+
+Because `oregl` takes raw `[]byte` (not DOM `<img>` tags), embedding or loading encoded bytes with `vendor:stb/image` works identically on Desktop and WebGL2:
+
+```odin
+import stbi "vendor:stb/image"
+
+PNG_BYTES :: #load("assets/stone.png")
+
+load_texture_png :: proc(ctx: ^oregl.Context, png_data: []byte) -> (oregl.Texture_Handle, bool) {
+    w, h, ch: i32
+    pixels := stbi.load_from_memory(raw_data(png_data), i32(len(png_data)), &w, &h, &ch, 4)
+    if pixels == nil { return {}, false }
+    defer stbi.image_free(pixels)
+
+    rgba := ([^]u8)(pixels)[:int(w) * int(h) * 4]
+    return oregl.texture_create(ctx, oregl.Texture_Desc{
+        width      = w,
+        height     = h,
+        format     = .SRGB8_Alpha8,
+        min_filter = .Linear_Mipmap_Linear,
+        mag_filter = .Linear,
+        wrap_s     = .Repeat,
+        wrap_t     = .Repeat,
+        mipmap     = true,
+        flip_y     = true,
+        persistent = true,
+        data       = rgba,
+    })
+}
+```
+
+> **Don't double-flip**: Either set `Texture_Desc.flip_y = true` **or** call `stbi.set_flip_vertically_on_load(1)`, not both.
+
 ### Uniform Buffer Objects (`std140`)
 
 Share per-frame camera or lighting data across many commands with zero redundant uniform uploads:
@@ -374,6 +473,7 @@ cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
 
 ## Next Steps
 
-- [Commands, State & Scopes](commands_and_state.md) — Learn `State_Overrides`, nested scopes, `draw_batch`, instancing, MRT framebuffers, profiling, and Mock testing.
+- [Commands, State & Scopes](commands_and_state.md) — Learn precedence rules, `State_Overrides`, nested scopes, `draw_batch`, instancing, MRT framebuffers, profiling, and Mock testing.
+- [Troubleshooting FAQ](troubleshooting.md) — "Why is my screen black?" checklist, `std140` rules, and `ODIN_DEBUG` diagnostics.
 - [GPGPU Compute Tutorial](gpgpu_tutorial.md) — Build GPU simulations, reductions, transform feedback pipelines, and async PBO readbacks.
-- [API Reference](api_reference.md) — Complete procedure and struct quick-reference.
+- [API Reference](api_reference.md) & [API Snippets](snippets.md) — Complete procedure/struct reference and copy-pasteable examples.

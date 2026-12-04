@@ -19,7 +19,7 @@
   - `tests/oregl_unit_test.odin`: Mock-backend contract, state-diffing, scoping, shader dedup, GPGPU invariants, and 100-iteration stress tests.
   - `tests/gl_integration_test.odin`: Real hidden SDL3 + OpenGL 3.3 Core GPU verification covering scissor, blending, depth, MRT float32, GPGPU ping-pong, NPOT reductions, Transform Feedback, and `demo_shared` self-test.
 - **Documentation & Tooling**:
-  - Added `README.md`, `ARCHITECTURE.md`, `docs/getting_started.md`, `docs/commands_and_state.md`, `docs/gpgpu_tutorial.md`, `docs/modern_rendering.md`, `docs/api_reference.md`, `docs/snippets.md`, `docs/limitations.md`, `docs/gpgpu_readback.md`, and `docs/platform_limits.md`.
+  - Added `README.md`, `ARCHITECTURE.md`, `docs/README.md`, `docs/getting_started.md`, `docs/commands_and_state.md`, `docs/troubleshooting.md`, `docs/architecture_and_perf.md`, `docs/gpgpu_tutorial.md`, `docs/modern_rendering.md`, `docs/render_queue.md`, `docs/api_reference.md`, `docs/snippets.md`, `docs/limitations.md`, `docs/gpgpu_readback.md`, and `docs/platform_limits.md`.
   - Updated `AGENTS.md` for `oregl` cross-platform WASM + Windows SDL3/OpenGL workflow.
   - Updated `build.ps1` with `check`, `test`, `wasm`, `native`, `serve`, `run`, `release`, `debug`, and `clean` actions.
   - Restructured workspace by removing unused template `src/` and ignoring `ref/` (clones `regl` into `ref/regl` as reference).
