@@ -8,8 +8,12 @@ import "../../oregl"
 MAX_BATCH_BOXES    :: STATIC_COUNT + MAX_BODIES * 3 + GUARD_BONES
 MAX_BATCH_SPHERES  :: MAX_BODIES
 MAX_BATCH_BRAZIERS :: MAX_TLAS_INSTS
-BODY_TEX_W         :: MAX_BODIES + GUARD_BONES
-TLAS_TEX_W         :: MAX_TLAS_NODES + MAX_TLAS_INSTS
+BODY_TEX_W          :: MAX_BODIES + GUARD_BONES
+TLAS_TEX_W          :: MAX_TLAS_NODES + MAX_TLAS_INSTS
+MIN_INTERNAL_WIDTH  :: i32(160)
+MAX_INTERNAL_WIDTH  :: i32(1920)
+MIN_INTERNAL_HEIGHT :: i32(90)
+MAX_INTERNAL_HEIGHT :: i32(1080)
 
 GBuf_Instance :: struct {
 	pos_mat:    [4]f32,
@@ -362,9 +366,14 @@ create_cloth_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oreg
 compute_internal_dims :: proc(canvas_w, canvas_h, target_w: i32) -> (i32, i32) {
 	cw := max(i32(1), canvas_w)
 	ch := max(i32(1), canvas_h)
-	aspect := f32(cw) / f32(ch)
-	iw := clamp(target_w, i32(160), i32(960))
-	ih := max(i32(90), i32(math.round(f32(iw) / max(aspect, 0.2))))
+	aspect := max(f32(cw) / f32(ch), f32(0.2))
+	iw := clamp(target_w, MIN_INTERNAL_WIDTH, MAX_INTERNAL_WIDTH)
+	ih := i32(math.round(f32(iw) / aspect))
+	if ih > MAX_INTERNAL_HEIGHT {
+		ih = MAX_INTERNAL_HEIGHT
+		iw = clamp(i32(math.round(f32(ih) * aspect)), MIN_INTERNAL_WIDTH, MAX_INTERNAL_WIDTH)
+	}
+	ih = max(MIN_INTERNAL_HEIGHT, ih)
 	return iw, ih
 }
 
@@ -992,7 +1001,7 @@ engine_resize :: proc(eng: ^Engine, canvas_w, canvas_h: i32) {
 }
 
 engine_set_render_scale :: proc(eng: ^Engine, target_width: i32) {
-	eng.settings.target_width = clamp(target_width, i32(160), i32(960))
+	eng.settings.target_width = clamp(target_width, MIN_INTERNAL_WIDTH, MAX_INTERNAL_WIDTH)
 	_ = engine_rebuild_render_targets(eng)
 }
 
@@ -1517,6 +1526,8 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
 		engine_step_and_render(eng, 1.0 / 60.0)
 	}
 	eng.settings.taa_jitter = true
+	engine_set_render_scale(eng, MAX_INTERNAL_WIDTH)
+	engine_step_and_render(eng, 1.0 / 60.0)
 	engine_set_render_scale(eng, 320)
 
 	for vm in View_Mode {

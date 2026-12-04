@@ -1,0 +1,237 @@
+# Commands, State, Scopes & Framebuffers
+
+In `oregl`, you never toggle global GL flags directly (`glEnable`, `glBlendFunc`, `glBindFramebuffer`). Instead, you declare desired state on **Commands** and **Scopes**, and `oregl` diffs against its tracked driver state to emit only minimal GL calls.
+
+---
+
+## 1. Pipeline State & `State_Overrides`
+
+Every field on `State_Overrides` is a `Maybe(T)`. Omitted (`nil`) fields inherit from the active scope (or `default_pipeline_state` at the root):
+
+```odin
+state := oregl.State_Overrides{
+    framebuffer = my_fbo,
+    depth       = oregl.depth_state(enable = true, mask = true, func = .Less),
+    blend       = oregl.blend_alpha(),
+    cull        = oregl.cull_state(enable = true, face = .Back),
+    scissor     = oregl.scissor_state(0, 0, 320, 240),
+    viewport    = oregl.viewport_state(0, 0, 320, 240),
+    color_mask  = [4]bool{true, true, true, true},
+}
+```
+
+### Safe State Builders
+
+Always prefer the builder helpers in `oregl/state.odin` so nested subfields (`depth.mask`, `blend` factors/equations, `stencil` masks) get safe defaults rather than zero-initialized traps:
+
+| Helper | Purpose |
+| --- | --- |
+| `depth_state(enable, mask, func, range_near, range_far)` | Depth test, depth write mask, compare func, depth range. |
+| `blend_disabled()` / `blend_alpha()` / `blend_additive()` / `blend_premultiplied()` | Standard blending presets. |
+| `cull_state(enable, face)` | Back/front face culling. |
+| `scissor_state(x, y, w, h, enable)` | Scissor test + box. |
+| `viewport_state(x, y, w, h)` / `viewport_full_fb()` | Explicit viewport or automatic full-framebuffer sizing. |
+| `stencil_state(enable, cmp, ref, func_mask, write_mask, fail, zfail, zpass)` | Stencil test and ops. |
+| `polygon_offset_state(enable, factor, units)` | Shadow-map / decal depth bias. |
+| `sample_state(alpha_to_coverage, coverage_enable, coverage_value, coverage_invert)` | MSAA coverage options. |
+
+**Auto-Viewport & Auto-Scissor on FBO Changes**: Whenever a command or scope changes `framebuffer` without explicitly setting `viewport` or `scissor`, `oregl` automatically sizes the viewport (and scissor box when enabled) to the target framebuffer's dimensions—matching `regl` semantics.
+
+---
+
+## 2. Composable Scopes (`scope_begin` / `scope_end`)
+
+A scope command is just a regular `Command_Handle` created with only the shared state, UBOs, uniforms, or shaders you want to inherit across inner draws:
+
+```odin
+gbuf_scope, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    ubos  = {{block_name = "CameraBlock", buffer = cam_ubo}},
+    state = oregl.State_Overrides{
+        framebuffer = gbuf_fbo,
+        depth       = oregl.depth_state(enable = true, mask = true, func = .Less),
+        cull        = oregl.cull_state(enable = true, face = .Back),
+        blend       = oregl.blend_disabled(),
+    },
+    profile = true,
+})
+
+// Execute a pass inside the scope:
+if oregl.scope_begin(ctx, gbuf_scope) {
+    defer oregl.scope_end(ctx)
+
+    oregl.clear(ctx, oregl.Clear_Options{
+        color = [4]f32{0, 0, 0, 0},
+        depth = f32(1.0),
+    })
+
+    _ = oregl.draw(ctx, box_cmd, &box_args)
+    _ = oregl.draw(ctx, sphere_cmd, &sphere_args)
+    _ = oregl.draw(ctx, cloth_cmd)
+}
+```
+
+### Scope Capabilities
+- **Zero-allocation stack**: Scopes push onto a fixed-depth stack inside `Context` and restore previous state, shaders, uniforms, UBOs, and attributes cleanly on `scope_end`.
+- **Single-stage shader composition**: A parent scope can supply only `frag` (e.g., a shared G-Buffer material shader) while child commands supply only `vert` (e.g., static mesh vs. skinned mesh vs. cloth), or vice versa—`oregl` compiles/caches the combined program automatically.
+- **`draw_scoped(ctx, &args)`**: Issues a draw directly using the currently active scoped program, state, and bindings without needing a child command handle.
+- **`scope_call(ctx, handle, &args, user_data, body)`**: Callback-style alternative to `scope_begin`/`scope_end`.
+
+---
+
+## 3. High-Throughput Drawing
+
+### `draw_batch`: Invariant-Hoisted Multi-Draw
+
+When rendering many objects with the same command (same shader, VAO, and base state) but different per-object uniforms or offsets, use `draw_batch` instead of calling `draw` in a loop:
+
+```odin
+items := make([]oregl.Draw_Args, len(objects), context.temp_allocator)
+for obj, i in objects {
+    items[i] = oregl.Draw_Args{
+        uniforms = obj.uniforms[:],
+    }
+}
+_ = oregl.draw_batch(ctx, mesh_cmd, items)
+```
+
+`draw_batch` binds the program, base pipeline state, VAO, static uniforms, and static UBOs **once** before the loop and only applies per-item deltas (and restores overridden state/uniforms/UBOs cleanly between items). For `N` identical draws, `draw_batch_count(ctx, cmd, N)` is also available.
+
+### Hardware Instancing & Matrix Attributes
+
+Set `divisor = 1` on per-instance `Attribute_Desc` entries, and pass `instances` on `Command_Desc` or `Draw_Args`. For `mat2`/`mat3`/`mat4` vertex attributes, set `matrix_cols = 2..4` to automatically expand consecutive locations:
+
+```odin
+attrs := [2]oregl.Attribute_Desc{
+    {location = 0, buffer = quad_vbo, size = 3, type = .F32, stride = size_of([3]f32)},
+    {location = 1, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(matrix[4, 4]f32), divisor = 1, matrix_cols = 4},
+}
+```
+
+### `Transient_Buffer`: Per-Frame Streaming Ring
+
+Avoid reallocating or stalling buffers for dynamic particles, UI quads, or debug lines:
+
+```odin
+// Init:
+ring, _ := oregl.transient_buffer_create(ctx, 64 * 1024, .Array)
+defer oregl.transient_destroy(ctx, &ring)
+
+// Each frame:
+oregl.transient_reset(ctx, &ring)
+
+if buf, off, ok := oregl.transient_alloc_slice(ctx, &ring, particles[:count], align = 16); ok {
+    attrs := [2]oregl.Attribute_Desc{
+        {location = 0, buffer = quad_vbo, size = 2, type = .F32, stride = size_of([2]f32)},
+        {location = 1, buffer = buf, size = 4, type = .F32, stride = size_of(Particle), offset = off, divisor = 1},
+    }
+    args := oregl.Draw_Args{attributes = attrs[:], instances = i32(count)}
+    _ = oregl.draw(ctx, particle_cmd, &args)
+}
+```
+
+Dynamic `Draw_Args.attributes` are bound via `ctx.scratch_vao` with an enabled-attribute bitmask—zero temporary VAO allocations per frame.
+
+---
+
+## 4. Framebuffers: MRT, Shared Depth, MSAA & Cubemaps
+
+### Mixed-Format MRT G-Buffer + Shared Depth Forward Pass
+
+```odin
+gbuf_fmts := [4]oregl.Texture_Format{.RGBA32F, .RGBA16F, .RGBA16F, .RGBA16F}
+gbuf_fbo, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width         = w,
+    height        = h,
+    color_formats = gbuf_fmts[:],
+    color_filter  = .Nearest,
+    color_wrap    = .Clamp_To_Edge,
+    depth         = true,
+    depth_format  = .Depth24,
+})
+
+// Reuse the G-Buffer's depth renderbuffer for a forward VFX pass:
+shared_depth := oregl.framebuffer_depth_renderbuffer(ctx, gbuf_fbo)
+vfx_fbo, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width            = w,
+    height           = h,
+    color_format     = .RGBA16F,
+    depth_attachment = {renderbuffer = shared_depth},
+})
+```
+
+### MSAA Resolve & Blitting
+
+Create an MSAA framebuffer (`samples = 4`) and resolve it into a texture-backed FBO or default backbuffer (`Framebuffer_Handle{}`) with `blit_framebuffer`:
+
+```odin
+msaa_fbo, _ := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+    width        = w,
+    height       = h,
+    color_format = .RGBA8,
+    depth        = true,
+    samples      = 4,
+})
+
+_ = oregl.blit_framebuffer(ctx, oregl.Blit_Options{
+    src_fbo = msaa_fbo,
+    dst_fbo = oregl.Framebuffer_Handle{},
+    color   = true,
+    filter  = .Linear,
+})
+```
+
+### Cubemap Framebuffers (`Framebuffer_Cube`)
+
+Render dynamic reflections or omnidirectional shadow maps into all 6 faces with a shared depth renderbuffer, then pass the `Framebuffer_Cube_Handle` (or `framebuffer_cube_color_texture`) as a `samplerCube` uniform:
+
+```odin
+cube_fbo, _ := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{
+    radius       = 256,
+    color_format = .RGBA16F,
+    depth        = true,
+})
+for face in 0 ..< 6 {
+    face_fb := oregl.framebuffer_cube_face(ctx, cube_fbo, face)
+    // draw scene with state.framebuffer = face_fb
+}
+```
+
+### Debug Feedback-Loop Detection
+
+In debug builds (`ODIN_DEBUG`), `oregl` automatically checks if any texture bound as a uniform is simultaneously attached to the active draw framebuffer, reporting a clear error in `ctx.last_error` before the GPU produces undefined output.
+
+---
+
+## 5. GPU & CPU Profiling
+
+Enable profiling globally via `Init_Options{profile = true}` (or `oregl.set_profiling(ctx, true)`), and optionally opt commands in or out via `Command_Desc.profile: Maybe(bool)` (`nil` inherits global setting, `true` opts in, `false` opts out):
+
+```odin
+// Each frame:
+_ = oregl.poll_timers(ctx)
+stats := oregl.command_stats(ctx, my_cmd)
+if stats.gpu_samples > 0 {
+    avg_gpu_ms := f64(stats.gpu_time_ns) / f64(stats.gpu_samples) / 1e6
+    avg_cpu_ms := f64(stats.cpu_time_ns) / f64(stats.draw_count) / 1e6
+}
+```
+
+- Uses `GL_TIME_ELAPSED` via `glGetQueryObjectui64v` on Desktop OpenGL 3.3 Core and `EXT_disjoint_timer_query_webgl2` on WebGL2 (automatically discarding disjoint frames).
+- If a browser disables timer queries for privacy (e.g., Firefox), `ctx.limits.timer_query` is `false` and `oregl` silently records CPU timings with zero GL errors.
+
+---
+
+## 6. Headless Unit Testing (`Backend_Kind.Mock`)
+
+Test your renderer's state transitions, resource lifetimes, command compilation, and leak freedom without opening a window or GPU context:
+
+```odin
+ctx, ok := oregl.init(oregl.Init_Options{
+    backend = .Mock,
+    width   = 640,
+    height  = 480,
+})
+defer oregl.destroy(ctx)
+```
+
+Combine with Odin's `mem.Tracking_Allocator` (as in [`tests/oregl_unit_test.odin`](../tests/oregl_unit_test.odin)) to assert zero memory leaks and exact draw/state-change counts in milliseconds.

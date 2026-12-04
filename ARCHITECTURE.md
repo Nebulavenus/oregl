@@ -28,8 +28,20 @@ oregl/
 ├── examples/
 │   ├── demo_shared/           # Cross-platform GPGPU + instanced rendering demo logic
 │   ├── wasm/                  # #+build js — WebGL2 entry point + index.html harness
-│   └── native/                # #+build !js — Windows SDL3 + OpenGL 3.3 Core runner
-├── build.ps1                  # Unified build, check, test, wasm, native, serve, clean script
+│   ├── native/                # #+build !js — Windows SDL3 + OpenGL 3.3 Core runner
+│   ├── gothic_rt/             # Cross-platform Hybrid G-Buffer + RT + XPBD showcase
+│   ├── gothic_rt_wasm/        # #+build js — WebGL2 runner + Inspector UI for Gothic RT
+│   └── gothic_rt_native/      # #+build !js — Native SDL3 + OpenGL runner for Gothic RT
+├── docs/
+│   ├── getting_started.md     # Cross-platform setup & core tutorials
+│   ├── commands_and_state.md  # Commands, scopes, draw_batch, FBOs, profiling & Mock testing
+│   ├── gpgpu_tutorial.md      # Ping_Pong, Ping_Pong_3D, Reductions, TF & Async_Readback
+│   ├── api_reference.md       # Complete `package oregl` public API reference
+│   ├── gpgpu_readback.md      # Pixel readback & PBO repacking deep dive
+│   ├── limitations.md         # SDK bugs, audit log & regl parity notes
+│   └── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits
+├── build.ps1                  # Unified build, check, test, wasm, native, serve, release, clean script
+├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document
 ├── AGENTS.md                  # Agent instructions and conventions
 └── CHANGELOG.md               # Notable changes

@@ -227,8 +227,19 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 				case sdl.K_G:
 					eng.settings.gi_mode = grt.GI_Mode((i32(eng.settings.gi_mode) + 1) % 3)
 				case sdl.K_R:
-					next_w: i32 = eng.settings.target_width == 320 ? 480 : (eng.settings.target_width == 480 ? 640 : 320)
+					presets := [7]i32{320, 480, 640, 960, 1280, 1600, 1920}
+					next_w: i32 = presets[0]
+					for p in presets {
+						if p > eng.settings.target_width {
+							next_w = p
+							break
+						}
+					}
 					grt.engine_set_render_scale(eng, next_w)
+				case sdl.K_LEFTBRACKET:
+					grt.engine_set_render_scale(eng, eng.settings.target_width - 80)
+				case sdl.K_RIGHTBRACKET:
+					grt.engine_set_render_scale(eng, eng.settings.target_width + 80)
 				case sdl.K_T:
 					eng.settings.restir_enable = !eng.settings.restir_enable
 				case sdl.K_J:

@@ -235,8 +235,17 @@
                     <select id="selRes" class="mono">
                         <option value="320" selected>320x180 (Retro Fast)</option>
                         <option value="480">480x270 (Balanced)</option>
-                        <option value="640">640x360 (High GPU)</option>
+                        <option value="640">640x360 (High)</option>
+                        <option value="960">960x540 (qHD)</option>
+                        <option value="1280">1280x720 (720p HD)</option>
+                        <option value="1600">1600x900 (900p HD+)</option>
+                        <option value="1920">1920x1080 (1080p FHD)</option>
+                        <option value="custom">Custom Width</option>
                     </select>
+                </div>
+                <div>
+                    <div class="row"><span>Target Width</span><span id="valResWidth" class="mono amber">320px</span></div>
+                    <input id="sldResWidth" type="range" min="160" max="1920" step="16" value="320">
                 </div>
                 <div class="row">
                     <span>Buffer View</span>
@@ -399,8 +408,24 @@
                 document.getElementById("valWind").textContent = v.toFixed(2);
                 if (ex.set_wind) ex.set_wind(v);
             });
-            document.getElementById("selRes").addEventListener("change", (e) => {
-                if (ex.set_render_scale) ex.set_render_scale(parseInt(e.target.value, 10));
+            const selRes = document.getElementById("selRes");
+            const sldResWidth = document.getElementById("sldResWidth");
+            const valResWidth = document.getElementById("valResWidth");
+            const presetWidths = new Set([320, 480, 640, 960, 1280, 1600, 1920]);
+            const applyRenderWidth = (w) => {
+                const clamped = Math.max(160, Math.min(1920, Math.round(w)));
+                sldResWidth.value = String(clamped);
+                valResWidth.textContent = clamped + "px";
+                selRes.value = presetWidths.has(clamped) ? String(clamped) : "custom";
+                if (ex.set_render_scale) ex.set_render_scale(clamped);
+            };
+            selRes.addEventListener("change", (e) => {
+                if (e.target.value !== "custom") {
+                    applyRenderWidth(parseInt(e.target.value, 10));
+                }
+            });
+            sldResWidth.addEventListener("input", (e) => {
+                applyRenderWidth(parseInt(e.target.value, 10));
             });
             document.getElementById("selViewMode").addEventListener("change", (e) => {
                 if (ex.set_view_mode) ex.set_view_mode(parseInt(e.target.value, 10));

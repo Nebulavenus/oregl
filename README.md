@@ -1,0 +1,161 @@
+# `oregl`
+
+An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting **WebGL2 (`js_wasm32`)** and **Desktop OpenGL 3.3 Core (`vendor:OpenGL` + `vendor:sdl3`)**, with a recording **Mock** backend for headless unit testing and first-class **GPGPU** compute primitives.
+
+`oregl` replaces OpenGL's error-prone global state machine with two explicit abstractions — **Resources** (generational handles) and **Commands** (declarative draw calls with `Maybe(T)` state overrides and stackable scopes) — verified leak-free under Odin's tracking allocator.
+
+## Highlights
+
+| Area | Capabilities |
+| --- | --- |
+| **Targets** | WebGL2 (`js_wasm32` via `vendor:wasm/WebGL`), Desktop OpenGL 3.3 Core (`!js` via `vendor:OpenGL` + `vendor:sdl3`), and headless `Mock` backend. |
+| **Safe Handles** | Generational `{id, gen}` handles (`Buffer_Handle`, `Texture_Handle`, `Framebuffer_Handle`, `VAO_Handle`, `Command_Handle`, etc.) prevent use-after-free and tear down cleanly in reverse dependency order on `oregl.destroy`. |
+| **Stateless Pipeline** | Full WebGL2 pipeline state diffing (`Pipeline_State`), `Maybe(T)` `State_Overrides`, composable `scope_begin`/`scope_end`/`scope_call`, invariant-hoisted `draw_batch`, hardware instancing, matrix attributes, and `Transient_Buffer` streaming rings. |
+| **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` automatically adapts it to `#version 330 core` on Desktop GL, deduplicates programs, supports `#define` variants, and binds an internal VAO for attribute-less `gl_VertexID` draws. |
+| **Textures & FBOs** | 2D, Cube, 2D-Array, 3D, compressed (`ETC2`/`BC1`/`BC3`/`ASTC`), integer/float/depth formats, hardware `Sampler` objects, LRU texture-unit caching, MRT/MSAA/layered `Framebuffer`s, `Framebuffer_Cube`, and PBO unpack uploads. |
+| **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
+| **Profiling & Recovery** | Per-command CPU + GPU timer profiling (`EXT_disjoint_timer_query_webgl2` / GL 3.3 `TIME_ELAPSED`), hardware occlusion/TF queries, debug FBO feedback-loop detection, and automatic WebGL2 context-loss resource restoration. |
+
+---
+
+## Quick Start
+
+### Prerequisites
+- [Odin](https://odin-lang.org/) compiler on `PATH`.
+- Windows PowerShell (for `.\build.ps1`; SDL3 is shipped with Odin's `vendor:sdl3` and copied automatically).
+
+### Build, Test, and Run Demos
+
+```powershell
+# Typecheck all 11 native + js_wasm32 packages
+.\build.ps1 check
+
+# Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
+.\build.ps1 test
+
+# Default demo (Gray-Scott reaction-diffusion GPGPU + Transform Feedback particles)
+.\build.ps1 run-native                      # Native SDL3 + OpenGL 3.3 Core
+.\build.ps1 run-native --smoke-test         # Headless GPU smoke test + leak check
+.\build.ps1 run-wasm -Port 8080             # Build WebGL2 WASM and open in browser
+
+# Gothic Hybrid-RT + XPBD Physics Engine showcase
+.\build.ps1 run-native -Demo gothic
+.\build.ps1 run-native -Demo gothic --smoke-test
+.\build.ps1 run-wasm -Demo gothic -Port 8080
+
+# Optimized release builds (native + WASM)
+.\build.ps1 release
+.\build.ps1 release -Demo gothic
+```
+
+---
+
+## Minimal Example: Hello Triangle
+
+The same rendering code runs unchanged on WebGL2 and Desktop OpenGL 3.3 Core:
+
+```odin
+package app
+
+import "oregl"
+
+VERT :: `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec3 a_col;
+out vec3 v_col;
+void main() {
+    v_col = a_col;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`
+
+FRAG :: `#version 300 es
+precision highp float;
+in vec3 v_col;
+out vec4 out_color;
+void main() {
+    out_color = vec4(v_col, 1.0);
+}
+`
+
+Vertex :: struct {
+    pos: [2]f32,
+    col: [3]f32,
+}
+
+Renderer :: struct {
+    vbo: oregl.Buffer_Handle,
+    vao: oregl.VAO_Handle,
+    cmd: oregl.Command_Handle,
+}
+
+renderer_init :: proc(ctx: ^oregl.Context) -> (r: Renderer, ok: bool) {
+    verts := [3]Vertex{
+        {pos = {-0.6, -0.5}, col = {1, 0.2, 0.2}},
+        {pos = { 0.6, -0.5}, col = {0.2, 1, 0.2}},
+        {pos = { 0.0,  0.6}, col = {0.2, 0.4, 1}},
+    }
+
+    r.vbo, ok = oregl.buffer_create_slice(ctx, verts[:], .Array, .Static_Draw, persistent = true)
+    if !ok { return }
+
+    attrs := [2]oregl.Attribute_Desc{
+        {location = 0, buffer = r.vbo, size = 2, type = .F32, stride = size_of(Vertex), offset = offset_of(Vertex, pos)},
+        {location = 1, buffer = r.vbo, size = 3, type = .F32, stride = size_of(Vertex), offset = offset_of(Vertex, col)},
+    }
+    r.vao, ok = oregl.vao_create(ctx, oregl.VAO_Desc{attributes = attrs[:], count = 3})
+    if !ok { return }
+
+    r.cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
+        vert  = VERT,
+        frag  = FRAG,
+        vao   = r.vao,
+        state = oregl.State_Overrides{
+            depth = oregl.depth_state(enable = false, mask = false),
+            cull  = oregl.cull_state(enable = false),
+        },
+    })
+    return r, ok
+}
+
+renderer_frame :: proc(ctx: ^oregl.Context, r: ^Renderer, dt: f64) {
+    oregl.begin_frame(ctx, dt)
+    oregl.clear(ctx, oregl.Clear_Options{
+        color = [4]f32{0.08, 0.09, 0.12, 1.0},
+    })
+    _ = oregl.draw(ctx, r.cmd)
+}
+```
+
+See [docs/getting_started.md](docs/getting_started.md) for the complete native SDL3 and WebGL2 WASM entrypoints.
+
+---
+
+## Included Showcases
+
+1. **Default GPGPU Demo** ([`examples/demo_shared`](examples/demo_shared), [`examples/native`](examples/native), [`examples/wasm`](examples/wasm)):
+   - Gray-Scott reaction-diffusion PDE on a `Ping_Pong` `RGBA32F` grid (`Compute_Pass`).
+   - 512 GPU-simulated particles via `TF_Ping_Pong` Transform Feedback rendered with scoped additive instancing.
+   - `Reduction_Pyramid` GPU sum verification and built-in GPU self-test.
+2. **Gothic Hybrid-RT + XPBD Physics Engine** ([`examples/gothic_rt`](examples/gothic_rt), [`examples/gothic_rt_native`](examples/gothic_rt_native), [`examples/gothic_rt_wasm`](examples/gothic_rt_wasm)):
+   - Instanced 4-MRT G-Buffer (`RGBA32F` + 3× `RGBA16F` + `Depth24`) with unjittered motion vectors.
+   - Binned SAH 2-level BVH (`BLAS` + `TLAS`) for triangle-mesh braziers, `16×8×16` `.RGBA8UI` 3D light grid, and Lightweight ReSTIR DI.
+   - Blue-noise disk-sampled soft sun and torch/orb area shadows, 1-bounce GI + screen-space radiance feedback, volumetric god-rays, depth-weighted TAA with toggleable sub-pixel jitter, shared-depth forward sparks (`Transient_Buffer`), deterministic XPBD rigid-body + cloth physics, and live GPU/CPU telemetry.
+
+---
+
+## Documentation
+
+### Tutorials & Guides
+- **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, triangles, indexed meshes, textures/samplers, UBOs, portable GLSL, resize, and context-loss recovery.
+- **[Commands, State & Scopes](docs/commands_and_state.md)** — `State_Overrides`, nested scopes, `draw_batch`, instancing, `Transient_Buffer`, MRT/MSAA/Cube framebuffers, profiling, and Mock unit testing.
+- **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid`, `TF_Ping_Pong` (Interleaved & SOA), and `Async_Readback`.
+- **[API Reference](docs/api_reference.md)** — Concise reference of all `package oregl` types, descriptors, and procedures.
+
+### Architecture & Platform Reference
+- **[Architecture](ARCHITECTURE.md)** — Module breakdown, backend vtable, handle pool, state diffing, and coding conventions.
+- **[GPGPU & Pixel Readback Deep Dive](docs/gpgpu_readback.md)** — How WebGL2/Desktop GL `read_pixels`, PBO `Async_Readback`, and format repacking work.
+- **[Limitations & Resolution Log](docs/limitations.md)** — Upstream SDK notes, audit history, and `regl` parity status.
+- **[Hard Platform & Spec Limits](docs/platform_limits.md)** — Non-eliminable WebGL2, OpenGL 3.3 Core, and browser constraints.
+- **[Changelog](CHANGELOG.md)** — Notable additions and fixes.
