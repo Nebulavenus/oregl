@@ -155,7 +155,7 @@ Ping_Pong_3D_Desc :: struct {
 	width:  i32,
 	height: i32,
 	depth:  i32,
-	target: Texture_Target,
+	target: Maybe(Texture_Target),
 	format: Texture_Format,
 	filter: Filter_Mode,
 	wrap:   Wrap_Mode,
@@ -192,19 +192,36 @@ Async_Readback :: struct {
 }
 
 ping_pong_create :: proc(ctx: ^Context, desc: Ping_Pong_Desc) -> (Ping_Pong, bool) {
-	w := desc.width > 0 ? desc.width : 1
-	h := desc.height > 0 ? desc.height : 1
+	if ctx.context_lost {
+		set_error(ctx, "cannot create ping-pong while context is lost")
+		return {}, false
+	}
+	if desc.width <= 0 || desc.height <= 0 {
+		report_misuse(ctx, .GPGPU, "ping_pong_create width and height must be positive")
+		return {}, false
+	}
+	if desc.color_count < 0 {
+		report_misuse(ctx, .GPGPU, "ping_pong_create color_count cannot be negative")
+		return {}, false
+	}
+	if desc.color_count > 0 && len(desc.formats) > 0 && desc.color_count != len(desc.formats) {
+		report_misuse(ctx, .GPGPU, "ping_pong_create color_count conflicts with len(formats)")
+		return {}, false
+	}
+	w := desc.width
+	h := desc.height
 
 	count := desc.color_count
 	if len(desc.formats) > 0 {
 		count = len(desc.formats)
 	}
-	if count <= 0 {
+	if count == 0 {
 		count = 1
 	}
 	max_color := min(MAX_COLOR_ATTACHMENTS, int(ctx.limits.max_color_attachments), int(ctx.limits.max_draw_buffers))
 	if count > max_color {
-		count = max_color
+		report_misuse(ctx, .GPGPU, "ping_pong_create color_count exceeds hardware limit")
+		return {}, false
 	}
 
 	fmt := desc.format
@@ -271,10 +288,18 @@ ping_pong_write_fbo :: proc(pp: ^Ping_Pong) -> Framebuffer_Handle {
 }
 
 ping_pong_read_texture :: proc(ctx: ^Context, pp: ^Ping_Pong, attachment: int = 0) -> Texture_Handle {
+	if pp == nil || attachment < 0 || attachment >= pp.color_count {
+		report_misuse(ctx, .GPGPU, "ping_pong_read_texture invalid ping-pong or attachment index out of range")
+		return {}
+	}
 	return framebuffer_color_texture(ctx, pp.fbos[pp.current], attachment)
 }
 
 ping_pong_write_texture :: proc(ctx: ^Context, pp: ^Ping_Pong, attachment: int = 0) -> Texture_Handle {
+	if pp == nil || attachment < 0 || attachment >= pp.color_count {
+		report_misuse(ctx, .GPGPU, "ping_pong_write_texture invalid ping-pong or attachment index out of range")
+		return {}
+	}
 	return framebuffer_color_texture(ctx, pp.fbos[1 - pp.current], attachment)
 }
 
@@ -283,6 +308,10 @@ ping_pong_swap :: proc(pp: ^Ping_Pong) {
 }
 
 ping_pong_upload :: proc(ctx: ^Context, pp: ^Ping_Pong, data: []byte, attachment: int = 0) -> bool {
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "ping_pong_upload called with nil Ping_Pong")
+		return false
+	}
 	tex := ping_pong_read_texture(ctx, pp, attachment)
 	if tex.id == 0 {
 		return false
@@ -295,18 +324,42 @@ ping_pong_upload_slice :: proc(ctx: ^Context, pp: ^Ping_Pong, data: []$T, attach
 }
 
 ping_pong_clear :: proc(ctx: ^Context, pp: ^Ping_Pong, color: [4]f32) {
+	if ctx.context_lost || pp == nil {
+		return
+	}
 	for i in 0 ..< 2 {
 		for att in 0 ..< pp.color_count {
-			clear_color_attachment_f32(ctx, pp.fbos[i], i32(att), color)
+			fmt := pp.formats[att]
+			info := texture_format_info(fmt)
+			if info.is_integer {
+				if is_signed_int_texture_format(fmt) {
+					clear_color_attachment_i32(ctx, pp.fbos[i], i32(att), [4]i32{i32(color[0]), i32(color[1]), i32(color[2]), i32(color[3])})
+				} else {
+					clear_color_attachment_u32(ctx, pp.fbos[i], i32(att), [4]u32{u32(max(color[0], 0)), u32(max(color[1], 0)), u32(max(color[2], 0)), u32(max(color[3], 0))})
+				}
+			} else {
+				clear_color_attachment_f32(ctx, pp.fbos[i], i32(att), color)
+			}
 		}
 	}
 }
 
 ping_pong_resize :: proc(ctx: ^Context, pp: ^Ping_Pong, width, height: i32) -> bool {
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "ping_pong_resize called with nil Ping_Pong")
+		return false
+	}
+	if width <= 0 || height <= 0 {
+		report_misuse(ctx, .GPGPU, "ping_pong_resize dimensions must be positive")
+		return false
+	}
+	old_w := pp.width
+	old_h := pp.height
 	if !framebuffer_resize(ctx, pp.fbos[0], width, height) {
 		return false
 	}
 	if !framebuffer_resize(ctx, pp.fbos[1], width, height) {
+		_ = framebuffer_resize(ctx, pp.fbos[0], old_w, old_h)
 		return false
 	}
 	pp.width = width
@@ -315,7 +368,8 @@ ping_pong_resize :: proc(ctx: ^Context, pp: ^Ping_Pong, width, height: i32) -> b
 }
 
 ping_pong_readback :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []byte, attachment: int = 0) -> bool {
-	if attachment < 0 || attachment >= pp.color_count {
+	if pp == nil || attachment < 0 || attachment >= pp.color_count {
+		report_misuse(ctx, .GPGPU, "ping_pong_readback invalid ping-pong or attachment index out of range")
 		return false
 	}
 	return read_pixels(ctx, Read_Options{
@@ -330,6 +384,15 @@ ping_pong_readback :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []byte, attachmen
 }
 
 ping_pong_readback_f32 :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []f32, attachment: int = 0) -> bool {
+	if pp == nil || attachment < 0 || attachment >= pp.color_count {
+		report_misuse(ctx, .GPGPU, "ping_pong_readback_f32 invalid ping-pong or attachment index out of range")
+		return false
+	}
+	fmt := pp.formats[attachment]
+	if !is_float32_color_format(fmt) {
+		report_misuse(ctx, .GPGPU, "ping_pong_readback_f32 requires a 32-bit float attachment format (R32F, RG32F, RGBA32F)")
+		return false
+	}
 	return ping_pong_readback(ctx, pp, slice.to_bytes(dst), attachment)
 }
 
@@ -378,13 +441,21 @@ compute_pass_dispatch :: proc(
 	uniforms: []Uniform_Binding = nil,
 	ubos: []UBO_Binding = nil,
 ) -> bool {
-	fw, fh := framebuffer_dimensions(ctx, dst_fbo)
+	if dst_fbo.id == 0 {
+		report_misuse(ctx, .GPGPU, "compute_pass_dispatch requires a non-zero target Framebuffer_Handle")
+		return false
+	}
+	fb_res, fok := pool_get(&ctx.framebuffers, Handle(dst_fbo))
+	if !fok {
+		report_misuse(ctx, .GPGPU, "compute_pass_dispatch called with invalid target Framebuffer_Handle")
+		return false
+	}
 	args := Draw_Args{
 		uniforms = uniforms,
 		ubos     = ubos,
 		state = State_Overrides{
 			framebuffer = dst_fbo,
-			viewport    = Viewport_State{x = 0, y = 0, w = fw, h = fh, use_full_fb = false},
+			viewport    = Viewport_State{x = 0, y = 0, w = fb_res.width, h = fb_res.height, use_full_fb = false},
 		},
 	}
 	return draw(ctx, pass.cmd, &args)
@@ -399,6 +470,14 @@ compute_pass_step :: proc(
 	ubos: []UBO_Binding = nil,
 	sampler: Sampler_Handle = {},
 ) -> bool {
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "compute_pass_step called with nil Ping_Pong")
+		return false
+	}
+	read_tex := ping_pong_read_texture(ctx, pp, 0)
+	if read_tex.id == 0 {
+		return false
+	}
 	total := 1 + len(extra_uniforms)
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
@@ -413,7 +492,7 @@ compute_pass_step :: proc(
 
 	bindings[0] = Uniform_Binding{
 		name    = state_uniform_name,
-		value   = ping_pong_read_texture(ctx, pp, 0),
+		value   = read_tex,
 		sampler = sampler,
 	}
 	for u, i in extra_uniforms {
@@ -435,7 +514,15 @@ compute_pass_step_mrt :: proc(
 	extra_uniforms: []Uniform_Binding = nil,
 	ubos: []UBO_Binding = nil,
 ) -> bool {
-	n_state := min(len(state_uniform_names), pp.color_count)
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "compute_pass_step_mrt called with nil Ping_Pong")
+		return false
+	}
+	if len(state_uniform_names) != pp.color_count {
+		report_misuse(ctx, .GPGPU, "compute_pass_step_mrt len(state_uniform_names) must match pp.color_count")
+		return false
+	}
+	n_state := pp.color_count
 	total := n_state + len(extra_uniforms)
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
@@ -471,7 +558,21 @@ reduction_create :: proc(
 	op: Reduction_Op = .Sum,
 	format: Texture_Format = .RGBA32F,
 ) -> (Reduction_Pyramid, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create reduction pyramid while context is lost")
+		return {}, false
+	}
 	if width <= 0 || height <= 0 {
+		report_misuse(ctx, .GPGPU, "reduction_create width and height must be positive")
+		return {}, false
+	}
+	info := texture_format_info(format)
+	if info.is_integer || info.is_depth || info.is_stencil || info.is_compressed {
+		report_misuse(ctx, .GPGPU, "reduction_create does not support integer, depth, stencil, or compressed formats")
+		return {}, false
+	}
+	if !info.is_float && (op == .Sum || op == .Avg) {
+		report_misuse(ctx, .GPGPU, "reduction_create Sum/Avg requires a floating-point texture format to avoid [0,1] clamping")
 		return {}, false
 	}
 
@@ -547,14 +648,32 @@ reduction_create :: proc(
 }
 
 reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> ([4]f32, bool) {
-	if red == nil || len(red.levels) == 0 || input_tex.id == 0 {
+	if ctx.context_lost {
+		return {}, false
+	}
+	if red == nil || len(red.levels) == 0 {
+		report_misuse(ctx, .GPGPU, "reduction_run called with invalid Reduction_Pyramid")
+		return {}, false
+	}
+	tres, tok := pool_get(&ctx.textures, Handle(input_tex))
+	if !tok {
+		report_misuse(ctx, .GPGPU, "reduction_run called with invalid input texture handle")
+		return {}, false
+	}
+	if tres.target != .Tex_2D {
+		report_misuse(ctx, .GPGPU, "reduction_run requires a Tex_2D input texture")
+		return {}, false
+	}
+	tinfo := texture_format_info(tres.format)
+	if tinfo.is_integer || tinfo.is_depth || tinfo.is_stencil || tinfo.is_compressed {
+		report_misuse(ctx, .GPGPU, "reduction_run requires a non-integer, non-depth, uncompressed color texture")
 		return {}, false
 	}
 
 	cur_tex := input_tex
-	cur_w, cur_h := texture_size(ctx, input_tex)
+	cur_w, cur_h := tres.width, tres.height
 	if cur_w <= 0 || cur_h <= 0 || cur_w != red.width || cur_h != red.height {
-		set_error(ctx, "reduction_run input texture size does not match pyramid dimensions")
+		report_misuse(ctx, .GPGPU, "reduction_run input texture size does not match pyramid dimensions")
 		return {}, false
 	}
 
@@ -627,26 +746,51 @@ reduction_destroy :: proc(ctx: ^Context, red: ^Reduction_Pyramid) {
 }
 
 tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_Pong, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create transform feedback ping-pong while context is lost")
+		return {}, false
+	}
 	is_separate := desc.mode == .Separate
-	if desc.element_count <= 0 || len(desc.varyings) == 0 {
-		set_error(ctx, "invalid transform feedback ping-pong descriptor")
+	if desc.element_count <= 0 || len(desc.varyings) == 0 || len(desc.attributes) == 0 {
+		report_misuse(ctx, .GPGPU, "invalid transform feedback ping-pong descriptor")
 		return {}, false
 	}
 	if is_separate {
 		max_sep := min(MAX_TF_BUFFERS, int(ctx.limits.max_tf_separate_attribs))
 		if len(desc.separate_strides) != len(desc.varyings) || len(desc.varyings) > max_sep {
-			set_error(ctx, "invalid separate transform feedback strides or varying count")
+			report_misuse(ctx, .GPGPU, "invalid separate transform feedback strides or varying count")
 			return {}, false
 		}
-		for s in desc.separate_strides {
+		if len(desc.attributes) > len(desc.varyings) {
+			report_misuse(ctx, .GPGPU, "separate transform feedback attribute count cannot exceed varying count")
+			return {}, false
+		}
+		if len(desc.separate_initial_data) > 0 && len(desc.separate_initial_data) != len(desc.varyings) {
+			report_misuse(ctx, .GPGPU, "separate_initial_data length must match varyings length")
+			return {}, false
+		}
+		for s, bi in desc.separate_strides {
 			if s <= 0 {
-				set_error(ctx, "separate transform feedback stride must be positive")
+				report_misuse(ctx, .GPGPU, "separate transform feedback stride must be positive")
+				return {}, false
+			}
+			expected_bytes := int(desc.element_count) * s
+			if bi < len(desc.separate_initial_data) && len(desc.separate_initial_data[bi]) > 0 &&
+			   len(desc.separate_initial_data[bi]) != expected_bytes {
+				report_misuse(ctx, .GPGPU, "separate_initial_data byte size must equal element_count * stride")
 				return {}, false
 			}
 		}
-	} else if desc.element_stride <= 0 {
-		set_error(ctx, "invalid transform feedback element stride")
-		return {}, false
+	} else {
+		if desc.element_stride <= 0 {
+			report_misuse(ctx, .GPGPU, "invalid transform feedback element stride")
+			return {}, false
+		}
+		expected_bytes := int(desc.element_count) * desc.element_stride
+		if len(desc.initial_data) > 0 && len(desc.initial_data) != expected_bytes {
+			report_misuse(ctx, .GPGPU, "transform feedback initial_data byte size must equal element_count * element_stride")
+			return {}, false
+		}
 	}
 
 	buf_count := is_separate ? len(desc.separate_strides) : 1
@@ -705,11 +849,21 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 		for side in 0 ..< 2 {
 			for a, ai in desc.attributes {
 				attrs[ai] = a
-				buf_slot := is_separate ? min(ai, buf_count - 1) : 0
+				buf_slot := is_separate ? ai : 0
 				attrs[ai].buffer = tf.separate_buffers[side][buf_slot]
 				if len(a.name) > 0 {
-					attrs[ai].location = program_attrib_location(ctx, prog_idx, a.name)
+					resolved_loc := program_attrib_location(ctx, prog_idx, a.name)
+					if resolved_loc < 0 {
+						report_misuse(ctx, .Shader, "transform feedback attribute name not found in vertex shader")
+						failed = true
+						break
+					}
+					attrs[ai].location = resolved_loc
+					attrs[ai].name = ""
 				}
+			}
+			if failed {
+				break
 			}
 			v, vok := vao_create(ctx, VAO_Desc{
 				attributes = attrs,
@@ -742,25 +896,35 @@ tf_ping_pong_step :: proc(
 	ubos: []UBO_Binding = nil,
 	count: i32 = -1,
 ) -> bool {
-	if ctx.context_lost || tf == nil || !tf.has_program || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
+	if ctx.context_lost {
+		return false
+	}
+	if tf == nil || !tf.has_program || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_step called with invalid TF_Ping_Pong")
+		return false
+	}
+	if ctx.tf_active {
+		report_misuse(ctx, .GPGPU, "nested transform feedback step is not allowed")
 		return false
 	}
 	prog := &ctx.programs[tf.program_idx]
-	if !prog.alive {
+	if !prog.alive || prog.gl_id == 0 {
+		set_error(ctx, "transform feedback shader program is not alive")
 		return false
 	}
 
-	if count > tf.element_count {
-		set_error(ctx, "tf_ping_pong_step count exceeds element_count")
+	if count < -1 || count > tf.element_count {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_step count out of valid range [-1, element_count]")
 		return false
 	}
-	n := count > 0 ? count : tf.element_count
-	if count == 0 || n <= 0 {
+	n := count >= 0 ? count : tf.element_count
+	if n == 0 {
 		return true
 	}
 
 	read_vao, vok := pool_get(&ctx.vaos, Handle(tf.vaos[tf.current]))
 	if !vok {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_step read VAO is invalid")
 		return false
 	}
 
@@ -769,6 +933,7 @@ tf_ping_pong_step :: proc(
 	for bi in 0 ..< tf.buffer_count {
 		wbuf, bok := pool_get(&ctx.buffers, Handle(tf.separate_buffers[write_side][bi]))
 		if !bok {
+			report_misuse(ctx, .GPGPU, "tf_ping_pong_step write buffer is invalid")
 			return false
 		}
 		write_gl_ids[bi] = wbuf.gl_id
@@ -776,7 +941,9 @@ tf_ping_pong_step :: proc(
 
 	desired := ctx.next_state
 	desired.rasterizer_discard = true
-	sync_pipeline_state(ctx, desired)
+	if !sync_pipeline_state(ctx, desired) {
+		return false
+	}
 	ctx.state_dirty = true
 
 	use_program_cached(ctx, prog.gl_id)
@@ -784,13 +951,36 @@ tf_ping_pong_step :: proc(
 	pinned_mask: u32 = 0
 	defer release_pinned_texture_units(ctx, pinned_mask)
 
+	for u in ctx.scoped_uniforms {
+		if uniform_list_contains(uniforms, u.name) {
+			continue
+		}
+		if !upload_uniform(ctx, tf.program_idx, u, &pinned_mask) {
+			return false
+		}
+	}
 	for u in uniforms {
-		upload_uniform(ctx, tf.program_idx, u, &pinned_mask)
+		if !upload_uniform(ctx, tf.program_idx, u, &pinned_mask) {
+			return false
+		}
 	}
 	ubo_tracker: UBO_Slot_Tracker
-	bind_ubo_list(ctx, tf.program_idx, ubos, &ubo_tracker)
+	if !bind_ubo_list(ctx, tf.program_idx, ctx.scoped_ubos[:], &ubo_tracker) {
+		return false
+	}
+	if !bind_ubo_list(ctx, tf.program_idx, ubos, &ubo_tracker) {
+		return false
+	}
 
 	b := &ctx.backend
+	ctx.tf_active = true
+	defer {
+		ctx.tf_active = false
+		if !ctx.next_state.rasterizer_discard && ctx.current_state.rasterizer_discard {
+			b.disable(b, GL_RASTERIZER_DISCARD)
+			ctx.current_state.rasterizer_discard = false
+		}
+	}
 	bind_vao_cached(ctx, read_vao.gl_id)
 	apply_vao_const_attribs(ctx, read_vao)
 	for bi in 0 ..< tf.buffer_count {
@@ -825,11 +1015,16 @@ tf_ping_pong_read_vao :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle {
 }
 
 tf_ping_pong_readback :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool {
+	if tf == nil {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_readback called with nil TF_Ping_Pong")
+		return false
+	}
 	return buffer_read(ctx, tf.buffers[tf.current], dst, 0)
 }
 
 tf_ping_pong_readback_at :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool {
-	if slot < 0 || slot >= tf.buffer_count {
+	if tf == nil || slot < 0 || slot >= tf.buffer_count {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_readback_at invalid TF_Ping_Pong or slot out of range")
 		return false
 	}
 	return buffer_read(ctx, tf.separate_buffers[tf.current][slot], dst, 0)
@@ -856,10 +1051,25 @@ tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 }
 
 ping_pong_3d_create :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pong_3D, bool) {
-	w := desc.width > 0 ? desc.width : 1
-	h := desc.height > 0 ? desc.height : 1
-	d := desc.depth > 0 ? desc.depth : 1
-	target := desc.target == .Tex_2D_Array ? Texture_Target.Tex_2D_Array : Texture_Target.Tex_3D
+	if ctx.context_lost {
+		set_error(ctx, "cannot create 3D ping-pong while context is lost")
+		return {}, false
+	}
+	if desc.width <= 0 || desc.height <= 0 || desc.depth <= 0 {
+		report_misuse(ctx, .GPGPU, "ping_pong_3d_create width, height, and depth must be positive")
+		return {}, false
+	}
+	target := Texture_Target.Tex_3D
+	if t, has_t := desc.target.?; has_t {
+		if t != .Tex_3D && t != .Tex_2D_Array {
+			report_misuse(ctx, .GPGPU, "ping_pong_3d_create target must be Tex_3D or Tex_2D_Array")
+			return {}, false
+		}
+		target = t
+	}
+	w := desc.width
+	h := desc.height
+	d := desc.depth
 
 	pp := Ping_Pong_3D{
 		width  = w,
@@ -951,11 +1161,16 @@ ping_pong_3d_swap :: proc(pp: ^Ping_Pong_3D) {
 }
 
 ping_pong_3d_upload :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []byte) -> bool {
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "ping_pong_3d_upload called with nil Ping_Pong_3D")
+		return false
+	}
 	return texture_subimage(ctx, pp.textures[pp.current], data, 0, 0, pp.width, pp.height, 0, pp.depth)
 }
 
 ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []byte) -> bool {
-	if layer < 0 || int(layer) >= len(pp.layer_fbos[pp.current]) {
+	if pp == nil || layer < 0 || int(layer) >= len(pp.layer_fbos[pp.current]) {
+		report_misuse(ctx, .GPGPU, "ping_pong_3d_readback_layer invalid Ping_Pong_3D or layer out of range")
 		return false
 	}
 	return read_pixels(ctx, Read_Options{
@@ -979,6 +1194,10 @@ compute_pass_step_3d :: proc(
 	ubos: []UBO_Binding = nil,
 	sampler: Sampler_Handle = {},
 ) -> bool {
+	if pp == nil {
+		report_misuse(ctx, .GPGPU, "compute_pass_step_3d called with nil Ping_Pong_3D")
+		return false
+	}
 	total := 2 + len(extra_uniforms)
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
@@ -1008,13 +1227,32 @@ compute_pass_step_3d :: proc(
 }
 
 async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Async_Readback, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create async readback while context is lost")
+		return {}, false
+	}
 	if width <= 0 || height <= 0 {
+		report_misuse(ctx, .GPGPU, "async_readback_create width and height must be positive")
 		return {}, false
 	}
 	info := texture_format_info(format)
+	if info.is_compressed || info.is_depth || info.is_stencil {
+		report_misuse(ctx, .GPGPU, "async_readback_create does not support compressed, depth, or stencil formats")
+		return {}, false
+	}
+	if ctx.limits.is_webgl2 && format == .R11F_G11F_B10F {
+		report_misuse(ctx, .GPGPU, "async_readback_create cannot read R11F_G11F_B10F directly on WebGL2")
+		return {}, false
+	}
 	xfer := resolve_readback_transfer(ctx, format)
-	byte_size := int(width) * int(height) * int(info.bytes_per_pixel)
-	pbo_byte_size := int(width) * int(height) * int(xfer.bpp)
+	byte_size64 := i64(width) * i64(height) * i64(info.bytes_per_pixel)
+	pbo_byte_size64 := i64(width) * i64(height) * i64(xfer.bpp)
+	if byte_size64 <= 0 || pbo_byte_size64 <= 0 || byte_size64 > i64(max(int)) || pbo_byte_size64 > i64(max(int)) {
+		report_misuse(ctx, .GPGPU, "async_readback_create buffer size overflow")
+		return {}, false
+	}
+	byte_size := int(byte_size64)
+	pbo_byte_size := int(pbo_byte_size64)
 
 	rb := Async_Readback{
 		width           = width,
@@ -1055,13 +1293,27 @@ async_readback_begin :: proc(
 	x: i32 = 0,
 	y: i32 = 0,
 ) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot begin async readback while context is lost")
+		return false
+	}
 	if rb == nil || rb.byte_size <= 0 {
+		report_misuse(ctx, .GPGPU, "async_readback_begin called with invalid Async_Readback")
+		return false
+	}
+	if rb.count >= ASYNC_READBACK_SLOTS {
+		report_misuse(ctx, .GPGPU, "async_readback ring buffer is full; drain with async_readback_poll or async_readback_read first")
+		return false
+	}
+	if x < 0 || y < 0 || attachment < 0 {
+		report_misuse(ctx, .GPGPU, "async_readback_begin coordinates and attachment cannot be negative")
 		return false
 	}
 
 	slot := rb.tail
 	pbo_res, pok := pool_get(&ctx.buffers, Handle(rb.pbos[slot]))
 	if !pok {
+		report_misuse(ctx, .GPGPU, "async_readback_begin PBO handle is invalid")
 		return false
 	}
 
@@ -1069,14 +1321,38 @@ async_readback_begin :: proc(
 	if fbo.id != 0 {
 		fb_res, fok := pool_get(&ctx.framebuffers, Handle(fbo))
 		if !fok {
+			report_misuse(ctx, .Framebuffer, "async_readback_begin called with invalid Framebuffer_Handle")
 			return false
 		}
+		if int(attachment) >= fb_res.color_count {
+			report_misuse(ctx, .Framebuffer, "async_readback_begin attachment index out of range")
+			return false
+		}
+		if i64(x) + i64(rb.width) > i64(fb_res.width) || i64(y) + i64(rb.height) > i64(fb_res.height) {
+			report_misuse(ctx, .Framebuffer, "async_readback_begin region exceeds framebuffer dimensions")
+			return false
+		}
+		if fb_res.color_rbs[attachment].id != 0 {
+			if rb_att, rbok := pool_get(&ctx.renderbuffers, Handle(fb_res.color_rbs[attachment])); rbok && rb_att.samples > 1 {
+				report_misuse(ctx, .Framebuffer, "async_readback_begin cannot read from a multisampled framebuffer")
+				return false
+			}
+		}
 		fb_gl = fb_res.gl_id
+	} else {
+		if attachment != 0 {
+			report_misuse(ctx, .Framebuffer, "async_readback_begin on default framebuffer requires attachment = 0")
+			return false
+		}
+		if i64(x) + i64(rb.width) > i64(ctx.width) || i64(y) + i64(rb.height) > i64(ctx.height) {
+			report_misuse(ctx, .Framebuffer, "async_readback_begin region exceeds default framebuffer dimensions")
+			return false
+		}
 	}
 
 	b := &ctx.backend
 	if rb.fences[slot] != 0 {
-		b.delete_sync(b, rb.fences[slot])
+		fence_destroy(ctx, rb.fences[slot])
 		rb.fences[slot] = 0
 	}
 
@@ -1100,14 +1376,10 @@ async_readback_begin :: proc(
 	if !b.read_pixels_pbo(b, pbo_res.gl_id, x, y, rb.width, rb.height, rb.transfer_format, rb.transfer_type) {
 		return false
 	}
-	rb.fences[slot] = b.fence_sync(b)
+	rb.fences[slot] = fence_create(ctx)
 
 	rb.tail = (rb.tail + 1) % ASYNC_READBACK_SLOTS
-	if rb.count < ASYNC_READBACK_SLOTS {
-		rb.count += 1
-	} else {
-		rb.head = rb.tail
-	}
+	rb.count += 1
 	return true
 }
 
@@ -1119,14 +1391,14 @@ async_readback_ready_count :: proc(rb: ^Async_Readback) -> int {
 }
 
 async_readback_is_ready :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool {
-	if rb == nil || rb.count <= 0 {
+	if ctx.context_lost || rb == nil || rb.count <= 0 {
 		return false
 	}
 	fence := rb.fences[rb.head]
 	if fence == 0 {
 		return true
 	}
-	return ctx.backend.client_wait_sync(&ctx.backend, fence, 0)
+	return fence_is_signaled(ctx, fence)
 }
 
 async_readback_poll :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
@@ -1137,17 +1409,28 @@ async_readback_poll :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> 
 }
 
 async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
-	if rb == nil || rb.count <= 0 || len(dst) < rb.byte_size {
+	if ctx.context_lost {
+		return false
+	}
+	if rb == nil || rb.count <= 0 {
+		report_misuse(ctx, .GPGPU, "async_readback_read called with empty or nil Async_Readback")
+		return false
+	}
+	if len(dst) < rb.byte_size {
+		report_misuse(ctx, .GPGPU, "async_readback_read destination slice is smaller than required byte_size")
 		return false
 	}
 
 	slot := rb.head
 	if rb.fences[slot] != 0 {
-		ctx.backend.delete_sync(&ctx.backend, rb.fences[slot])
-		rb.fences[slot] = 0
+		_ = fence_wait(ctx, rb.fences[slot], 1_000_000_000)
 	}
 	ok: bool
-	if rb.needs_repack && len(rb.scratch) >= rb.pbo_byte_size {
+	if rb.needs_repack {
+		if len(rb.scratch) < rb.pbo_byte_size {
+			report_misuse(ctx, .GPGPU, "async_readback internal scratch buffer is undersized")
+			return false
+		}
 		ok = buffer_read(ctx, rb.pbos[slot], rb.scratch[:rb.pbo_byte_size], 0)
 		if ok {
 			repack_readback_pixels(rb.format, int(rb.width) * int(rb.height), rb.scratch[:rb.pbo_byte_size], dst[:rb.byte_size])
@@ -1156,6 +1439,10 @@ async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> 
 		ok = buffer_read(ctx, rb.pbos[slot], dst[:rb.byte_size], 0)
 	}
 
+	if rb.fences[slot] != 0 {
+		fence_destroy(ctx, rb.fences[slot])
+		rb.fences[slot] = 0
+	}
 	rb.head = (rb.head + 1) % ASYNC_READBACK_SLOTS
 	rb.count -= 1
 	return ok
@@ -1167,7 +1454,8 @@ async_readback_destroy :: proc(ctx: ^Context, rb: ^Async_Readback) {
 	}
 	for i in 0 ..< ASYNC_READBACK_SLOTS {
 		if rb.fences[i] != 0 {
-			ctx.backend.delete_sync(&ctx.backend, rb.fences[i])
+			fence_destroy(ctx, rb.fences[i])
+			rb.fences[i] = 0
 		}
 		if rb.pbos[i].id != 0 {
 			buffer_destroy(ctx, rb.pbos[i])

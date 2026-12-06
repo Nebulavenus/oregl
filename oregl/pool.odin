@@ -23,6 +23,8 @@ pool_init :: proc(p: ^Pool($T), allocator: runtime.Allocator) {
 pool_destroy :: proc(p: ^Pool($T)) {
 	delete(p.slots)
 	delete(p.free_list)
+	p.slots = nil
+	p.free_list = nil
 	p.count = 0
 }
 

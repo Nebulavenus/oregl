@@ -16,8 +16,9 @@ foreign webgl2_raw {
 }
 
 WebGL2_State :: struct {
-	allocator: runtime.Allocator,
-	log_buf:   [2048]byte,
+	allocator:     runtime.Allocator,
+	log_buf:       [2048]byte,
+	has_timer_ext: bool,
 }
 
 create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
@@ -44,9 +45,7 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 	}
 
 	if !webgl.CreateCurrentContextById(canvas_id, attrs) {
-		if !webgl.SetCurrentContextById(canvas_id) {
-			return {}, false
-		}
+		return {}, false
 	}
 
 	if !webgl.IsWebGL2Supported() {
@@ -99,6 +98,12 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				return false
 			}
 			webgl.GetExtension(name)
+			if name == "EXT_disjoint_timer_query_webgl2" {
+				s := cast(^WebGL2_State)b.data
+				if s != nil {
+					s.has_timer_ext = true
+				}
+			}
 			return true
 		},
 		drawing_buffer_size = proc(b: ^GL_Backend) -> (i32, i32) {
@@ -177,13 +182,19 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.Clear(mask)
 		},
 		clear_buffer_fv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []f32) {
-			webgl.ClearBufferfv(webgl.Enum(buffer), drawbuffer, values)
+			if len(values) > 0 {
+				webgl.ClearBufferfv(webgl.Enum(buffer), drawbuffer, values)
+			}
 		},
 		clear_buffer_iv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []i32) {
-			webgl.ClearBufferiv(webgl.Enum(buffer), drawbuffer, values)
+			if len(values) > 0 {
+				webgl.ClearBufferiv(webgl.Enum(buffer), drawbuffer, values)
+			}
 		},
 		clear_buffer_uiv = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, values: []u32) {
-			webgl.ClearBufferuiv(webgl.Enum(buffer), drawbuffer, values)
+			if len(values) > 0 {
+				webgl.ClearBufferuiv(webgl.Enum(buffer), drawbuffer, values)
+			}
 		},
 		clear_buffer_fi = proc(b: ^GL_Backend, buffer: GL_Enum, drawbuffer: i32, depth: f32, stencil: i32) {
 			webgl.ClearBufferfi(webgl.Enum(buffer), drawbuffer, depth, stencil)
@@ -208,7 +219,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.CopyBufferSubData(webgl.Enum(read_target), webgl.Enum(write_target), read_off, write_off, size)
 		},
 		get_buffer_sub_data = proc(b: ^GL_Backend, target: GL_Enum, src_offset: int, dst: []byte) {
-			webgl.GetBufferSubData(webgl.Enum(target), src_offset, dst, 0, len(dst))
+			if len(dst) > 0 {
+				webgl.GetBufferSubData(webgl.Enum(target), src_offset, dst, 0, len(dst))
+			}
 		},
 		bind_buffer_base = proc(b: ^GL_Backend, target: GL_Enum, index: u32, buffer: u32) {
 			webgl.BindBufferBase(webgl.Enum(target), i32(index), webgl.Buffer(buffer))
@@ -257,11 +270,17 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), size, data)
 		},
 		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
 			webgl.TexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, rawptr(byte_offset))
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
 			webgl.TexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, rawptr(byte_offset))
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
@@ -287,11 +306,17 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			}
 		},
 		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
 			webgl.CompressedTexSubImage2D(webgl.Enum(target), level, x, y, w, h, webgl.Enum(fmt), size, rawptr(byte_offset))
 			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			if x == 0 && y == 0 && z == 0 {
 				webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
 				webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(fmt), w, h, d, 0, size, rawptr(byte_offset))
@@ -386,9 +411,14 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.InvalidateFramebuffer(webgl.Enum(target), tmp[:n])
 		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {
-			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), len(dst), raw_data(dst))
+			if len(dst) > 0 {
+				webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), len(dst), raw_data(dst))
+			}
 		},
 		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
+			if pbo_id == 0 {
+				return false
+			}
 			webgl.BindBuffer(webgl.PIXEL_PACK_BUFFER, webgl.Buffer(pbo_id))
 			webgl.ReadnPixels(x, y, w, h, webgl.Enum(fmt), webgl.Enum(pixel_type), 0, nil)
 			webgl.BindBuffer(webgl.PIXEL_PACK_BUFFER, 0)
@@ -439,6 +469,10 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			return u64(_wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT)))
 		},
 		is_timer_disjoint = proc(b: ^GL_Backend) -> bool {
+			s := cast(^WebGL2_State)b.data
+			if s == nil || !s.has_timer_ext {
+				return false
+			}
 			return webgl.GetParameter(webgl.Enum(GL_GPU_DISJOINT_EXT)) != 0
 		},
 
@@ -536,6 +570,30 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		uniform_block_binding = proc(b: ^GL_Backend, prog: u32, block_index, binding: u32) {
 			webgl.UniformBlockBinding(webgl.Program(prog), i32(block_index), i32(binding))
+		},
+		get_program_active_uniform_count = proc(b: ^GL_Backend, prog: u32) -> i32 {
+			if prog == 0 {
+				return 0
+			}
+			return webgl.GetProgramParameter(webgl.Program(prog), webgl.ACTIVE_UNIFORMS)
+		},
+		get_active_uniform = proc(b: ^GL_Backend, prog: u32, index: u32, name_buf: []byte) -> (name: string, gl_type: GL_Enum, size: i32, ok: bool) {
+			if prog == 0 || len(name_buf) == 0 {
+				return "", 0, 0, false
+			}
+			info := webgl.GetActiveUniformBuf(webgl.Program(prog), index, name_buf)
+			if len(info.name) == 0 {
+				return "", 0, 0, false
+			}
+			return info.name, GL_Enum(info.type), i32(info.size), true
+		},
+		get_active_ubo_size = proc(b: ^GL_Backend, prog: u32, block_index: u32) -> i32 {
+			if prog == 0 {
+				return 0
+			}
+			sz: i32
+			webgl.GetActiveUniformBlockParameter(webgl.Program(prog), i32(block_index), webgl.Enum(GL_UNIFORM_BLOCK_DATA_SIZE), &sz)
+			return sz
 		},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {
@@ -701,6 +759,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		flush = proc(b: ^GL_Backend) {
 			webgl.Flush()
+		},
+		push_debug_group = proc(b: ^GL_Backend, label: string) {},
+		pop_debug_group = proc(b: ^GL_Backend) {},
+		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
+			return false
 		},
 	}
 

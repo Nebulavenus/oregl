@@ -1,5 +1,7 @@
 package oregl
 
+import "core:math"
+
 depth_state :: proc(
 	enable: bool = true,
 	mask: bool = true,
@@ -185,16 +187,17 @@ default_pipeline_state :: proc(width, height: i32) -> Pipeline_State {
 	}
 }
 
+@(private="package")
 apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Overrides) -> Pipeline_State {
 	out := base
-	fb_overridden := false
+	fb_changed := false
 	if v, ok := ov.framebuffer.?; ok {
+		fb_changed = v != base.framebuffer
 		out.framebuffer = v
-		fb_overridden = true
 	}
 	if v, ok := ov.viewport.?; ok {
 		out.viewport = v
-	} else if fb_overridden {
+	} else if fb_changed {
 		out.viewport.use_full_fb = true
 	}
 	if out.viewport.use_full_fb {
@@ -236,7 +239,7 @@ apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Ove
 	}
 	if v, ok := ov.scissor.?; ok {
 		out.scissor = v
-	} else if fb_overridden {
+	} else if fb_changed {
 		out.scissor.use_full_fb = true
 	}
 	if out.scissor.use_full_fb {
@@ -249,19 +252,58 @@ apply_state_overrides :: proc(ctx: ^Context, base: Pipeline_State, ov: State_Ove
 	return out
 }
 
-bind_framebuffer_internal :: proc(ctx: ^Context, fb: Framebuffer_Handle) {
+@(private="package")
+validate_pipeline_state :: proc(ctx: ^Context, s: Pipeline_State) -> bool {
+	if s.framebuffer.id != 0 && !pool_is_valid(&ctx.framebuffers, Handle(s.framebuffer)) {
+		report_misuse(ctx, .Framebuffer, "pipeline state references an invalid or destroyed Framebuffer_Handle")
+		return false
+	}
+	if !s.viewport.use_full_fb && (s.viewport.w <= 0 || s.viewport.h <= 0) {
+		report_misuse(ctx, .State, "invalid non-positive viewport dimensions (use viewport_state() or viewport_full_fb())")
+		return false
+	}
+	if s.scissor.enable && !s.scissor.use_full_fb && (s.scissor.box.w <= 0 || s.scissor.box.h <= 0) {
+		report_misuse(ctx, .State, "invalid non-positive scissor box dimensions (use scissor_state())")
+		return false
+	}
+	if s.depth.enable && s.depth.range_near == 0.0 && s.depth.range_far == 0.0 {
+		report_misuse(ctx, .State, "Depth_State has range [0, 0] (likely zero-initialized; use depth_state())")
+		return false
+	}
+	if math.is_nan(s.depth.range_near) || math.is_nan(s.depth.range_far) ||
+	   s.depth.range_near < 0.0 || s.depth.range_far > 1.0 || s.depth.range_near > s.depth.range_far {
+		report_misuse(ctx, .State, "invalid depth range (must satisfy 0 <= near <= far <= 1)")
+		return false
+	}
+	if s.stencil.enable && s.stencil.mask_front == 0 && s.stencil.mask_back == 0 &&
+	   s.stencil.func_front.mask == 0 && s.stencil.func_back.mask == 0 {
+		report_misuse(ctx, .State, "Stencil_State has all masks zero (likely zero-initialized; use stencil_state())")
+		return false
+	}
+	if math.is_nan(s.line_width) || s.line_width <= 0.0 {
+		report_misuse(ctx, .State, "line_width must be positive and finite")
+		return false
+	}
+	if math.is_nan(s.sample.coverage_value) || s.sample.coverage_value < 0.0 || s.sample.coverage_value > 1.0 {
+		report_misuse(ctx, .State, "sample coverage_value must be in [0, 1]")
+		return false
+	}
+	return true
+}
+
+@(private="package")
+bind_framebuffer_internal :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> bool {
 	b := &ctx.backend
 	if fb.id == 0 {
 		b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
 		b.draw_buffers(b, nil, true)
-		return
+		return true
 	}
 
 	res, ok := pool_get(&ctx.framebuffers, Handle(fb))
 	if !ok {
-		b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
-		b.draw_buffers(b, nil, true)
-		return
+		report_misuse(ctx, .Framebuffer, "attempted to bind invalid or destroyed Framebuffer_Handle")
+		return false
 	}
 
 	b.bind_framebuffer(b, GL_FRAMEBUFFER, res.gl_id)
@@ -271,8 +313,10 @@ bind_framebuffer_internal :: proc(ctx: ^Context, fb: Framebuffer_Handle) {
 		none := [1]GL_Enum{GL_NONE}
 		b.draw_buffers(b, none[:], false)
 	}
+	return true
 }
 
+@(private="package")
 set_cap :: proc(ctx: ^Context, cap: GL_Enum, enable: bool) {
 	if enable {
 		ctx.backend.enable(&ctx.backend, cap)
@@ -282,9 +326,14 @@ set_cap :: proc(ctx: ^Context, cap: GL_Enum, enable: bool) {
 	ctx.stats.state_changes += 1
 }
 
+@(private="package")
 force_refresh_state :: proc(ctx: ^Context) {
 	b := &ctx.backend
 	s := ctx.next_state
+	if s.framebuffer.id != 0 && !pool_is_valid(&ctx.framebuffers, Handle(s.framebuffer)) {
+		s.framebuffer = {}
+		ctx.next_state.framebuffer = {}
+	}
 	if s.viewport.use_full_fb || s.scissor.use_full_fb {
 		fw, fh := framebuffer_dimensions(ctx, s.framebuffer)
 		if s.viewport.use_full_fb {
@@ -298,7 +347,7 @@ force_refresh_state :: proc(ctx: ^Context) {
 		}
 	}
 
-	bind_framebuffer_internal(ctx, s.framebuffer)
+	_ = bind_framebuffer_internal(ctx, s.framebuffer)
 	b.viewport(b, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h)
 
 	set_cap(ctx, GL_DEPTH_TEST, s.depth.enable)
@@ -349,7 +398,11 @@ force_refresh_state :: proc(ctx: ^Context) {
 	ctx.state_dirty = false
 }
 
-sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) {
+@(private="package")
+sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
+	if !validate_pipeline_state(ctx, desired_in) {
+		return false
+	}
 	b := &ctx.backend
 	cur := &ctx.current_state
 	s := desired_in
@@ -368,7 +421,9 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) {
 	}
 
 	if cur.framebuffer != s.framebuffer {
-		bind_framebuffer_internal(ctx, s.framebuffer)
+		if !bind_framebuffer_internal(ctx, s.framebuffer) {
+			return false
+		}
 		cur.framebuffer = s.framebuffer
 		ctx.stats.state_changes += 1
 	}
@@ -530,4 +585,5 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) {
 		set_cap(ctx, GL_RASTERIZER_DISCARD, s.rasterizer_discard)
 		cur.rasterizer_discard = s.rasterizer_discard
 	}
+	return true
 }

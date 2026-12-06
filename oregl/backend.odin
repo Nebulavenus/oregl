@@ -145,8 +145,11 @@ GL_Backend :: struct {
 	use_program:          proc(b: ^GL_Backend, prog: u32),
 	get_attrib_location:  proc(b: ^GL_Backend, prog: u32, name: string) -> i32,
 	get_uniform_location: proc(b: ^GL_Backend, prog: u32, name: string) -> i32,
-	get_uniform_block_index: proc(b: ^GL_Backend, prog: u32, name: string) -> i32,
-	uniform_block_binding:   proc(b: ^GL_Backend, prog: u32, block_index, binding: u32),
+	get_uniform_block_index:          proc(b: ^GL_Backend, prog: u32, name: string) -> i32,
+	uniform_block_binding:            proc(b: ^GL_Backend, prog: u32, block_index, binding: u32),
+	get_program_active_uniform_count: proc(b: ^GL_Backend, prog: u32) -> i32,
+	get_active_uniform:               proc(b: ^GL_Backend, prog: u32, index: u32, name_buf: []byte) -> (name: string, gl_type: GL_Enum, size: i32, ok: bool),
+	get_active_ubo_size:              proc(b: ^GL_Backend, prog: u32, block_index: u32) -> i32,
 
 	uniform_1f:  proc(b: ^GL_Backend, loc: i32, v0: f32),
 	uniform_2f:  proc(b: ^GL_Backend, loc: i32, v0, v1: f32),
@@ -194,6 +197,9 @@ GL_Backend :: struct {
 	draw_elements_instanced: proc(b: ^GL_Backend, mode: GL_Enum, count: i32, index_type: GL_Enum, offset: uintptr, instances: i32),
 	finish:                  proc(b: ^GL_Backend),
 	flush:                   proc(b: ^GL_Backend),
+	push_debug_group:        proc(b: ^GL_Backend, label: string),
+	pop_debug_group:         proc(b: ^GL_Backend),
+	enable_debug_output:     proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool,
 }
 
 create_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {

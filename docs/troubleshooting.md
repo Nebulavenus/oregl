@@ -6,14 +6,17 @@ A quick diagnostic checklist for the most common rendering issues in `oregl`.
 
 ## Step 0: Always Check Diagnostics First
 
-1. **Inspect `ctx.last_error`**: Every `*_create`, `*_update`, `draw`, `draw_batch`, and `scope_begin` returns `bool`. When `false`, print `ctx.last_error`:
+1. **Configure strict validation & debug hooks**: By default (`Validation_Mode.Default`), `oregl` asserts immediately on API misuse in `-debug` builds (`ODIN_DEBUG`) and returns `false` + `ctx.last_error` in release builds (`.Strict`). Attach a `Debug_Callback` or enable `warn_missing_uniforms` / `check_gl_errors` in `Init_Options`:
    ```odin
-   if !oregl.draw(ctx, cmd, &args) {
-       fmt.eprintln("draw failed:", ctx.last_error)
-   }
+   ctx, ok := oregl.init(oregl.Init_Options{
+       validation            = .Default, // .Assert in -debug, .Strict in release
+       warn_missing_uniforms = true,     // warn once per (program, name) on unused uniforms
+       check_gl_errors       = true,     // drain GL error queue each begin_frame
+       gl_debug_output       = true,     // Desktop GL KHR_debug driver callback
+   })
    ```
-2. **Check `oregl.get_error(ctx)`**: Returns `oregl.GL_NO_ERROR` (`0`) when the GL error queue is clean.
-3. **Compile with `-debug` (`ODIN_DEBUG`)**: Enables automatic **texture feedback-loop detection** (catching any texture bound as a uniform while simultaneously attached to the active draw framebuffer).
+2. **Inspect `ctx.last_error` and `oregl.check_gl_errors(ctx, "pass")`**: Every `*_create`, `*_update`, `draw`, `draw_batch`, and `scope_begin` returns `bool`. `check_gl_errors` drains the full GL error queue and formats human-readable names via `gl_error_string`.
+3. **Use GPU debug markers**: Wrap passes in `oregl.push_debug_group(ctx, "ShadowPass")` / `oregl.pop_debug_group(ctx)` so RenderDoc, Nsight, and apitrace label draw calls clearly on Desktop OpenGL.
 
 ---
 
@@ -47,7 +50,7 @@ A quick diagnostic checklist for the most common rendering issues in `oregl`.
 ### 6. Sampling Integer Textures with `sampler2D` or `.Linear`
 **Symptom**: Integer data textures (`.RGBA32UI`, `.R32UI`, `.RGBA8UI`, `.RGBA16UI`) sample as `0` or raise `GL_INVALID_OPERATION`.
 - **Cause**: Integer textures cannot use `sampler2D` or `texture()` with linear filtering.
-- **Fix**: Declare `usampler2D` / `usampler3D` (or `isampler*` for signed formats), sample with `texelFetch(...)`, and keep `.Nearest` filtering (which `oregl` enforces automatically). On WebGL2 with an explicit `#version 300 es` header, include `precision highp usampler2D;` (or `usampler3D;`).
+- **Fix**: Declare `usampler2D` / `usampler3D` (or `isampler*` for signed formats), sample with `texelFetch(...)`, and keep `.Nearest` filtering (passing `.Linear` or mipmap filters on integer textures is rejected by validation). On WebGL2 with an explicit `#version 300 es` header, include `precision highp usampler2D;` (or `usampler3D;`).
 
 ### 7. HiDPI / Retina Quarter-Screen Rendering
 **Symptom**: The scene renders into only the bottom-left corner of the window or canvas.

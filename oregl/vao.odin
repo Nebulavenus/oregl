@@ -29,6 +29,7 @@ VAO_Desc :: struct {
 	instances:  Maybe(i32),
 }
 
+@(private="package")
 bind_vao_cached :: proc(ctx: ^Context, gl_id: u32) {
 	if ctx.current_vao != gl_id {
 		ctx.backend.bind_vao(&ctx.backend, gl_id)
@@ -37,6 +38,7 @@ bind_vao_cached :: proc(ctx: ^Context, gl_id: u32) {
 	}
 }
 
+@(private="package")
 apply_vao_const_attribs :: proc(ctx: ^Context, vres: ^VAO_Resource) {
 	if vres.const_attrib_count <= 0 {
 		return
@@ -48,6 +50,113 @@ apply_vao_const_attribs :: proc(ctx: ^Context, vres: ^VAO_Resource) {
 	}
 }
 
+@(private="package")
+validate_vao_attributes :: proc(
+	ctx: ^Context,
+	prog_idx: int,
+	attrs: []Attribute_Desc,
+	elems: Elements_Handle,
+	check_duplicates: bool,
+	allow_unresolved_names: bool = false,
+) -> bool {
+	max_a := min(ctx.limits.max_vertex_attribs, i32(MAX_VERTEX_ATTRIBS))
+	used_mask: u32 = 0
+	for attr in attrs {
+		if len(attr.name) > 0 && prog_idx < 0 && !allow_unresolved_names {
+			report_misuse(ctx, .Resource, "named Attribute_Desc cannot be resolved in standalone vao_create (use explicit location or Command_Desc.attributes)")
+			return false
+		}
+		loc := attr.location
+		has_resolved_loc := true
+		if len(attr.name) > 0 {
+			if prog_idx >= 0 {
+				loc = program_attrib_location(ctx, prog_idx, attr.name)
+				if loc < 0 {
+					continue
+				}
+			} else {
+				has_resolved_loc = false
+			}
+		} else if loc < 0 {
+			report_misuse(ctx, .Resource, "Attribute_Desc location must be non-negative when name is empty")
+			return false
+		}
+		if has_resolved_loc && loc >= max_a {
+			report_misuse(ctx, .Resource, "Attribute_Desc location exceeds max_vertex_attribs")
+			return false
+		}
+
+		if _, has_const := attr.constant.?; has_const {
+			if has_resolved_loc {
+				bit := u32(1) << u32(loc)
+				if check_duplicates && (used_mask & bit) != 0 {
+					report_misuse(ctx, .Resource, "duplicate Attribute_Desc location in VAO")
+					return false
+				}
+				used_mask |= bit
+			}
+			continue
+		}
+
+		buf_res, bok := pool_get(&ctx.buffers, Handle(attr.buffer))
+		if !bok {
+			report_misuse(ctx, .Resource, "Attribute_Desc references invalid or destroyed Buffer_Handle")
+			return false
+		}
+		if buf_res.target == .Element_Array || buf_res.target == .Uniform ||
+		   buf_res.target == .Pixel_Pack || buf_res.target == .Pixel_Unpack {
+			report_misuse(ctx, .Resource, "Attribute_Desc buffer target is incompatible with GL_ARRAY_BUFFER")
+			return false
+		}
+		if attr.size < 1 || attr.size > 4 {
+			report_misuse(ctx, .Resource, "Attribute_Desc size must be in 1..4")
+			return false
+		}
+		if attr.matrix_cols < 0 || attr.matrix_cols > 4 {
+			report_misuse(ctx, .Resource, "Attribute_Desc matrix_cols must be in 0..4")
+			return false
+		}
+		if attr.stride < 0 {
+			report_misuse(ctx, .Resource, "Attribute_Desc stride must be non-negative")
+			return false
+		}
+		if attr.integer {
+			if attr.type == .F32 || attr.type == .F16 {
+				report_misuse(ctx, .Resource, "Attribute_Desc integer=true cannot use float Data_Type")
+				return false
+			}
+			if attr.normalized {
+				report_misuse(ctx, .Resource, "Attribute_Desc cannot set both integer=true and normalized=true")
+				return false
+			}
+		}
+		cols := attr.matrix_cols > 1 ? attr.matrix_cols : i32(1)
+		if has_resolved_loc {
+			if loc + cols > max_a {
+				report_misuse(ctx, .Resource, "Attribute_Desc matrix columns exceed max_vertex_attribs")
+				return false
+			}
+			for col in i32(0) ..< cols {
+				bit := u32(1) << u32(loc + col)
+				if check_duplicates && (used_mask & bit) != 0 {
+					report_misuse(ctx, .Resource, "overlapping Attribute_Desc locations in VAO")
+					return false
+				}
+				used_mask |= bit
+			}
+		}
+	}
+
+	if elems.id != 0 {
+		if _, eok := pool_get(&ctx.elements, Handle(elems)); !eok {
+			report_misuse(ctx, .Resource, "VAO references invalid or destroyed Elements_Handle")
+			return false
+		}
+	}
+	return true
+}
+
+@(private="package")
 configure_vao_attributes :: proc(
 	ctx: ^Context,
 	vao_gl: u32,
@@ -59,20 +168,8 @@ configure_vao_attributes :: proc(
 	out_const_count: ^int = nil,
 	reset_existing: bool = false,
 ) -> bool {
-	for attr in attrs {
-		if _, has_const := attr.constant.?; has_const {
-			continue
-		}
-		loc := attr.location
-		if len(attr.name) > 0 && prog_idx >= 0 {
-			loc = program_attrib_location(ctx, prog_idx, attr.name)
-		}
-		if loc < 0 {
-			continue
-		}
-		if _, bok := pool_get(&ctx.buffers, Handle(attr.buffer)); !bok {
-			return false
-		}
+	if !validate_vao_attributes(ctx, prog_idx, attrs, elems, true) {
+		return false
 	}
 
 	ebo_gl: u32 = 0
@@ -113,19 +210,9 @@ configure_vao_attributes :: proc(
 		if c, has_const := attr.constant.?; has_const {
 			b.disable_vertex_attrib(b, u32(loc))
 			b.vertex_attrib_4f(b, u32(loc), c[0], c[1], c[2], c[3])
-			if out_consts != nil {
-				updated := false
-				for ci in 0 ..< const_count {
-					if out_consts[ci].loc == u32(loc) {
-						out_consts[ci].value = c
-						updated = true
-						break
-					}
-				}
-				if !updated && const_count < MAX_VERTEX_ATTRIBS {
-					out_consts[const_count] = Const_Attrib_Entry{loc = u32(loc), value = c}
-					const_count += 1
-				}
+			if out_consts != nil && const_count < MAX_VERTEX_ATTRIBS {
+				out_consts[const_count] = Const_Attrib_Entry{loc = u32(loc), value = c}
+				const_count += 1
 			}
 			continue
 		}
@@ -135,16 +222,13 @@ configure_vao_attributes :: proc(
 			return false
 		}
 
-		size := attr.size > 0 ? attr.size : 4
-		cols := attr.matrix_cols > 1 ? min(attr.matrix_cols, i32(4)) : i32(1)
+		size := attr.size
+		cols := attr.matrix_cols > 1 ? attr.matrix_cols : i32(1)
 		col_bytes := size * i32(data_type_size(attr.type))
 		col_stride := attr.stride > 0 ? attr.stride : (cols > 1 ? col_bytes * cols : 0)
 		b.bind_buffer(b, GL_ARRAY_BUFFER, buf_res.gl_id)
 		for col in i32(0) ..< cols {
 			col_loc := loc + col
-			if col_loc < 0 || col_loc >= MAX_VERTEX_ATTRIBS {
-				continue
-			}
 			col_off := attr.offset + uintptr(col) * uintptr(col_bytes)
 			b.enable_vertex_attrib(b, u32(col_loc))
 			if attr.integer {
@@ -166,21 +250,10 @@ configure_vao_attributes :: proc(
 	return true
 }
 
+@(private="package")
 bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attribute_Desc, elems: Elements_Handle) -> bool {
-	for attr in attrs {
-		if _, has_const := attr.constant.?; has_const {
-			continue
-		}
-		loc := attr.location
-		if len(attr.name) > 0 && prog_idx >= 0 {
-			loc = program_attrib_location(ctx, prog_idx, attr.name)
-		}
-		if loc < 0 || loc >= MAX_VERTEX_ATTRIBS {
-			continue
-		}
-		if _, bok := pool_get(&ctx.buffers, Handle(attr.buffer)); !bok {
-			return false
-		}
+	if !validate_vao_attributes(ctx, prog_idx, attrs, elems, false) {
+		return false
 	}
 
 	ebo_gl: u32 = 0
@@ -201,15 +274,12 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 		if len(attr.name) > 0 && prog_idx >= 0 {
 			loc = program_attrib_location(ctx, prog_idx, attr.name)
 		}
-		if loc < 0 || loc >= MAX_VERTEX_ATTRIBS {
+		if loc < 0 {
 			continue
 		}
 
 		bit := u32(1) << u32(loc)
 		if c, has_const := attr.constant.?; has_const {
-			if ((ctx.scratch_attrib_mask | new_mask) & bit) != 0 {
-				b.disable_vertex_attrib(b, u32(loc))
-			}
 			new_mask &= ~bit
 			b.vertex_attrib_4f(b, u32(loc), c[0], c[1], c[2], c[3])
 			continue
@@ -220,16 +290,13 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 			return false
 		}
 
-		size := attr.size > 0 ? attr.size : 4
-		cols := attr.matrix_cols > 1 ? min(attr.matrix_cols, i32(4)) : i32(1)
+		size := attr.size
+		cols := attr.matrix_cols > 1 ? attr.matrix_cols : i32(1)
 		col_bytes := size * i32(data_type_size(attr.type))
 		col_stride := attr.stride > 0 ? attr.stride : (cols > 1 ? col_bytes * cols : 0)
 		b.bind_buffer(b, GL_ARRAY_BUFFER, buf_res.gl_id)
 		for col in i32(0) ..< cols {
 			col_loc := loc + col
-			if col_loc < 0 || col_loc >= MAX_VERTEX_ATTRIBS {
-				continue
-			}
 			col_off := attr.offset + uintptr(col) * uintptr(col_bytes)
 			b.enable_vertex_attrib(b, u32(col_loc))
 			if attr.integer {
@@ -256,6 +323,13 @@ bind_scratch_vao_attributes :: proc(ctx: ^Context, prog_idx: int, attrs: []Attri
 }
 
 vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "vao_create called while context is lost")
+		return {}, false
+	}
+	if !validate_vao_attributes(ctx, -1, desc.attributes, desc.elements, true) {
+		return {}, false
+	}
 	b := &ctx.backend
 	gl_id := b.create_vao(b)
 	if gl_id == 0 {
@@ -274,7 +348,6 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	}
 	if !configure_vao_attributes(ctx, gl_id, -1, desc.attributes, desc.elements, &res.bound_ebo_gl, &res.const_attribs, &res.const_attrib_count) {
 		b.delete_vao(b, gl_id)
-		set_error(ctx, "invalid buffer or elements in VAO")
 		return {}, false
 	}
 
@@ -287,6 +360,10 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 vao_update :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool {
 	res, ok := pool_get(&ctx.vaos, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "vao_update called with invalid VAO_Handle")
+		return false
+	}
+	if !validate_vao_attributes(ctx, res.program_idx, desc.attributes, desc.elements, true) {
 		return false
 	}
 	new_ebo_gl: u32 = 0
@@ -304,7 +381,6 @@ vao_update :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool {
 			&new_const_count,
 			true,
 		) {
-			set_error(ctx, "invalid buffer or elements in vao_update")
 			return false
 		}
 	}
@@ -321,6 +397,7 @@ vao_update :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool {
 	return true
 }
 
+@(private="package")
 restore_vaos :: proc(ctx: ^Context) {
 	b := &ctx.backend
 	for &slot in ctx.vaos.slots {
@@ -332,7 +409,7 @@ restore_vaos :: proc(ctx: ^Context) {
 		slot.item.bound_ebo_gl = 0
 		slot.item.const_attrib_count = 0
 		if gl_id != 0 {
-			configure_vao_attributes(
+			if !configure_vao_attributes(
 				ctx,
 				gl_id,
 				slot.item.program_idx,
@@ -341,12 +418,17 @@ restore_vaos :: proc(ctx: ^Context) {
 				&slot.item.bound_ebo_gl,
 				&slot.item.const_attribs,
 				&slot.item.const_attrib_count,
-			)
+			) {
+				report_warning(ctx, .Lifecycle, "failed to restore VAO attributes during context restore")
+			}
 		}
 	}
 }
 
 vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle) {
+	if handle.id == 0 {
+		return
+	}
 	res, ok := pool_free(&ctx.vaos, Handle(handle))
 	if !ok {
 		return
@@ -354,7 +436,7 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle) {
 	if ctx.current_vao == res.gl_id {
 		ctx.current_vao = 0
 	}
-	if res.gl_id != 0 {
+	if res.gl_id != 0 && !ctx.context_lost {
 		ctx.backend.delete_vao(&ctx.backend, res.gl_id)
 	}
 	free_attributes(ctx, res.attributes)

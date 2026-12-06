@@ -26,7 +26,12 @@ MAX_TF_BUFFERS        :: 8
 MAX_VERTEX_ATTRIBS    :: 16
 MAX_SCOPE_DEPTH       :: 32
 
-GL_NO_ERROR :: GL_Enum(0)
+GL_NO_ERROR                      :: GL_Enum(0)
+GL_INVALID_ENUM                  :: GL_Enum(0x0500)
+GL_INVALID_VALUE                 :: GL_Enum(0x0501)
+GL_INVALID_OPERATION             :: GL_Enum(0x0502)
+GL_OUT_OF_MEMORY                 :: GL_Enum(0x0505)
+GL_INVALID_FRAMEBUFFER_OPERATION :: GL_Enum(0x0506)
 
 GL_DEPTH_BUFFER_BIT   :: u32(0x00000100)
 GL_STENCIL_BUFFER_BIT :: u32(0x00000400)
@@ -161,8 +166,16 @@ GL_MIRRORED_REPEAT :: GL_Enum(0x8370)
 GL_TEXTURE_MIN_LOD :: GL_Enum(0x813A)
 GL_TEXTURE_MAX_LOD :: GL_Enum(0x813B)
 
-GL_UNPACK_ALIGNMENT :: GL_Enum(0x0CF5)
-GL_PACK_ALIGNMENT   :: GL_Enum(0x0D05)
+GL_UNPACK_ROW_LENGTH   :: GL_Enum(0x0CF2)
+GL_UNPACK_SKIP_ROWS    :: GL_Enum(0x0CF3)
+GL_UNPACK_SKIP_PIXELS  :: GL_Enum(0x0CF4)
+GL_UNPACK_ALIGNMENT    :: GL_Enum(0x0CF5)
+GL_UNPACK_SKIP_IMAGES  :: GL_Enum(0x806D)
+GL_UNPACK_IMAGE_HEIGHT :: GL_Enum(0x806E)
+GL_PACK_ROW_LENGTH     :: GL_Enum(0x0D02)
+GL_PACK_SKIP_ROWS      :: GL_Enum(0x0D03)
+GL_PACK_SKIP_PIXELS    :: GL_Enum(0x0D04)
+GL_PACK_ALIGNMENT      :: GL_Enum(0x0D05)
 GL_UNPACK_FLIP_Y_WEBGL :: GL_Enum(0x9240)
 
 GL_RED             :: GL_Enum(0x1903)
@@ -228,9 +241,48 @@ GL_VERTEX_SHADER   :: GL_Enum(0x8B31)
 GL_FRAGMENT_SHADER :: GL_Enum(0x8B30)
 GL_COMPILE_STATUS  :: GL_Enum(0x8B81)
 GL_LINK_STATUS     :: GL_Enum(0x8B82)
-GL_ACTIVE_UNIFORMS :: GL_Enum(0x8B86)
-GL_ACTIVE_ATTRIBUTES :: GL_Enum(0x8B89)
-GL_ACTIVE_UNIFORM_BLOCKS :: GL_Enum(0x8A36)
+GL_ACTIVE_UNIFORMS          :: GL_Enum(0x8B86)
+GL_ACTIVE_ATTRIBUTES        :: GL_Enum(0x8B89)
+GL_ACTIVE_UNIFORM_BLOCKS    :: GL_Enum(0x8A36)
+GL_UNIFORM_BLOCK_DATA_SIZE  :: GL_Enum(0x8A40)
+
+GL_BOOL                        :: GL_Enum(0x8B56)
+GL_FLOAT_VEC2                  :: GL_Enum(0x8B50)
+GL_FLOAT_VEC3                  :: GL_Enum(0x8B51)
+GL_FLOAT_VEC4                  :: GL_Enum(0x8B52)
+GL_INT_VEC2                    :: GL_Enum(0x8B53)
+GL_INT_VEC3                    :: GL_Enum(0x8B54)
+GL_INT_VEC4                    :: GL_Enum(0x8B55)
+GL_BOOL_VEC2                   :: GL_Enum(0x8B57)
+GL_BOOL_VEC3                   :: GL_Enum(0x8B58)
+GL_BOOL_VEC4                   :: GL_Enum(0x8B59)
+GL_FLOAT_MAT2                  :: GL_Enum(0x8B5A)
+GL_FLOAT_MAT3                  :: GL_Enum(0x8B5B)
+GL_FLOAT_MAT4                  :: GL_Enum(0x8B5C)
+GL_FLOAT_MAT2x3                :: GL_Enum(0x8B65)
+GL_FLOAT_MAT2x4                :: GL_Enum(0x8B66)
+GL_FLOAT_MAT3x2                :: GL_Enum(0x8B67)
+GL_FLOAT_MAT3x4                :: GL_Enum(0x8B68)
+GL_FLOAT_MAT4x2                :: GL_Enum(0x8B69)
+GL_FLOAT_MAT4x3                :: GL_Enum(0x8B6A)
+GL_UNSIGNED_INT_VEC2           :: GL_Enum(0x8DC6)
+GL_UNSIGNED_INT_VEC3           :: GL_Enum(0x8DC7)
+GL_UNSIGNED_INT_VEC4           :: GL_Enum(0x8DC8)
+GL_SAMPLER_2D                  :: GL_Enum(0x8B5E)
+GL_SAMPLER_3D                  :: GL_Enum(0x8B5F)
+GL_SAMPLER_CUBE                :: GL_Enum(0x8B60)
+GL_SAMPLER_2D_SHADOW           :: GL_Enum(0x8B62)
+GL_SAMPLER_2D_ARRAY            :: GL_Enum(0x8DC1)
+GL_SAMPLER_2D_ARRAY_SHADOW     :: GL_Enum(0x8DC4)
+GL_SAMPLER_CUBE_SHADOW         :: GL_Enum(0x8DC5)
+GL_INT_SAMPLER_2D              :: GL_Enum(0x8DCA)
+GL_INT_SAMPLER_3D              :: GL_Enum(0x8DCB)
+GL_INT_SAMPLER_CUBE            :: GL_Enum(0x8DCC)
+GL_INT_SAMPLER_2D_ARRAY        :: GL_Enum(0x8DCF)
+GL_UNSIGNED_INT_SAMPLER_2D     :: GL_Enum(0x8DD2)
+GL_UNSIGNED_INT_SAMPLER_3D     :: GL_Enum(0x8DD3)
+GL_UNSIGNED_INT_SAMPLER_CUBE   :: GL_Enum(0x8DD4)
+GL_UNSIGNED_INT_SAMPLER_2D_ARRAY :: GL_Enum(0x8DD7)
 
 GL_INTERLEAVED_ATTRIBS :: GL_Enum(0x8C8C)
 GL_SEPARATE_ATTRIBS    :: GL_Enum(0x8C8D)
@@ -261,6 +313,8 @@ GL_MAX_VERTEX_ATTRIBS           :: GL_Enum(0x8869)
 GL_MAX_DRAW_BUFFERS             :: GL_Enum(0x8824)
 GL_MAX_COLOR_ATTACHMENTS        :: GL_Enum(0x8CDF)
 GL_MAX_UNIFORM_BUFFER_BINDINGS           :: GL_Enum(0x8A2F)
+GL_MAX_UNIFORM_BLOCK_SIZE                :: GL_Enum(0x8A30)
+GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT       :: GL_Enum(0x8A34)
 GL_MAX_SAMPLES                           :: GL_Enum(0x8D57)
 GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS :: GL_Enum(0x8C8B)
 GL_MAX_VIEWPORT_DIMS                     :: GL_Enum(0x0D3A)
@@ -946,48 +1000,54 @@ Attribute_Desc :: struct {
 }
 
 Limits :: struct {
-	max_texture_size:          i32,
-	max_cube_map_size:         i32,
-	max_3d_texture_size:       i32,
-	max_array_texture_layers:  i32,
-	max_renderbuffer_size:     i32,
-	max_texture_units:         i32,
-	max_combined_tex_units:    i32,
-	max_vertex_attribs:        i32,
-	max_draw_buffers:          i32,
-	max_color_attachments:     i32,
-	max_ubo_bindings:          i32,
-	max_samples:               i32,
-	max_tf_separate_attribs:   i32,
-	max_viewport_dims:         [2]i32,
-	max_varying_vectors:       i32,
-	max_anisotropy:            f32,
-	color_buffer_float:        bool,
-	texture_float_linear:      bool,
-	timer_query:               bool,
-	is_webgl2:                 bool,
-	vendor:                    string,
-	renderer:                  string,
-	version:                   string,
-	glsl_version:              string,
+	max_texture_size:                i32,
+	max_cube_map_size:               i32,
+	max_3d_texture_size:             i32,
+	max_array_texture_layers:        i32,
+	max_renderbuffer_size:           i32,
+	max_texture_units:               i32,
+	max_combined_tex_units:          i32,
+	max_vertex_attribs:              i32,
+	max_draw_buffers:                i32,
+	max_color_attachments:           i32,
+	max_ubo_bindings:                i32,
+	max_uniform_block_size:          i32,
+	uniform_buffer_offset_alignment: i32,
+	max_samples:                     i32,
+	max_tf_separate_attribs:         i32,
+	max_viewport_dims:               [2]i32,
+	max_varying_vectors:             i32,
+	max_anisotropy:                  f32,
+	color_buffer_float:              bool,
+	texture_float_linear:            bool,
+	timer_query:                     bool,
+	is_webgl2:                       bool,
+	vendor:                          string,
+	renderer:                        string,
+	version:                         string,
+	glsl_version:                    string,
 }
 
 Stats :: struct {
-	buffer_count:       int,
-	elements_count:     int,
-	texture_count:      int,
-	sampler_count:      int,
-	renderbuffer_count: int,
-	framebuffer_count:  int,
-	vao_count:          int,
-	program_count:      int,
-	command_count:      int,
-	query_count:        int,
-	draw_calls:         u64,
-	state_changes:      u64,
-	buffer_bytes:       int,
-	texture_bytes:      int,
-	renderbuffer_bytes: int,
+	buffer_count:           int,
+	elements_count:         int,
+	texture_count:          int,
+	sampler_count:          int,
+	renderbuffer_count:     int,
+	framebuffer_count:      int,
+	framebuffer_cube_count: int,
+	vao_count:              int,
+	program_count:          int,
+	command_count:          int,
+	query_count:            int,
+	fence_count:            int,
+	draw_calls:             u64,
+	state_changes:          u64,
+	buffer_bytes:           int,
+	texture_bytes:          int,
+	renderbuffer_bytes:     int,
+	warning_count:          u64,
+	error_count:            u64,
 }
 
 Command_Stats :: struct {
@@ -997,18 +1057,64 @@ Command_Stats :: struct {
 	gpu_samples: u64,
 }
 
+Validation_Mode :: enum {
+	Default,
+	Off,
+	Warn,
+	Strict,
+	Assert,
+}
+
+Debug_Severity :: enum {
+	Info,
+	Warning,
+	Error,
+}
+
+Debug_Category :: enum {
+	Validation,
+	State,
+	Shader,
+	Resource,
+	Framebuffer,
+	Draw,
+	GPGPU,
+	GL_Driver,
+	Lifecycle,
+}
+
+Debug_Callback :: #type proc(
+	ctx: ^Context,
+	severity: Debug_Severity,
+	category: Debug_Category,
+	message: string,
+	user_data: rawptr,
+)
+
+Active_Uniform_Info :: struct {
+	gl_type: GL_Enum,
+	size:    i32,
+	loc:     i32,
+}
+
 Context_Callback :: proc(ctx: ^Context, user_data: rawptr)
 
 Init_Options :: struct {
-	backend:           Backend_Kind,
-	canvas_id:         string,
-	width:             i32,
-	height:            i32,
-	pixel_ratio:       f32,
-	antialias:         Maybe(bool),
-	depth:             Maybe(bool),
-	stencil:           bool,
-	alpha:             Maybe(bool),
-	preserve_drawing:  bool,
-	profile:           bool,
+	backend:               Backend_Kind,
+	canvas_id:             string,
+	width:                 i32,
+	height:                i32,
+	pixel_ratio:           f32,
+	antialias:             Maybe(bool),
+	depth:                 Maybe(bool),
+	stencil:               bool,
+	alpha:                 Maybe(bool),
+	preserve_drawing:      bool,
+	profile:               bool,
+	validation:            Validation_Mode,
+	debug_callback:        Debug_Callback,
+	debug_user_data:       rawptr,
+	warn_missing_uniforms: bool,
+	check_gl_errors:       bool,
+	gl_debug_output:       bool,
 }

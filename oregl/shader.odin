@@ -6,21 +6,84 @@ import "core:strconv"
 import "core:strings"
 
 Program_Entry :: struct {
-	alive:              bool,
-	ref_count:          int,
-	gl_id:              u32,
-	vert_src:           string,
-	frag_src:           string,
-	defines:            []Shader_Define,
-	attrib_locations:   []Attrib_Location_Binding,
-	tf_varyings:        []string,
-	tf_mode:            Transform_Feedback_Mode,
-	uniform_locs:       map[string]i32,
-	uniform_array_lens: map[string]i32,
-	attrib_locs:        map[string]i32,
-	ubo_indices:        map[string]i32,
+	alive:                   bool,
+	ref_count:               int,
+	gl_id:                   u32,
+	vert_src:                string,
+	frag_src:                string,
+	defines:                 []Shader_Define,
+	attrib_locations:        []Attrib_Location_Binding,
+	tf_varyings:             []string,
+	tf_mode:                 Transform_Feedback_Mode,
+	uniform_locs:            map[string]i32,
+	uniform_array_lens:      map[string]i32,
+	active_uniforms:         map[string]Active_Uniform_Info,
+	active_ubo_sizes:        map[i32]i32,
+	warned_missing_uniforms: map[string]bool,
+	warned_missing_ubos:     map[string]bool,
+	attrib_locs:             map[string]i32,
+	ubo_indices:             map[string]i32,
 }
 
+@(private="package")
+validate_shader_defines :: proc(ctx: ^Context, defines: []Shader_Define) -> bool {
+	for d in defines {
+		if len(d.name) == 0 {
+			continue
+		}
+		for i in 0 ..< len(d.name) {
+			ch := d.name[i]
+			if ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t' {
+				report_misuse(ctx, .Shader, "Shader_Define name cannot contain whitespace or newlines")
+				return false
+			}
+		}
+		for i in 0 ..< len(d.value) {
+			ch := d.value[i]
+			if ch == '\n' || ch == '\r' {
+				report_misuse(ctx, .Shader, "Shader_Define value cannot contain newlines")
+				return false
+			}
+		}
+	}
+	return true
+}
+
+@(private="package")
+skip_ws_and_comments :: proc(src: string) -> int {
+	i := 0
+	n := len(src)
+	for i < n {
+		c := src[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i += 1
+			continue
+		}
+		if i + 1 < n && c == '/' && src[i + 1] == '/' {
+			i += 2
+			for i < n && src[i] != '\n' {
+				i += 1
+			}
+			continue
+		}
+		if i + 1 < n && c == '/' && src[i + 1] == '*' {
+			i += 2
+			for i + 1 < n && !(src[i] == '*' && src[i + 1] == '/') {
+				i += 1
+			}
+			if i + 1 < n {
+				i += 2
+			} else {
+				i = n
+			}
+			continue
+		}
+		break
+	}
+	return i
+}
+
+@(private="package")
 write_shader_defines :: proc(b: ^strings.Builder, defines: []Shader_Define) {
 	for d in defines {
 		if len(d.name) == 0 {
@@ -42,11 +105,12 @@ prepare_shader_source :: proc(
 	allocator: runtime.Allocator,
 	defines: []Shader_Define = nil,
 ) -> string {
-	trimmed := strings.trim_left_space(src)
+	first_tok := skip_ws_and_comments(src)
+	trimmed := src[first_tok:]
 	has_version := strings.has_prefix(trimmed, "#version")
 
 	if backend_kind == .WebGL2 {
-		if has_version && len(defines) == 0 {
+		if has_version && len(defines) == 0 && first_tok == 0 {
 			return strings.clone(trimmed, allocator)
 		}
 		b := strings.builder_make(allocator)
@@ -63,9 +127,22 @@ prepare_shader_source :: proc(
 			}
 		} else {
 			strings.write_string(&b, "#version 300 es\n")
+			ext_body := strings.builder_make(allocator)
+			defer strings.builder_destroy(&ext_body)
+			it := src
+			for line in strings.split_lines_iterator(&it) {
+				lt := strings.trim_left_space(line)
+				if strings.has_prefix(lt, "#extension ") || strings.has_prefix(lt, "#extension\t") {
+					strings.write_string(&b, lt)
+					strings.write_byte(&b, '\n')
+				} else {
+					strings.write_string(&ext_body, line)
+					strings.write_byte(&ext_body, '\n')
+				}
+			}
 			write_shader_defines(&b, defines)
-			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\nprecision highp sampler2DArrayShadow;\n")
-			strings.write_string(&b, src)
+			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isamplerCube;\nprecision highp usamplerCube;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\nprecision highp sampler2DArrayShadow;\n")
+			strings.write_string(&b, strings.to_string(ext_body))
 		}
 		return strings.to_string(b)
 	}
@@ -84,17 +161,30 @@ prepare_shader_source :: proc(
 		}
 	}
 
+	in_precision := false
 	it := rest
 	for line in strings.split_lines_iterator(&it) {
 		cur := line
 		stripped_any := false
+		if in_precision {
+			semi := strings.index_byte(cur, ';')
+			if semi < 0 {
+				continue
+			}
+			cur = cur[semi + 1:]
+			in_precision = false
+			stripped_any = true
+		}
 		for {
 			lt := strings.trim_left_space(cur)
-			if !(strings.has_prefix(lt, "precision ") || strings.has_prefix(lt, "precision\t")) {
+			if !(strings.has_prefix(lt, "precision ") || strings.has_prefix(lt, "precision\t") || lt == "precision") {
 				break
 			}
 			semi := strings.index_byte(lt, ';')
 			if semi < 0 {
+				in_precision = true
+				cur = ""
+				stripped_any = true
 				break
 			}
 			cur = lt[semi + 1:]
@@ -110,6 +200,7 @@ prepare_shader_source :: proc(
 	return strings.to_string(b)
 }
 
+@(private="package")
 tf_varyings_equal :: proc(a, b: []string) -> bool {
 	if len(a) != len(b) {
 		return false
@@ -122,6 +213,7 @@ tf_varyings_equal :: proc(a, b: []string) -> bool {
 	return true
 }
 
+@(private="package")
 defines_equal :: proc(a, b: []Shader_Define) -> bool {
 	if len(a) != len(b) {
 		return false
@@ -134,6 +226,7 @@ defines_equal :: proc(a, b: []Shader_Define) -> bool {
 	return true
 }
 
+@(private="package")
 attrib_locations_equal :: proc(a, b: []Attrib_Location_Binding) -> bool {
 	if len(a) != len(b) {
 		return false
@@ -146,6 +239,41 @@ attrib_locations_equal :: proc(a, b: []Attrib_Location_Binding) -> bool {
 	return true
 }
 
+@(private="package")
+populate_program_introspection :: proc(ctx: ^Context, entry: ^Program_Entry) {
+	b := &ctx.backend
+	if entry.gl_id == 0 || b.get_program_active_uniform_count == nil || b.get_active_uniform == nil {
+		return
+	}
+	count := b.get_program_active_uniform_count(b, entry.gl_id)
+	if count <= 0 {
+		return
+	}
+	name_buf: [512]byte
+	for i in 0 ..< count {
+		name, gl_type, size, ok := b.get_active_uniform(b, entry.gl_id, u32(i), name_buf[:])
+		if !ok || len(name) == 0 {
+			continue
+		}
+		base_name := name
+		if strings.has_suffix(base_name, "[0]") {
+			base_name = base_name[:len(base_name) - 3]
+		}
+		if len(base_name) == 0 {
+			continue
+		}
+		info := Active_Uniform_Info{
+			gl_type = gl_type,
+			size    = max(size, i32(1)),
+		}
+		if _, exists := entry.active_uniforms[base_name]; !exists {
+			key := strings.clone(base_name, ctx.allocator)
+			entry.active_uniforms[key] = info
+		}
+	}
+}
+
+@(private="package")
 compile_and_link_program :: proc(
 	ctx: ^Context,
 	vert_src: string,
@@ -155,6 +283,13 @@ compile_and_link_program :: proc(
 	tf_mode: Transform_Feedback_Mode,
 	attrib_locations: []Attrib_Location_Binding = nil,
 ) -> (u32, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot compile shader program while context is lost")
+		return 0, false
+	}
+	if !validate_shader_defines(ctx, defines) {
+		return 0, false
+	}
 	b := &ctx.backend
 	vs_src := prepare_shader_source(vert_src, b.kind, ctx.allocator, defines)
 	defer delete(vs_src, ctx.allocator)
@@ -226,6 +361,7 @@ compile_and_link_program :: proc(
 	return prog, true
 }
 
+@(private="package")
 program_acquire :: proc(
 	ctx: ^Context,
 	vert_src: string,
@@ -235,12 +371,13 @@ program_acquire :: proc(
 	defines: []Shader_Define = nil,
 	attrib_locations: []Attrib_Location_Binding = nil,
 ) -> (int, bool) {
+	eff_tf_mode := len(tf_varyings) > 0 ? tf_mode : Transform_Feedback_Mode.Interleaved
 	for &entry, idx in ctx.programs {
-		if !entry.alive {
+		if !entry.alive || entry.gl_id == 0 {
 			continue
 		}
 		if entry.vert_src == vert_src && entry.frag_src == frag_src &&
-		   entry.tf_mode == tf_mode &&
+		   entry.tf_mode == eff_tf_mode &&
 		   defines_equal(entry.defines, defines) &&
 		   attrib_locations_equal(entry.attrib_locations, attrib_locations) &&
 		   tf_varyings_equal(entry.tf_varyings, tf_varyings) {
@@ -249,7 +386,7 @@ program_acquire :: proc(
 		}
 	}
 
-	prog, ok := compile_and_link_program(ctx, vert_src, frag_src, defines, tf_varyings, tf_mode, attrib_locations)
+	prog, ok := compile_and_link_program(ctx, vert_src, frag_src, defines, tf_varyings, eff_tf_mode, attrib_locations)
 	if !ok {
 		return -1, false
 	}
@@ -285,20 +422,25 @@ program_acquire :: proc(
 	}
 
 	entry := Program_Entry{
-		alive              = true,
-		ref_count          = 1,
-		gl_id              = prog,
-		vert_src           = strings.clone(vert_src, ctx.allocator),
-		frag_src           = strings.clone(frag_src, ctx.allocator),
-		defines            = cloned_defines,
-		attrib_locations   = cloned_alocs,
-		tf_varyings        = cloned_varyings,
-		tf_mode      = tf_mode,
-		uniform_locs       = make(map[string]i32, 16, ctx.allocator),
-		uniform_array_lens = make(map[string]i32, 8, ctx.allocator),
-		attrib_locs        = make(map[string]i32, 8, ctx.allocator),
-		ubo_indices        = make(map[string]i32, 4, ctx.allocator),
+		alive                   = true,
+		ref_count               = 1,
+		gl_id                   = prog,
+		vert_src                = strings.clone(vert_src, ctx.allocator),
+		frag_src                = strings.clone(frag_src, ctx.allocator),
+		defines                 = cloned_defines,
+		attrib_locations        = cloned_alocs,
+		tf_varyings             = cloned_varyings,
+		tf_mode                 = eff_tf_mode,
+		uniform_locs            = make(map[string]i32, 16, ctx.allocator),
+		uniform_array_lens      = make(map[string]i32, 8, ctx.allocator),
+		active_uniforms         = make(map[string]Active_Uniform_Info, 16, ctx.allocator),
+		active_ubo_sizes        = make(map[i32]i32, 4, ctx.allocator),
+		warned_missing_uniforms = make(map[string]bool, 8, ctx.allocator),
+		warned_missing_ubos     = make(map[string]bool, 4, ctx.allocator),
+		attrib_locs             = make(map[string]i32, 8, ctx.allocator),
+		ubo_indices             = make(map[string]i32, 4, ctx.allocator),
 	}
+	populate_program_introspection(ctx, &entry)
 
 	ctx.stats.program_count += 1
 
@@ -313,6 +455,7 @@ program_acquire :: proc(
 	return len(ctx.programs) - 1, true
 }
 
+@(private="package")
 clear_program_location_maps :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	for k in entry.uniform_locs {
 		delete(k, ctx.allocator)
@@ -322,6 +465,19 @@ clear_program_location_maps :: proc(ctx: ^Context, entry: ^Program_Entry) {
 		delete(k, ctx.allocator)
 	}
 	runtime.clear_map(&entry.uniform_array_lens)
+	for k in entry.active_uniforms {
+		delete(k, ctx.allocator)
+	}
+	runtime.clear_map(&entry.active_uniforms)
+	runtime.clear_map(&entry.active_ubo_sizes)
+	for k in entry.warned_missing_uniforms {
+		delete(k, ctx.allocator)
+	}
+	runtime.clear_map(&entry.warned_missing_uniforms)
+	for k in entry.warned_missing_ubos {
+		delete(k, ctx.allocator)
+	}
+	runtime.clear_map(&entry.warned_missing_ubos)
 	for k in entry.attrib_locs {
 		delete(k, ctx.allocator)
 	}
@@ -332,6 +488,7 @@ clear_program_location_maps :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	runtime.clear_map(&entry.ubo_indices)
 }
 
+@(private="package")
 restore_programs :: proc(ctx: ^Context) {
 	for &entry in ctx.programs {
 		if !entry.alive {
@@ -341,12 +498,14 @@ restore_programs :: proc(ctx: ^Context) {
 		prog, ok := compile_and_link_program(ctx, entry.vert_src, entry.frag_src, entry.defines, entry.tf_varyings, entry.tf_mode, entry.attrib_locations)
 		if ok {
 			entry.gl_id = prog
+			populate_program_introspection(ctx, &entry)
 		} else {
 			entry.gl_id = 0
 		}
 	}
 }
 
+@(private="package")
 destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	if !entry.alive {
 		return
@@ -354,7 +513,7 @@ destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	if ctx.current_program == entry.gl_id {
 		ctx.current_program = 0
 	}
-	if entry.gl_id != 0 {
+	if !ctx.context_lost && entry.gl_id != 0 {
 		ctx.backend.delete_program(&ctx.backend, entry.gl_id)
 	}
 	delete(entry.vert_src, ctx.allocator)
@@ -381,12 +540,17 @@ destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	clear_program_location_maps(ctx, entry)
 	delete(entry.uniform_locs)
 	delete(entry.uniform_array_lens)
+	delete(entry.active_uniforms)
+	delete(entry.active_ubo_sizes)
+	delete(entry.warned_missing_uniforms)
+	delete(entry.warned_missing_ubos)
 	delete(entry.attrib_locs)
 	delete(entry.ubo_indices)
 	entry^ = {}
 	ctx.stats.program_count -= 1
 }
 
+@(private="package")
 program_release :: proc(ctx: ^Context, idx: int) {
 	if idx < 0 || idx >= len(ctx.programs) {
 		return
@@ -401,6 +565,7 @@ program_release :: proc(ctx: ^Context, idx: int) {
 	}
 }
 
+@(private="package")
 program_uniform_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
 	if prog_idx < 0 || prog_idx >= len(ctx.programs) {
 		return -1
@@ -418,12 +583,49 @@ program_uniform_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> 
 	return loc
 }
 
+@(private="package")
+program_uniform_info :: proc(ctx: ^Context, prog_idx: int, name: string) -> (Active_Uniform_Info, bool) {
+	if prog_idx < 0 || prog_idx >= len(ctx.programs) {
+		return {}, false
+	}
+	entry := &ctx.programs[prog_idx]
+	if !entry.alive || entry.gl_id == 0 || len(entry.active_uniforms) == 0 {
+		return {}, false
+	}
+	if info, found := entry.active_uniforms[name]; found {
+		return info, true
+	}
+	if len(name) > 2 && name[len(name) - 1] == ']' {
+		lb := strings.last_index_byte(name, '[')
+		if lb > 0 {
+			if parsed, ok := strconv.parse_int(name[lb + 1:len(name) - 1]); ok && parsed >= 0 {
+				base := name[:lb]
+				if base_info, found := entry.active_uniforms[base]; found {
+					rem := base_info.size - i32(parsed)
+					if rem > 0 {
+						return Active_Uniform_Info{gl_type = base_info.gl_type, size = rem}, true
+					}
+					return Active_Uniform_Info{gl_type = base_info.gl_type, size = 0}, true
+				}
+			}
+		}
+	}
+	return {}, false
+}
+
+@(private="package")
 program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
-	if !ctx.limits.is_webgl2 || prog_idx < 0 || prog_idx >= len(ctx.programs) {
+	if prog_idx < 0 || prog_idx >= len(ctx.programs) {
 		return 0
 	}
 	entry := &ctx.programs[prog_idx]
 	if !entry.alive || entry.gl_id == 0 {
+		return 0
+	}
+	if info, ok := program_uniform_info(ctx, prog_idx, name); ok {
+		return info.size
+	}
+	if !ctx.limits.is_webgl2 {
 		return 0
 	}
 	if cached, found := entry.uniform_array_lens[name]; found {
@@ -442,14 +644,14 @@ program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) ->
 		}
 	}
 
-	probe_buf: [256]byte
-	probe_loc := proc(b: ^GL_Backend, prog: u32, base_name: string, idx: int, buf: []byte) -> i32 {
-		s := fmt.bprintf(buf, "%s[%d]", base_name, idx)
+	probe_loc := proc(b: ^GL_Backend, prog: u32, base_name: string, idx: int, alloc: runtime.Allocator) -> i32 {
+		s := fmt.aprintf("%s[%d]", base_name, idx, allocator = alloc)
+		defer delete(s, alloc)
 		return b.get_uniform_location(b, prog, s)
 	}
 
 	b := &ctx.backend
-	if probe_loc(b, entry.gl_id, base, start_idx, probe_buf[:]) < 0 {
+	if probe_loc(b, entry.gl_id, base, start_idx, ctx.allocator) < 0 {
 		key := strings.clone(name, ctx.allocator)
 		entry.uniform_array_lens[key] = 0
 		return 0
@@ -458,7 +660,7 @@ program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) ->
 	lo := 1
 	hi := 1
 	for hi < 4096 {
-		if probe_loc(b, entry.gl_id, base, start_idx + hi, probe_buf[:]) < 0 {
+		if probe_loc(b, entry.gl_id, base, start_idx + hi, ctx.allocator) < 0 {
 			break
 		}
 		lo = hi + 1
@@ -467,7 +669,7 @@ program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) ->
 	r := hi
 	for lo < r {
 		mid := lo + (r - lo) / 2
-		if probe_loc(b, entry.gl_id, base, start_idx + mid, probe_buf[:]) >= 0 {
+		if probe_loc(b, entry.gl_id, base, start_idx + mid, ctx.allocator) >= 0 {
 			lo = mid + 1
 		} else {
 			r = mid
@@ -480,6 +682,63 @@ program_uniform_array_len :: proc(ctx: ^Context, prog_idx: int, name: string) ->
 	return count
 }
 
+@(private="package")
+program_ubo_data_size :: proc(ctx: ^Context, prog_idx: int, block_idx: i32) -> i32 {
+	if prog_idx < 0 || prog_idx >= len(ctx.programs) || block_idx < 0 {
+		return 0
+	}
+	entry := &ctx.programs[prog_idx]
+	if !entry.alive || entry.gl_id == 0 {
+		return 0
+	}
+	if sz, found := entry.active_ubo_sizes[block_idx]; found {
+		return sz
+	}
+	sz: i32 = 0
+	if ctx.backend.get_active_ubo_size != nil {
+		sz = ctx.backend.get_active_ubo_size(&ctx.backend, entry.gl_id, u32(block_idx))
+	}
+	entry.active_ubo_sizes[block_idx] = sz
+	return sz
+}
+
+@(private="package")
+program_warn_missing_uniform :: proc(ctx: ^Context, prog_idx: int, name: string) {
+	if !ctx.warn_missing_uniforms || prog_idx < 0 || prog_idx >= len(ctx.programs) || len(name) == 0 {
+		return
+	}
+	entry := &ctx.programs[prog_idx]
+	if !entry.alive {
+		return
+	}
+	if _, warned := entry.warned_missing_uniforms[name]; warned {
+		return
+	}
+	entry.warned_missing_uniforms[strings.clone(name, ctx.allocator)] = true
+	msg := fmt.aprintf("uniform '%s' not found or optimized out in shader program", name, allocator = ctx.allocator)
+	defer delete(msg, ctx.allocator)
+	report_warning(ctx, .Shader, msg)
+}
+
+@(private="package")
+program_warn_missing_ubo :: proc(ctx: ^Context, prog_idx: int, name: string) {
+	if !ctx.warn_missing_uniforms || prog_idx < 0 || prog_idx >= len(ctx.programs) || len(name) == 0 {
+		return
+	}
+	entry := &ctx.programs[prog_idx]
+	if !entry.alive {
+		return
+	}
+	if _, warned := entry.warned_missing_ubos[name]; warned {
+		return
+	}
+	entry.warned_missing_ubos[strings.clone(name, ctx.allocator)] = true
+	msg := fmt.aprintf("uniform block '%s' not found or optimized out in shader program", name, allocator = ctx.allocator)
+	defer delete(msg, ctx.allocator)
+	report_warning(ctx, .Shader, msg)
+}
+
+@(private="package")
 program_attrib_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
 	if prog_idx < 0 || prog_idx >= len(ctx.programs) {
 		return -1
@@ -497,6 +756,7 @@ program_attrib_location :: proc(ctx: ^Context, prog_idx: int, name: string) -> i
 	return loc
 }
 
+@(private="package")
 program_ubo_index :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
 	if prog_idx < 0 || prog_idx >= len(ctx.programs) {
 		return -1
@@ -514,6 +774,7 @@ program_ubo_index :: proc(ctx: ^Context, prog_idx: int, name: string) -> i32 {
 	return idx
 }
 
+@(private="package")
 use_program_cached :: proc(ctx: ^Context, gl_id: u32) {
 	if ctx.current_program != gl_id {
 		ctx.backend.use_program(&ctx.backend, gl_id)

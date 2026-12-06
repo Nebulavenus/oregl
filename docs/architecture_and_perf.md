@@ -56,7 +56,13 @@ Odin zero-initializes omitted struct fields. `oregl` orders its enums so zero va
   - Synchronous `read_pixels` repacking on WebGL2 for narrow/half-float formats (whereas `Async_Readback` pre-allocates its staging buffer once at creation time — zero per-frame allocations).
 
 ### Zero-Allocation Hot Path
-Once resources and commands are created, **`draw`, `draw_batch`, `draw_scoped`, `scope_begin`/`scope_end`, `transient_alloc`, `poll_timers`, and `async_readback_poll` perform zero heap allocations**.
+Once resources and commands are created, **`draw`, `draw_batch`, `draw_scoped`, `transient_alloc`, `poll_timers`, and `async_readback_poll` perform zero heap allocations** (when validation passes cleanly). `scope_begin` clones any scoped `uniforms`/`ubos`/`attributes` slices into scope-owned scratch storage so stack-allocated `Draw_Args` remain safe for the entire scope lifetime and are freed on `scope_end`.
+
+### Strict Validation & Link-Time Introspection
+- **Validation Modes (`Validation_Mode`)**: `.Default` resolves to `.Assert` under `-debug` (`ODIN_DEBUG`) and `.Strict` (reject with `false` + `ctx.last_error`, no panic) in release. Override via `Init_Options.validation` or `set_validation_mode(ctx, mode)` (`.Off`, `.Warn`, `.Strict`, `.Assert`).
+- **Link-Time Uniform & UBO Introspection**: Every linked shader program populates `active_uniforms` (`glGetActiveUniform`) and caches UBO block data sizes (`GL_UNIFORM_BLOCK_DATA_SIZE`), enabling draw-time validation of Odin-to-GLSL uniform types, array lengths, sampler/texture target & format & `compare_mode` compatibility, and UBO offset alignment (`limits.uniform_buffer_offset_alignment`) + block size bounds.
+- **No Silent Fallbacks**: Invalid handles, stale FBOs, zero-initialized `Depth_State`/`Stencil_State` traps, non-positive viewport/scissor/texture/FBO sizes, negative draw offsets/instances, mipmap filters on 1-level or integer textures, overlapping `buffer_copy`, full `Async_Readback` rings, and zero-FBO `compute_pass_dispatch` are explicitly rejected instead of coerced.
+- **Package Boundary Enforcement**: Internal ref-counting, texture-unit pinning, state-sync, and context-restore helpers are locked with `@(private="package")`.
 
 ### Uniform Lookup Cost
 - **`Command_Desc.uniforms` & `Command_Desc.ubos`**: Locations and UBO block indices are pre-resolved once in `command_create` (`uniform_locs` / `ubo_indices`) — **O(1) array index** at draw time.
@@ -74,7 +80,7 @@ Once resources and commands are created, **`draw`, `draw_batch`, `draw_scoped`, 
 
 ### Shared Attachment Ref-Counting
 Attaching an external `Texture_Handle` or `Renderbuffer_Handle` to a `Framebuffer` (e.g., sharing a G-Buffer's depth renderbuffer via `framebuffer_depth_renderbuffer` with a forward VFX FBO) increments the attachment's internal `ref_count`:
-- Calling `texture_destroy` or `renderbuffer_destroy` while an FBO still references that handle **defers GPU deletion** until every referencing FBO is destroyed or updated.
+- Calling `texture_destroy` or `renderbuffer_destroy` while an FBO still references that handle **defers GPU deletion** until every referencing FBO is destroyed or updated. Calling `*_destroy` a second time on that already-destroyed user handle is rejected via `user_destroyed` tracking so the FBO's live reference can never be corrupted.
 - As a result, `ctx.stats.texture_count` / `ctx.stats.renderbuffer_count` only decrements once the final owner releases the attachment.
 
 ### Integrating Third-Party Raw-GL Libraries (Dear ImGui, Nuklear, FontStash)

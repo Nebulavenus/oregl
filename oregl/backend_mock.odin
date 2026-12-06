@@ -3,65 +3,96 @@ package oregl
 import "base:runtime"
 import "core:strings"
 
+Mock_Active_Uniform :: struct {
+	name:    string,
+	gl_type: GL_Enum,
+	size:    i32,
+}
+
 Mock_Backend_State :: struct {
-	allocator:           runtime.Allocator,
-	width:               i32,
-	height:              i32,
-	next_id:             u32,
-	live_buffers:        int,
-	live_textures:       int,
-	live_samplers:       int,
-	live_renderbuffers:  int,
-	live_framebuffers:   int,
-	live_vaos:           int,
-	live_shaders:        int,
-	live_programs:       int,
-	live_syncs:          int,
-	live_queries:        int,
-	enable_calls:        int,
-	disable_calls:       int,
-	viewport_calls:      int,
-	scissor_calls:       int,
-	use_program_calls:   int,
-	bind_fbo_calls:      int,
-	bind_vao_calls:      int,
-	bind_texture_calls:   int,
-	bind_sampler_calls:   int,
-	sampler_param_calls:  int,
-	begin_query_calls:    int,
-	end_query_calls:      int,
-	uniform_calls:        int,
-	draw_arrays_calls:   int,
-	draw_elements_calls: int,
-	draw_instanced_calls: int,
-	clear_calls:         int,
-	blit_calls:          int,
-	copy_tex_calls:      int,
-	compressed_tex_calls: int,
-	pbo_read_calls:      int,
-	pbo_unpack_calls:    int,
-	invalidate_calls:    int,
-	tf_begin_calls:      int,
-	tf_end_calls:        int,
-	vao_create_calls:    int,
-	mock_sync_ready:      bool,
-	mock_query_result:    u32,
-	mock_query_result_u64: u64,
-	mock_query_available: bool,
-	mock_timer_supported: bool,
-	mock_timer_disjoint:  bool,
-	last_program:         u32,
-	last_fbo:             u32,
-	last_vao:             u32,
-	last_sampler:         u32,
-	last_viewport:       Rect,
-	last_draw_mode:      GL_Enum,
-	last_draw_count:     i32,
-	last_draw_instances: i32,
-	fail_next_compile:   bool,
-	fail_next_link:      bool,
-	fail_fbo_status:     bool,
-	enabled_caps:        map[GL_Enum]bool,
+	allocator:               runtime.Allocator,
+	width:                   i32,
+	height:                  i32,
+	next_id:                 u32,
+	live_buffers:            int,
+	live_textures:           int,
+	live_samplers:           int,
+	live_renderbuffers:      int,
+	live_framebuffers:       int,
+	live_vaos:               int,
+	live_shaders:            int,
+	live_programs:           int,
+	live_syncs:              int,
+	live_queries:            int,
+	live_buffer_ids:         map[u32]bool,
+	live_texture_ids:        map[u32]bool,
+	live_sampler_ids:        map[u32]bool,
+	live_renderbuffer_ids:   map[u32]bool,
+	live_framebuffer_ids:    map[u32]bool,
+	live_vao_ids:            map[u32]bool,
+	live_shader_ids:         map[u32]bool,
+	live_program_ids:        map[u32]bool,
+	live_sync_ids:           map[Sync_Id]bool,
+	live_query_ids:          map[u32]bool,
+	double_delete_count:     int,
+	error_queue:             [dynamic]GL_Enum,
+	tf_active:               bool,
+	active_query_targets:    map[GL_Enum]bool,
+	attrib_name_map:         map[string]i32,
+	uniform_name_map:        map[string]i32,
+	ubo_name_map:            map[string]i32,
+	ubo_block_sizes:         map[i32]i32,
+	last_ubo_bindings:       map[u32]u32,
+	mock_active_uniforms:    [dynamic]Mock_Active_Uniform,
+	enable_calls:            int,
+	disable_calls:           int,
+	viewport_calls:          int,
+	scissor_calls:           int,
+	use_program_calls:       int,
+	bind_fbo_calls:          int,
+	bind_vao_calls:          int,
+	bind_texture_calls:      int,
+	bind_sampler_calls:      int,
+	sampler_param_calls:     int,
+	begin_query_calls:       int,
+	end_query_calls:         int,
+	uniform_calls:           int,
+	draw_arrays_calls:       int,
+	draw_elements_calls:     int,
+	draw_instanced_calls:    int,
+	clear_calls:             int,
+	blit_calls:              int,
+	copy_tex_calls:          int,
+	compressed_tex_calls:    int,
+	pbo_read_calls:          int,
+	pbo_unpack_calls:        int,
+	invalidate_calls:        int,
+	tf_begin_calls:          int,
+	tf_end_calls:            int,
+	vao_create_calls:        int,
+	debug_group_pushes:      int,
+	debug_group_depth:       int,
+	mock_sync_ready:         bool,
+	mock_query_result:       u32,
+	mock_query_result_u64:   u64,
+	mock_query_available:    bool,
+	mock_timer_supported:    bool,
+	mock_timer_disjoint:     bool,
+	mock_color_buffer_float: bool,
+	mock_texture_float_linear: bool,
+	mock_max_anisotropy:     f32,
+	last_program:            u32,
+	last_fbo:                u32,
+	last_vao:                u32,
+	last_sampler:            u32,
+	last_viewport:           Rect,
+	last_draw_mode:          GL_Enum,
+	last_draw_count:         i32,
+	last_draw_instances:     i32,
+	fail_next_compile:       bool,
+	fail_next_link:          bool,
+	fail_fbo_status:         bool,
+	enabled_caps:            map[GL_Enum]bool,
 }
 
 mock_state :: proc(ctx: ^Context) -> ^Mock_Backend_State {
@@ -69,6 +100,78 @@ mock_state :: proc(ctx: ^Context) -> ^Mock_Backend_State {
 		return nil
 	}
 	return cast(^Mock_Backend_State)ctx.backend.data
+}
+
+mock_push_error :: proc(s: ^Mock_Backend_State, err: GL_Enum) {
+	if s == nil || err == GL_NO_ERROR {
+		return
+	}
+	append(&s.error_queue, err)
+}
+
+@(private="package")
+mock_reset_live_objects :: proc(s: ^Mock_Backend_State) {
+	if s == nil {
+		return
+	}
+	runtime.clear_map(&s.live_buffer_ids)
+	runtime.clear_map(&s.live_texture_ids)
+	runtime.clear_map(&s.live_sampler_ids)
+	runtime.clear_map(&s.live_renderbuffer_ids)
+	runtime.clear_map(&s.live_framebuffer_ids)
+	runtime.clear_map(&s.live_vao_ids)
+	runtime.clear_map(&s.live_shader_ids)
+	runtime.clear_map(&s.live_program_ids)
+	runtime.clear_map(&s.live_sync_ids)
+	runtime.clear_map(&s.live_query_ids)
+	runtime.clear_map(&s.active_query_targets)
+	s.live_buffers = 0
+	s.live_textures = 0
+	s.live_samplers = 0
+	s.live_renderbuffers = 0
+	s.live_framebuffers = 0
+	s.live_vaos = 0
+	s.live_shaders = 0
+	s.live_programs = 0
+	s.live_syncs = 0
+	s.live_queries = 0
+	s.tf_active = false
+}
+
+mock_register_active_uniform :: proc(ctx: ^Context, name: string, gl_type: GL_Enum, size: i32 = 1) {
+	s := mock_state(ctx)
+	if s == nil || len(name) == 0 {
+		return
+	}
+	append(&s.mock_active_uniforms, Mock_Active_Uniform{
+		name    = strings.clone(name, s.allocator),
+		gl_type = gl_type,
+		size    = max(size, i32(1)),
+	})
+}
+
+mock_clear_active_uniforms :: proc(ctx: ^Context) {
+	s := mock_state(ctx)
+	if s == nil {
+		return
+	}
+	for u in s.mock_active_uniforms {
+		delete(u.name, s.allocator)
+	}
+	runtime.clear_dynamic_array(&s.mock_active_uniforms)
+}
+
+mock_set_ubo_block_size :: proc(ctx: ^Context, block_name: string, data_size: i32) {
+	s := mock_state(ctx)
+	if s == nil || len(block_name) == 0 {
+		return
+	}
+	idx, found := s.ubo_name_map[block_name]
+	if !found {
+		idx = i32(len(s.ubo_name_map))
+		s.ubo_name_map[strings.clone(block_name, s.allocator)] = idx
+	}
+	s.ubo_block_sizes[idx] = data_size
 }
 
 create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> GL_Backend {
@@ -82,6 +185,27 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.mock_query_result_u64 = 1000
 	state.mock_query_available = true
 	state.mock_timer_supported = true
+	state.mock_color_buffer_float = true
+	state.mock_texture_float_linear = true
+	state.mock_max_anisotropy = 16.0
+	state.live_buffer_ids = make(map[u32]bool, 16, allocator)
+	state.live_texture_ids = make(map[u32]bool, 16, allocator)
+	state.live_sampler_ids = make(map[u32]bool, 8, allocator)
+	state.live_renderbuffer_ids = make(map[u32]bool, 8, allocator)
+	state.live_framebuffer_ids = make(map[u32]bool, 8, allocator)
+	state.live_vao_ids = make(map[u32]bool, 16, allocator)
+	state.live_shader_ids = make(map[u32]bool, 8, allocator)
+	state.live_program_ids = make(map[u32]bool, 8, allocator)
+	state.live_sync_ids = make(map[Sync_Id]bool, 8, allocator)
+	state.live_query_ids = make(map[u32]bool, 8, allocator)
+	state.error_queue = make([dynamic]GL_Enum, allocator)
+	state.active_query_targets = make(map[GL_Enum]bool, 4, allocator)
+	state.attrib_name_map = make(map[string]i32, 16, allocator)
+	state.uniform_name_map = make(map[string]i32, 32, allocator)
+	state.ubo_name_map = make(map[string]i32, 8, allocator)
+	state.ubo_block_sizes = make(map[i32]i32, 8, allocator)
+	state.last_ubo_bindings = make(map[u32]u32, 8, allocator)
+	state.mock_active_uniforms = make([dynamic]Mock_Active_Uniform, allocator)
 	state.enabled_caps = make(map[GL_Enum]bool, 16, allocator)
 
 	return GL_Backend{
@@ -91,6 +215,36 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		destroy_backend = proc(b: ^GL_Backend) {
 			s := cast(^Mock_Backend_State)b.data
 			if s != nil {
+				delete(s.live_buffer_ids)
+				delete(s.live_texture_ids)
+				delete(s.live_sampler_ids)
+				delete(s.live_renderbuffer_ids)
+				delete(s.live_framebuffer_ids)
+				delete(s.live_vao_ids)
+				delete(s.live_shader_ids)
+				delete(s.live_program_ids)
+				delete(s.live_sync_ids)
+				delete(s.live_query_ids)
+				delete(s.error_queue)
+				delete(s.active_query_targets)
+				for k in s.attrib_name_map {
+					delete(k, s.allocator)
+				}
+				delete(s.attrib_name_map)
+				for k in s.uniform_name_map {
+					delete(k, s.allocator)
+				}
+				delete(s.uniform_name_map)
+				for k in s.ubo_name_map {
+					delete(k, s.allocator)
+				}
+				delete(s.ubo_name_map)
+				delete(s.ubo_block_sizes)
+				delete(s.last_ubo_bindings)
+				for u in s.mock_active_uniforms {
+					delete(u.name, s.allocator)
+				}
+				delete(s.mock_active_uniforms)
 				delete(s.enabled_caps)
 				free(s, s.allocator)
 				b.data = nil
@@ -98,7 +252,13 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 
 		get_error = proc(b: ^GL_Backend) -> GL_Enum {
-			return GL_NO_ERROR
+			s := cast(^Mock_Backend_State)b.data
+			if len(s.error_queue) == 0 {
+				return GL_NO_ERROR
+			}
+			err := s.error_queue[0]
+			ordered_remove(&s.error_queue, 0)
+			return err
 		},
 		get_integer = proc(b: ^GL_Backend, pname: GL_Enum) -> i32 {
 			switch pname {
@@ -113,6 +273,8 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			case GL_MAX_DRAW_BUFFERS:            return 8
 			case GL_MAX_COLOR_ATTACHMENTS:       return 8
 			case GL_MAX_UNIFORM_BUFFER_BINDINGS: return 16
+			case GL_MAX_UNIFORM_BLOCK_SIZE:      return 65536
+			case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: return 256
 			case GL_MAX_SAMPLES:                 return 4
 			case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: return 4
 			case GL_MAX_VARYING_VECTORS:         return 16
@@ -126,8 +288,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			return {0, 0}
 		},
 		get_float = proc(b: ^GL_Backend, pname: GL_Enum) -> f32 {
+			s := cast(^Mock_Backend_State)b.data
 			if pname == GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT {
-				return 16.0
+				return s.mock_max_anisotropy
 			}
 			return 0
 		},
@@ -144,6 +307,15 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return s.mock_timer_supported
+			}
+			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" {
+				return s.mock_color_buffer_float
+			}
+			if name == "OES_texture_float_linear" {
+				return s.mock_texture_float_linear
+			}
+			if name == "EXT_texture_filter_anisotropic" {
+				return s.mock_max_anisotropy > 1.0
 			}
 			if strings.has_prefix(name, "MISSING_") {
 				return false
@@ -226,13 +398,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_buffers += 1
+			s.live_buffer_ids[id] = true
+			s.live_buffers = len(s.live_buffer_ids)
 			return id
 		},
 		delete_buffer = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_buffers -= 1
+				if _, ok := s.live_buffer_ids[id]; ok {
+					delete_key(&s.live_buffer_ids, id)
+					s.live_buffers = len(s.live_buffer_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		bind_buffer = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {},
@@ -247,13 +426,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_textures += 1
+			s.live_texture_ids[id] = true
+			s.live_textures = len(s.live_texture_ids)
 			return id
 		},
 		delete_texture = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_textures -= 1
+				if _, ok := s.live_texture_ids[id]; ok {
+					delete_key(&s.live_texture_ids, id)
+					s.live_textures = len(s.live_texture_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		active_texture = proc(b: ^GL_Backend, unit: i32) {},
@@ -271,10 +457,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		tex_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level: i32, internal_fmt: GL_Enum, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, size: int, data: rawptr) {},
 		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
-			(cast(^Mock_Backend_State)b.data).pbo_unpack_calls += 1
+			s := cast(^Mock_Backend_State)b.data
+			if pbo_id == 0 {
+				mock_push_error(s, GL_INVALID_OPERATION)
+				return
+			}
+			s.pbo_unpack_calls += 1
 		},
 		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
-			(cast(^Mock_Backend_State)b.data).pbo_unpack_calls += 1
+			s := cast(^Mock_Backend_State)b.data
+			if pbo_id == 0 {
+				mock_push_error(s, GL_INVALID_OPERATION)
+				return
+			}
+			s.pbo_unpack_calls += 1
 		},
 		copy_tex_sub_image_2d = proc(b: ^GL_Backend, target: GL_Enum, level, xoffset, yoffset, x, y, w, h: i32) {
 			(cast(^Mock_Backend_State)b.data).copy_tex_calls += 1
@@ -296,11 +492,19 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
 			s := cast(^Mock_Backend_State)b.data
+			if pbo_id == 0 {
+				mock_push_error(s, GL_INVALID_OPERATION)
+				return
+			}
 			s.compressed_tex_calls += 1
 			s.pbo_unpack_calls += 1
 		},
 		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
 			s := cast(^Mock_Backend_State)b.data
+			if pbo_id == 0 {
+				mock_push_error(s, GL_INVALID_OPERATION)
+				return
+			}
 			s.compressed_tex_calls += 1
 			s.pbo_unpack_calls += 1
 		},
@@ -310,13 +514,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_samplers += 1
+			s.live_sampler_ids[id] = true
+			s.live_samplers = len(s.live_sampler_ids)
 			return id
 		},
 		delete_sampler = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_samplers -= 1
+				if _, ok := s.live_sampler_ids[id]; ok {
+					delete_key(&s.live_sampler_ids, id)
+					s.live_samplers = len(s.live_sampler_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		bind_sampler = proc(b: ^GL_Backend, unit: i32, id: u32) {
@@ -337,13 +548,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_renderbuffers += 1
+			s.live_renderbuffer_ids[id] = true
+			s.live_renderbuffers = len(s.live_renderbuffer_ids)
 			return id
 		},
 		delete_renderbuffer = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_renderbuffers -= 1
+				if _, ok := s.live_renderbuffer_ids[id]; ok {
+					delete_key(&s.live_renderbuffer_ids, id)
+					s.live_renderbuffers = len(s.live_renderbuffer_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		bind_renderbuffer = proc(b: ^GL_Backend, id: u32) {},
@@ -354,13 +572,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_framebuffers += 1
+			s.live_framebuffer_ids[id] = true
+			s.live_framebuffers = len(s.live_framebuffer_ids)
 			return id
 		},
 		delete_framebuffer = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_framebuffers -= 1
+				if _, ok := s.live_framebuffer_ids[id]; ok {
+					delete_key(&s.live_framebuffer_ids, id)
+					s.live_framebuffers = len(s.live_framebuffer_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		bind_framebuffer = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
@@ -389,16 +614,22 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		read_pixels = proc(b: ^GL_Backend, x, y, w, h: i32, fmt, pixel_type: GL_Enum, dst: []byte) {},
 		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
-			(cast(^Mock_Backend_State)b.data).pbo_read_calls += 1
+			s := cast(^Mock_Backend_State)b.data
+			if pbo_id == 0 {
+				mock_push_error(s, GL_INVALID_OPERATION)
+				return false
+			}
+			s.pbo_read_calls += 1
 			return true
 		},
 
 		fence_sync = proc(b: ^GL_Backend) -> Sync_Id {
 			s := cast(^Mock_Backend_State)b.data
-			id := s.next_id
+			id := Sync_Id(s.next_id)
 			s.next_id += 1
-			s.live_syncs += 1
-			return Sync_Id(id)
+			s.live_sync_ids[id] = true
+			s.live_syncs = len(s.live_sync_ids)
+			return id
 		},
 		client_wait_sync = proc(b: ^GL_Backend, id: Sync_Id, timeout_ns: u64) -> bool {
 			s := cast(^Mock_Backend_State)b.data
@@ -407,7 +638,13 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		delete_sync = proc(b: ^GL_Backend, id: Sync_Id) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_syncs -= 1
+				if _, ok := s.live_sync_ids[id]; ok {
+					delete_key(&s.live_sync_ids, id)
+					s.live_syncs = len(s.live_sync_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 
@@ -415,21 +652,36 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_queries += 1
+			s.live_query_ids[id] = true
+			s.live_queries = len(s.live_query_ids)
 			return id
 		},
 		delete_query = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_queries -= 1
+				if _, ok := s.live_query_ids[id]; ok {
+					delete_key(&s.live_query_ids, id)
+					s.live_queries = len(s.live_query_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		begin_query = proc(b: ^GL_Backend, target: GL_Enum, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
+			if s.active_query_targets[target] {
+				mock_push_error(s, GL_INVALID_OPERATION)
+			}
+			s.active_query_targets[target] = true
 			s.begin_query_calls += 1
 		},
 		end_query = proc(b: ^GL_Backend, target: GL_Enum) {
 			s := cast(^Mock_Backend_State)b.data
+			if !s.active_query_targets[target] {
+				mock_push_error(s, GL_INVALID_OPERATION)
+			}
+			s.active_query_targets[target] = false
 			s.end_query_calls += 1
 		},
 		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
@@ -449,14 +701,21 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_vaos += 1
+			s.live_vao_ids[id] = true
+			s.live_vaos = len(s.live_vao_ids)
 			s.vao_create_calls += 1
 			return id
 		},
 		delete_vao = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_vaos -= 1
+				if _, ok := s.live_vao_ids[id]; ok {
+					delete_key(&s.live_vao_ids, id)
+					s.live_vaos = len(s.live_vao_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		bind_vao = proc(b: ^GL_Backend, id: u32) {
@@ -475,13 +734,20 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_shaders += 1
+			s.live_shader_ids[id] = true
+			s.live_shaders = len(s.live_shader_ids)
 			return id
 		},
 		delete_shader = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_shaders -= 1
+				if _, ok := s.live_shader_ids[id]; ok {
+					delete_key(&s.live_shader_ids, id)
+					s.live_shaders = len(s.live_shader_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		shader_source = proc(b: ^GL_Backend, id: u32, src: string) {},
@@ -497,18 +763,32 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			s := cast(^Mock_Backend_State)b.data
 			id := s.next_id
 			s.next_id += 1
-			s.live_programs += 1
+			s.live_program_ids[id] = true
+			s.live_programs = len(s.live_program_ids)
 			return id
 		},
 		delete_program = proc(b: ^GL_Backend, id: u32) {
 			s := cast(^Mock_Backend_State)b.data
 			if id != 0 {
-				s.live_programs -= 1
+				if _, ok := s.live_program_ids[id]; ok {
+					delete_key(&s.live_program_ids, id)
+					s.live_programs = len(s.live_program_ids)
+				} else {
+					s.double_delete_count += 1
+					mock_push_error(s, GL_INVALID_VALUE)
+				}
 			}
 		},
 		attach_shader = proc(b: ^GL_Backend, prog, shader: u32) {},
 		detach_shader = proc(b: ^GL_Backend, prog, shader: u32) {},
-		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {},
+		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {
+			s := cast(^Mock_Backend_State)b.data
+			if _, ok := s.attrib_name_map[name]; !ok {
+				s.attrib_name_map[strings.clone(name, s.allocator)] = i32(index)
+			} else {
+				s.attrib_name_map[name] = i32(index)
+			}
+		},
 		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {},
 		link_program = proc(b: ^GL_Backend, prog: u32) -> (bool, string) {
 			s := cast(^Mock_Backend_State)b.data
@@ -527,29 +807,63 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			if strings.has_prefix(name, "missing_") {
 				return -1
 			}
-			h := u32(0)
-			for c in transmute([]u8)name {
-				h = h * 31 + u32(c)
+			s := cast(^Mock_Backend_State)b.data
+			if idx, ok := s.attrib_name_map[name]; ok {
+				return idx
 			}
-			return i32(h % 8)
+			idx := i32(len(s.attrib_name_map) % MAX_VERTEX_ATTRIBS)
+			s.attrib_name_map[strings.clone(name, s.allocator)] = idx
+			return idx
 		},
 		get_uniform_location = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
 			if strings.has_prefix(name, "missing_") {
 				return -1
 			}
-			h := u32(1)
-			for c in transmute([]u8)name {
-				h = h * 31 + u32(c)
+			s := cast(^Mock_Backend_State)b.data
+			if idx, ok := s.uniform_name_map[name]; ok {
+				return idx
 			}
-			return i32(h % 256)
+			idx := i32(len(s.uniform_name_map))
+			s.uniform_name_map[strings.clone(name, s.allocator)] = idx
+			return idx
 		},
 		get_uniform_block_index = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
 			if strings.has_prefix(name, "missing_") {
 				return -1
 			}
+			s := cast(^Mock_Backend_State)b.data
+			if idx, ok := s.ubo_name_map[name]; ok {
+				return idx
+			}
+			idx := i32(len(s.ubo_name_map))
+			s.ubo_name_map[strings.clone(name, s.allocator)] = idx
+			return idx
+		},
+		uniform_block_binding = proc(b: ^GL_Backend, prog: u32, block_index, binding: u32) {
+			s := cast(^Mock_Backend_State)b.data
+			s.last_ubo_bindings[block_index] = binding
+		},
+		get_program_active_uniform_count = proc(b: ^GL_Backend, prog: u32) -> i32 {
+			s := cast(^Mock_Backend_State)b.data
+			return i32(len(s.mock_active_uniforms))
+		},
+		get_active_uniform = proc(b: ^GL_Backend, prog: u32, index: u32, name_buf: []byte) -> (name: string, gl_type: GL_Enum, size: i32, ok: bool) {
+			s := cast(^Mock_Backend_State)b.data
+			if int(index) >= len(s.mock_active_uniforms) || len(name_buf) == 0 {
+				return "", 0, 0, false
+			}
+			u := s.mock_active_uniforms[index]
+			n := min(len(u.name), len(name_buf))
+			copy(name_buf[:n], u.name[:n])
+			return string(name_buf[:n]), u.gl_type, u.size, true
+		},
+		get_active_ubo_size = proc(b: ^GL_Backend, prog: u32, block_index: u32) -> i32 {
+			s := cast(^Mock_Backend_State)b.data
+			if sz, ok := s.ubo_block_sizes[i32(block_index)]; ok {
+				return sz
+			}
 			return 0
 		},
-		uniform_block_binding = proc(b: ^GL_Backend, prog: u32, block_index, binding: u32) {},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
@@ -661,14 +975,27 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {
-			(cast(^Mock_Backend_State)b.data).tf_begin_calls += 1
+			s := cast(^Mock_Backend_State)b.data
+			if s.tf_active {
+				mock_push_error(s, GL_INVALID_OPERATION)
+			}
+			s.tf_active = true
+			s.tf_begin_calls += 1
 		},
 		end_transform_feedback = proc(b: ^GL_Backend) {
-			(cast(^Mock_Backend_State)b.data).tf_end_calls += 1
+			s := cast(^Mock_Backend_State)b.data
+			if !s.tf_active {
+				mock_push_error(s, GL_INVALID_OPERATION)
+			}
+			s.tf_active = false
+			s.tf_end_calls += 1
 		},
 
 		draw_arrays = proc(b: ^GL_Backend, mode: GL_Enum, first, count: i32) {
 			s := cast(^Mock_Backend_State)b.data
+			if first < 0 || count < 0 {
+				mock_push_error(s, GL_INVALID_VALUE)
+			}
 			s.draw_arrays_calls += 1
 			s.last_draw_mode = mode
 			s.last_draw_count = count
@@ -676,6 +1003,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		draw_elements = proc(b: ^GL_Backend, mode: GL_Enum, count: i32, index_type: GL_Enum, offset: uintptr) {
 			s := cast(^Mock_Backend_State)b.data
+			if count < 0 {
+				mock_push_error(s, GL_INVALID_VALUE)
+			}
 			s.draw_elements_calls += 1
 			s.last_draw_mode = mode
 			s.last_draw_count = count
@@ -683,6 +1013,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		draw_arrays_instanced = proc(b: ^GL_Backend, mode: GL_Enum, first, count, instances: i32) {
 			s := cast(^Mock_Backend_State)b.data
+			if first < 0 || count < 0 || instances < 0 {
+				mock_push_error(s, GL_INVALID_VALUE)
+			}
 			s.draw_instanced_calls += 1
 			s.last_draw_mode = mode
 			s.last_draw_count = count
@@ -690,6 +1023,9 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		draw_elements_instanced = proc(b: ^GL_Backend, mode: GL_Enum, count: i32, index_type: GL_Enum, offset: uintptr, instances: i32) {
 			s := cast(^Mock_Backend_State)b.data
+			if count < 0 || instances < 0 {
+				mock_push_error(s, GL_INVALID_VALUE)
+			}
 			s.draw_instanced_calls += 1
 			s.last_draw_mode = mode
 			s.last_draw_count = count
@@ -697,5 +1033,19 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		},
 		finish = proc(b: ^GL_Backend) {},
 		flush = proc(b: ^GL_Backend) {},
+		push_debug_group = proc(b: ^GL_Backend, label: string) {
+			s := cast(^Mock_Backend_State)b.data
+			s.debug_group_pushes += 1
+			s.debug_group_depth += 1
+		},
+		pop_debug_group = proc(b: ^GL_Backend) {
+			s := cast(^Mock_Backend_State)b.data
+			if s.debug_group_depth > 0 {
+				s.debug_group_depth -= 1
+			}
+		},
+		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
+			return false
+		},
 	}
 }

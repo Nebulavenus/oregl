@@ -7,23 +7,91 @@ import "core:strings"
 import gl "vendor:OpenGL"
 
 Desktop_GL_State :: struct {
-	allocator: runtime.Allocator,
-	width:     i32,
-	height:    i32,
-	log_buf:   [2048]byte,
+	allocator:        runtime.Allocator,
+	width:            i32,
+	height:           i32,
+	log_buf:          [2048]byte,
+	debug_ctx:        ^Context,
+	callback_context: runtime.Context,
 }
 
-gl_stack_cstring :: proc(s: string, buf: []byte) -> cstring {
-	n := min(len(s), len(buf) - 1)
-	if n > 0 {
-		copy(buf[:n], s[:n])
+@(private="package")
+gl_is_compressed_internal_fmt :: proc(internal_fmt: GL_Enum) -> bool {
+	switch internal_fmt {
+	case GL_COMPRESSED_RGB8_ETC2, GL_COMPRESSED_RGBA8_ETC2_EAC,
+	     GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+	     GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, GL_COMPRESSED_RGBA_ASTC_4x4_KHR:
+		return true
 	}
-	buf[n] = 0
-	return cstring(raw_data(buf))
+	return false
+}
+
+@(private="package")
+gl_make_cstring :: proc(s: string, buf: []byte, alloc: runtime.Allocator) -> (cs: cstring, heap: bool) {
+	if len(s) < len(buf) {
+		if len(s) > 0 {
+			copy(buf[:len(s)], s)
+		}
+		buf[len(s)] = 0
+		return cstring(raw_data(buf)), false
+	}
+	return strings.clone_to_cstring(s, alloc), true
+}
+
+@(private="package")
+gl_debug_message_proc :: proc "c" (
+	source: u32,
+	type: u32,
+	id: u32,
+	severity: u32,
+	length: i32,
+	message: cstring,
+	userParam: rawptr,
+) {
+	if severity == gl.DEBUG_SEVERITY_NOTIFICATION || userParam == nil || message == nil {
+		return
+	}
+	s := cast(^Desktop_GL_State)userParam
+	if s.debug_ctx == nil {
+		return
+	}
+	context = s.callback_context
+	msg := length > 0 ? string((cast([^]u8)message)[:length]) : string(message)
+	sev := Debug_Severity.Info
+	if type == gl.DEBUG_TYPE_ERROR || type == gl.DEBUG_TYPE_UNDEFINED_BEHAVIOR {
+		sev = .Error
+	} else if severity == gl.DEBUG_SEVERITY_HIGH || severity == gl.DEBUG_SEVERITY_MEDIUM {
+		sev = .Warning
+	}
+	report_issue(s.debug_ctx, sev, .GL_Driver, msg)
+}
+
+@(private="package")
+gl_core_procs_loaded :: proc() -> bool {
+	return gl.impl_CreateProgram != nil &&
+	       gl.impl_CreateShader != nil &&
+	       gl.impl_GenBuffers != nil &&
+	       gl.impl_GenTextures != nil &&
+	       gl.impl_GenVertexArrays != nil &&
+	       gl.impl_GenFramebuffers != nil &&
+	       gl.impl_GenRenderbuffers != nil &&
+	       gl.impl_GenSamplers != nil &&
+	       gl.impl_GenQueries != nil &&
+	       gl.impl_FenceSync != nil &&
+	       gl.impl_DrawArrays != nil &&
+	       gl.impl_DrawElements != nil &&
+	       gl.impl_UniformBlockBinding != nil &&
+	       gl.impl_GetActiveUniform != nil &&
+	       gl.impl_GetActiveUniformBlockiv != nil &&
+	       gl.impl_BlitFramebuffer != nil &&
+	       gl.impl_RenderbufferStorageMultisample != nil &&
+	       gl.impl_TexImage3D != nil &&
+	       gl.impl_BeginTransformFeedback != nil &&
+	       gl.impl_CopyBufferSubData != nil
 }
 
 create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
-	if gl.impl_CreateProgram == nil {
+	if !gl_core_procs_loaded() {
 		return {}, false
 	}
 
@@ -42,6 +110,10 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		destroy_backend = proc(b: ^GL_Backend) {
 			s := cast(^Desktop_GL_State)b.data
 			if s != nil {
+				if s.debug_ctx != nil && gl.impl_DebugMessageCallback != nil {
+					gl.DebugMessageCallback(nil, nil)
+					gl.Disable(gl.DEBUG_OUTPUT)
+				}
 				free(s, s.allocator)
 				b.data = nil
 			}
@@ -270,6 +342,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				gl.TexStorage2D(u32(target), levels, u32(internal_fmt), w, h)
 				return
 			}
+			if gl_is_compressed_internal_fmt(internal_fmt) {
+				return
+			}
 			mw := w
 			mh := h
 			for lvl in 0 ..< levels {
@@ -290,6 +365,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		tex_storage_3d = proc(b: ^GL_Backend, target: GL_Enum, levels: i32, internal_fmt, fmt, pixel_type: GL_Enum, w, h, d: i32) {
 			if gl.impl_TexStorage3D != nil {
 				gl.TexStorage3D(u32(target), levels, u32(internal_fmt), w, h, d)
+				return
+			}
+			if gl_is_compressed_internal_fmt(internal_fmt) {
 				return
 			}
 			mw := w
@@ -320,11 +398,17 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.TexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), u32(pixel_type), data)
 		},
 		tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
 			gl.TexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), u32(pixel_type), rawptr(byte_offset))
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt, pixel_type: GL_Enum, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
 			gl.TexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), u32(pixel_type), rawptr(byte_offset))
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
@@ -348,11 +432,17 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.CompressedTexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), i32(size), data)
 		},
 		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
 			gl.CompressedTexSubImage2D(u32(target), level, x, y, w, h, u32(fmt), i32(size), rawptr(byte_offset))
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		compressed_tex_sub_image_3d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
+			if pbo_id == 0 {
+				return
+			}
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo_id)
 			gl.CompressedTexSubImage3D(u32(target), level, x, y, z, w, h, d, u32(fmt), i32(size), rawptr(byte_offset))
 			gl.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
@@ -458,6 +548,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			}
 		},
 		read_pixels_pbo = proc(b: ^GL_Backend, pbo_id: u32, x, y, w, h: i32, fmt, pixel_type: GL_Enum) -> bool {
+			if pbo_id == 0 {
+				return false
+			}
 			gl.BindBuffer(gl.PIXEL_PACK_BUFFER, pbo_id)
 			gl.ReadPixels(x, y, w, h, u32(fmt), u32(pixel_type), nil)
 			gl.BindBuffer(gl.PIXEL_PACK_BUFFER, 0)
@@ -592,8 +685,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.DetachShader(prog, shader)
 		},
 		bind_attrib_location = proc(b: ^GL_Backend, prog: u32, index: u32, name: string) {
+			s := cast(^Desktop_GL_State)b.data
 			buf: [256]byte
-			gl.BindAttribLocation(prog, index, gl_stack_cstring(name, buf[:]))
+			cs, heap := gl_make_cstring(name, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			gl.BindAttribLocation(prog, index, cs)
 		},
 		transform_feedback_varyings = proc(b: ^GL_Backend, prog: u32, varyings: []string, mode: GL_Enum) {
 			s := cast(^Desktop_GL_State)b.data
@@ -625,16 +721,25 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			gl.UseProgram(prog)
 		},
 		get_attrib_location = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			s := cast(^Desktop_GL_State)b.data
 			buf: [256]byte
-			return gl.GetAttribLocation(prog, gl_stack_cstring(name, buf[:]))
+			cs, heap := gl_make_cstring(name, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			return gl.GetAttribLocation(prog, cs)
 		},
 		get_uniform_location = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			s := cast(^Desktop_GL_State)b.data
 			buf: [256]byte
-			return gl.GetUniformLocation(prog, gl_stack_cstring(name, buf[:]))
+			cs, heap := gl_make_cstring(name, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			return gl.GetUniformLocation(prog, cs)
 		},
 		get_uniform_block_index = proc(b: ^GL_Backend, prog: u32, name: string) -> i32 {
+			s := cast(^Desktop_GL_State)b.data
 			buf: [256]byte
-			idx := gl.GetUniformBlockIndex(prog, gl_stack_cstring(name, buf[:]))
+			cs, heap := gl_make_cstring(name, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			idx := gl.GetUniformBlockIndex(prog, cs)
 			if idx == gl.INVALID_INDEX {
 				return -1
 			}
@@ -642,6 +747,36 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		uniform_block_binding = proc(b: ^GL_Backend, prog: u32, block_index, binding: u32) {
 			gl.UniformBlockBinding(prog, block_index, binding)
+		},
+		get_program_active_uniform_count = proc(b: ^GL_Backend, prog: u32) -> i32 {
+			if prog == 0 || gl.impl_GetProgramiv == nil {
+				return 0
+			}
+			count: i32
+			gl.GetProgramiv(prog, gl.ACTIVE_UNIFORMS, &count)
+			return count
+		},
+		get_active_uniform = proc(b: ^GL_Backend, prog: u32, index: u32, name_buf: []byte) -> (name: string, gl_type: GL_Enum, size: i32, ok: bool) {
+			if prog == 0 || len(name_buf) == 0 || gl.impl_GetActiveUniform == nil {
+				return "", 0, 0, false
+			}
+			written: i32
+			u_size: i32
+			u_type: u32
+			gl.GetActiveUniform(prog, index, i32(len(name_buf)), &written, &u_size, &u_type, raw_data(name_buf))
+			if written <= 0 {
+				return "", 0, 0, false
+			}
+			n := min(int(written), len(name_buf))
+			return string(name_buf[:n]), GL_Enum(u_type), u_size, true
+		},
+		get_active_ubo_size = proc(b: ^GL_Backend, prog: u32, block_index: u32) -> i32 {
+			if prog == 0 || gl.impl_GetActiveUniformBlockiv == nil {
+				return 0
+			}
+			sz: i32
+			gl.GetActiveUniformBlockiv(prog, block_index, u32(GL_UNIFORM_BLOCK_DATA_SIZE), &sz)
+			return sz
 		},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {
@@ -816,6 +951,43 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		flush = proc(b: ^GL_Backend) {
 			gl.Flush()
+		},
+		push_debug_group = proc(b: ^GL_Backend, label: string) {
+			if gl.impl_PushDebugGroup == nil {
+				return
+			}
+			s := cast(^Desktop_GL_State)b.data
+			buf: [256]byte
+			cs, heap := gl_make_cstring(label, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			gl.PushDebugGroup(gl.DEBUG_SOURCE_APPLICATION, 0, i32(len(label)), cs)
+		},
+		pop_debug_group = proc(b: ^GL_Backend) {
+			if gl.impl_PopDebugGroup == nil {
+				return
+			}
+			gl.PopDebugGroup()
+		},
+		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
+			if gl.impl_DebugMessageCallback == nil {
+				return false
+			}
+			s := cast(^Desktop_GL_State)b.data
+			if s == nil {
+				return false
+			}
+			if enable {
+				s.debug_ctx = ctx
+				s.callback_context = context
+				gl.Enable(gl.DEBUG_OUTPUT)
+				gl.Enable(gl.DEBUG_OUTPUT_SYNCHRONOUS)
+				gl.DebugMessageCallback(gl_debug_message_proc, s)
+				return true
+			}
+			gl.DebugMessageCallback(nil, nil)
+			gl.Disable(gl.DEBUG_OUTPUT)
+			s.debug_ctx = nil
+			return true
 		},
 	}
 

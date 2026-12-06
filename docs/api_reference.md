@@ -15,14 +15,36 @@ resize                   :: proc(ctx: ^Context, width, height: i32)
 begin_frame              :: proc(ctx: ^Context, dt: f64)
 poll                     :: proc(ctx: ^Context)
 refresh                  :: proc(ctx: ^Context)
+flush                    :: proc(ctx: ^Context)
+finish                   :: proc(ctx: ^Context)
 get_error                :: proc(ctx: ^Context) -> GL_Enum
+gl_error_string          :: proc(err: GL_Enum) -> string
+check_gl_errors          :: proc(ctx: ^Context, site: string = "") -> GL_Enum
 has_extension            :: proc(ctx: ^Context, name: string) -> bool
 set_profiling            :: proc(ctx: ^Context, enabled: bool)
+set_validation_mode      :: proc(ctx: ^Context, mode: Validation_Mode)
+set_debug_callback       :: proc(ctx: ^Context, cb: Debug_Callback, user_data: rawptr = nil)
+push_debug_group         :: proc(ctx: ^Context, label: string)
+pop_debug_group          :: proc(ctx: ^Context)
 set_context_callbacks    :: proc(ctx: ^Context, on_lost, on_restored: Context_Callback, user_data: rawptr = nil)
 notify_context_lost      :: proc(ctx: ^Context)
 notify_context_restored  :: proc(ctx: ^Context)
 current_viewport         :: proc(ctx: ^Context) -> Rect
 current_framebuffer_size :: proc(ctx: ^Context) -> (i32, i32)
+```
+
+### Handle Validity Queries
+
+```odin
+buffer_is_valid       :: proc(ctx: ^Context, h: Buffer_Handle) -> bool
+elements_is_valid     :: proc(ctx: ^Context, h: Elements_Handle) -> bool
+texture_is_valid      :: proc(ctx: ^Context, h: Texture_Handle) -> bool
+sampler_is_valid      :: proc(ctx: ^Context, h: Sampler_Handle) -> bool
+renderbuffer_is_valid :: proc(ctx: ^Context, h: Renderbuffer_Handle) -> bool
+framebuffer_is_valid  :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool
+vao_is_valid          :: proc(ctx: ^Context, h: VAO_Handle) -> bool
+command_is_valid      :: proc(ctx: ^Context, h: Command_Handle) -> bool
+query_is_valid        :: proc(ctx: ^Context, h: Query_Handle) -> bool
 ```
 
 ### Clear, Readback & Blit
@@ -282,6 +304,7 @@ Limits :: struct {
     max_texture_units, max_combined_tex_units:                i32,
     max_vertex_attribs, max_draw_buffers:                     i32,
     max_color_attachments, max_ubo_bindings:                  i32,
+    max_uniform_block_size, uniform_buffer_offset_alignment:  i32,
     max_samples, max_tf_separate_attribs:                     i32,
     max_viewport_dims:                                        [2]i32,
     max_varying_vectors:                                      i32,
@@ -293,9 +316,11 @@ Limits :: struct {
 
 Stats :: struct {
     buffer_count, elements_count, texture_count, sampler_count: int,
-    renderbuffer_count, framebuffer_count, vao_count:           int,
-    program_count, command_count, query_count:                  int,
+    renderbuffer_count, framebuffer_count:                      int,
+    framebuffer_cube_count, vao_count:                          int,
+    program_count, command_count, query_count, fence_count:     int,
     draw_calls, state_changes:                                  u64,
+    warning_count, error_count:                                 u64,
     buffer_bytes, texture_bytes, renderbuffer_bytes:            int,
 }
 ```
@@ -303,17 +328,37 @@ Stats :: struct {
 ### Key Descriptor Structs
 
 ```odin
+Validation_Mode :: enum { Default, Off, Warn, Strict, Assert }
+Debug_Severity  :: enum { Info, Warning, Error }
+Debug_Category  :: enum { Validation, State, Shader, Resource, Framebuffer, Draw, GPGPU, GL_Driver, Lifecycle }
+Debug_Callback  :: #type proc(ctx: ^Context, severity: Debug_Severity, category: Debug_Category, message: string, user_data: rawptr)
+
 Init_Options :: struct {
-    backend:          Backend_Kind,   // .Auto, .WebGL2, .OpenGL, .Mock
-    canvas_id:        string,         // WebGL2 canvas element ID
-    width, height:    i32,            // Initial pixel dimensions (Desktop / Mock)
-    pixel_ratio:      f32,
-    antialias:        Maybe(bool),    // nil -> true
-    depth:            Maybe(bool),    // nil -> true
-    stencil:          bool,
-    alpha:            Maybe(bool),    // nil -> true
-    preserve_drawing: bool,
-    profile:          bool,
+    backend:               Backend_Kind,    // .Auto, .WebGL2, .OpenGL, .Mock
+    canvas_id:             string,          // WebGL2 canvas element ID
+    width, height:         i32,             // Initial pixel dimensions (Desktop / Mock)
+    pixel_ratio:           f32,
+    antialias:             Maybe(bool),     // nil -> true
+    depth:                 Maybe(bool),     // nil -> true
+    stencil:               bool,
+    alpha:                 Maybe(bool),     // nil -> true
+    preserve_drawing:      bool,
+    profile:               bool,
+    validation:            Validation_Mode, // .Default => .Assert in -debug, .Strict in release
+    debug_callback:        Debug_Callback,
+    debug_user_data:       rawptr,
+    warn_missing_uniforms: bool,            // Warn once per (program, name) on loc == -1
+    check_gl_errors:       bool,            // Drain & report GL error queue on begin_frame
+    gl_debug_output:       bool,            // Enable Desktop GL KHR_debug callback (auto in -debug)
+}
+
+Blit_Options :: struct {
+    src_fbo, dst_fbo:               Framebuffer_Handle,
+    src_attachment, dst_attachment: i32,
+    src_rect, dst_rect:             Rect,
+    color, depth, stencil:          bool,
+    flip_x, flip_y:                 bool,
+    filter:                         Filter_Mode,
 }
 
 Buffer_Desc :: struct {

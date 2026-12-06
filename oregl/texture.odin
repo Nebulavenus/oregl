@@ -26,6 +26,7 @@ Texture_Resource :: struct {
 	cpu_data:       []byte,
 	cpu_cube_faces: [6][]byte,
 	ref_count:      int,
+	user_destroyed: bool,
 	bytes:          int,
 }
 
@@ -80,6 +81,22 @@ Sampler_Desc :: struct {
 	max_lod:      Maybe(f32),
 }
 
+@(private="package")
+is_mipmap_filter :: proc(f: Filter_Mode) -> bool {
+	return f == .Nearest_Mipmap_Nearest || f == .Linear_Mipmap_Nearest || f == .Nearest_Mipmap_Linear || f == .Linear_Mipmap_Linear
+}
+
+@(private="package")
+is_linear_filter :: proc(f: Filter_Mode) -> bool {
+	return f == .Linear || f == .Linear_Mipmap_Nearest || f == .Nearest_Mipmap_Linear || f == .Linear_Mipmap_Linear
+}
+
+@(private="package")
+is_float32_color_format :: proc(fmt: Texture_Format) -> bool {
+	return fmt == .R32F || fmt == .RG32F || fmt == .RGBA32F
+}
+
+@(private="package")
 calc_mip_levels :: proc(w, h, d: i32) -> i32 {
 	m := max(w, max(h, d))
 	if m <= 1 {
@@ -88,6 +105,7 @@ calc_mip_levels :: proc(w, h, d: i32) -> i32 {
 	return i32(math.floor(math.log2(f64(m)))) + 1
 }
 
+@(private="package")
 estimate_texture_bytes :: proc(target: Texture_Target, fmt: Texture_Format, w, h, d, levels: i32) -> int {
 	info := texture_format_info(fmt)
 	layers := d > 0 ? d : 1
@@ -101,12 +119,213 @@ estimate_texture_bytes :: proc(target: Texture_Target, fmt: Texture_Format, w, h
 	return base
 }
 
+@(private="package")
 aligned_row_stride :: proc(w, bpp, align: i32) -> int {
 	a := align > 1 ? int(align) : 1
 	raw := int(w) * int(bpp)
 	return ((raw + a - 1) / a) * a
 }
 
+@(private="package")
+expected_uncompressed_bytes :: proc(w, h, slices, bpp, align: i32, full_rows: bool) -> i64 {
+	if w <= 0 || h <= 0 || slices <= 0 || bpp <= 0 {
+		return 0
+	}
+	a := align > 1 ? i64(align) : 1
+	raw_row := i64(w) * i64(bpp)
+	row_stride := ((raw_row + a - 1) / a) * a
+	if full_rows {
+		return row_stride * i64(h) * i64(slices)
+	}
+	return i64(slices - 1) * row_stride * i64(h) + i64(h - 1) * row_stride + raw_row
+}
+
+@(private="package")
+validate_texture_dims :: proc(ctx: ^Context, target: Texture_Target, w, h, d: i32) -> bool {
+	if w <= 0 || h <= 0 {
+		report_misuse(ctx, .Resource, "texture width and height must be positive")
+		return false
+	}
+	switch target {
+	case .Tex_2D:
+		if d < 0 {
+			report_misuse(ctx, .Resource, "2D texture depth cannot be negative")
+			return false
+		}
+		if w > ctx.limits.max_texture_size || h > ctx.limits.max_texture_size {
+			report_misuse(ctx, .Resource, "2D texture dimensions exceed max_texture_size")
+			return false
+		}
+	case .Tex_Cube:
+		if d < 0 {
+			report_misuse(ctx, .Resource, "cube texture depth cannot be negative")
+			return false
+		}
+		if w != h {
+			report_misuse(ctx, .Resource, "cube texture width and height must be equal")
+			return false
+		}
+		if w > ctx.limits.max_cube_map_size {
+			report_misuse(ctx, .Resource, "cube texture dimensions exceed max_cube_map_size")
+			return false
+		}
+	case .Tex_2D_Array:
+		if d <= 0 {
+			report_misuse(ctx, .Resource, "2D array texture depth must be positive")
+			return false
+		}
+		if w > ctx.limits.max_texture_size || h > ctx.limits.max_texture_size {
+			report_misuse(ctx, .Resource, "2D array texture dimensions exceed max_texture_size")
+			return false
+		}
+		if d > ctx.limits.max_array_texture_layers {
+			report_misuse(ctx, .Resource, "2D array texture depth exceeds max_array_texture_layers")
+			return false
+		}
+	case .Tex_3D:
+		if d <= 0 {
+			report_misuse(ctx, .Resource, "3D texture depth must be positive")
+			return false
+		}
+		if w > ctx.limits.max_3d_texture_size || h > ctx.limits.max_3d_texture_size || d > ctx.limits.max_3d_texture_size {
+			report_misuse(ctx, .Resource, "3D texture dimensions exceed max_3d_texture_size")
+			return false
+		}
+	}
+	return true
+}
+
+@(private="package")
+validate_texture_desc_params :: proc(
+	ctx: ^Context,
+	target: Texture_Target,
+	desc: Texture_Desc,
+	w, h, d, levels: i32,
+) -> bool {
+	if desc.format == .Stencil8 {
+		report_misuse(ctx, .Resource, "Stencil8 is renderbuffer-only and cannot be used for textures")
+		return false
+	}
+	if !validate_texture_dims(ctx, target, w, h, d) {
+		return false
+	}
+	if desc.alignment != 0 && desc.alignment != 1 && desc.alignment != 2 && desc.alignment != 4 && desc.alignment != 8 {
+		report_misuse(ctx, .Resource, "texture alignment must be 0, 1, 2, 4, or 8")
+		return false
+	}
+	if desc.levels < 0 {
+		report_misuse(ctx, .Resource, "texture levels cannot be negative")
+		return false
+	}
+	d_for_mip := target == .Tex_3D ? d : 1
+	max_levels := calc_mip_levels(w, h, d_for_mip)
+	if desc.levels > max_levels {
+		report_misuse(ctx, .Resource, "texture levels exceed maximum mipmap chain for dimensions")
+		return false
+	}
+
+	info := texture_format_info(desc.format)
+	if desc.mipmap && (info.is_integer || info.is_depth || info.is_stencil || info.is_compressed) {
+		report_misuse(ctx, .Resource, "cannot generate mipmaps for integer, depth, stencil, or compressed texture")
+		return false
+	}
+	if desc.flip_y && info.is_compressed {
+		report_misuse(ctx, .Resource, "flip_y is not supported for compressed textures")
+		return false
+	}
+	if desc.compare_mode && !info.is_depth {
+		report_misuse(ctx, .Resource, "texture compare_mode is only valid on depth formats")
+		return false
+	}
+	if math.is_nan(desc.anisotropy) || math.is_inf(desc.anisotropy, 0) || desc.anisotropy < 0 {
+		report_misuse(ctx, .Resource, "texture anisotropy must be finite and non-negative")
+		return false
+	}
+	if is_mipmap_filter(desc.mag_filter) {
+		report_misuse(ctx, .Resource, "texture mag_filter cannot be a mipmap filter")
+		return false
+	}
+	if info.is_integer && (desc.min_filter != .Nearest || desc.mag_filter != .Nearest) {
+		report_misuse(ctx, .Resource, "integer textures require Nearest min_filter and mag_filter")
+		return false
+	}
+	if is_mipmap_filter(desc.min_filter) && !desc.mipmap && levels <= 1 {
+		report_misuse(ctx, .Resource, "mipmap min_filter requires mipmap = true or levels > 1")
+		return false
+	}
+	if is_float32_color_format(desc.format) && !ctx.limits.texture_float_linear &&
+	   (is_linear_filter(desc.min_filter) || is_linear_filter(desc.mag_filter)) {
+		report_misuse(ctx, .Resource, "32-bit float texture linear filtering is not supported on this context")
+		return false
+	}
+
+	align := desc.alignment > 0 ? desc.alignment : 1
+	need_full_rows := desc.flip_y && !info.is_compressed && ctx.backend.kind != .WebGL2
+	if !info.is_compressed {
+		switch target {
+		case .Tex_2D:
+			if len(desc.data) > 0 {
+				min_bytes := expected_uncompressed_bytes(w, h, 1, info.bytes_per_pixel, align, need_full_rows)
+				if i64(len(desc.data)) < min_bytes {
+					report_misuse(ctx, .Resource, "2D texture data slice is smaller than required image size")
+					return false
+				}
+			}
+		case .Tex_Cube:
+			min_bytes := expected_uncompressed_bytes(w, h, 1, info.bytes_per_pixel, align, need_full_rows)
+			for face in 0 ..< 6 {
+				if len(desc.cube_faces[face]) > 0 && i64(len(desc.cube_faces[face])) < min_bytes {
+					report_misuse(ctx, .Resource, "cube texture face data slice is smaller than required image size")
+					return false
+				}
+			}
+		case .Tex_2D_Array, .Tex_3D:
+			if len(desc.data) > 0 {
+				min_bytes := expected_uncompressed_bytes(w, h, d, info.bytes_per_pixel, align, need_full_rows)
+				if i64(len(desc.data)) < min_bytes {
+					report_misuse(ctx, .Resource, "3D/array texture data slice is smaller than required image size")
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+@(private="package")
+validate_sampler_desc :: proc(ctx: ^Context, desc: Sampler_Desc) -> bool {
+	if is_mipmap_filter(desc.mag_filter) {
+		report_misuse(ctx, .Resource, "sampler mag_filter cannot be a mipmap filter")
+		return false
+	}
+	if math.is_nan(desc.anisotropy) || math.is_inf(desc.anisotropy, 0) || desc.anisotropy < 0 {
+		report_misuse(ctx, .Resource, "sampler anisotropy must be finite and non-negative")
+		return false
+	}
+	min_lod := f32(-1000.0)
+	if v, ok := desc.min_lod.?; ok {
+		if math.is_nan(v) {
+			report_misuse(ctx, .Resource, "sampler min_lod cannot be NaN")
+			return false
+		}
+		min_lod = v
+	}
+	max_lod := f32(1000.0)
+	if v, ok := desc.max_lod.?; ok {
+		if math.is_nan(v) {
+			report_misuse(ctx, .Resource, "sampler max_lod cannot be NaN")
+			return false
+		}
+		max_lod = v
+	}
+	if min_lod > max_lod {
+		report_misuse(ctx, .Resource, "sampler min_lod cannot exceed max_lod")
+		return false
+	}
+	return true
+}
+
+@(private="package")
 flip_rows_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows: int) -> []byte {
 	if row_stride <= 0 || rows <= 0 || len(src) < row_stride * rows {
 		return nil
@@ -120,6 +339,7 @@ flip_rows_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows: int) -> []b
 	return dst
 }
 
+@(private="package")
 flip_rows_3d_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows, slices: int) -> []byte {
 	slice_bytes := row_stride * rows
 	if row_stride <= 0 || rows <= 0 || slices <= 0 || len(src) < slice_bytes * slices {
@@ -137,19 +357,36 @@ flip_rows_3d_copy :: proc(ctx: ^Context, src: []byte, row_stride, rows, slices: 
 	return dst
 }
 
+@(private="package")
 prepare_texture_unit0_for_mutation :: proc(ctx: ^Context, gl_target: GL_Enum) {
 	b := &ctx.backend
-	if ctx.active_tex_unit != 0 {
-		b.active_texture(b, 0)
-		ctx.active_tex_unit = 0
+	max_units := int(ctx.limits.max_texture_units)
+	chosen := 0
+	if ctx.texture_units[0].bind_count != 0 {
+		chosen = -1
+		for i in 1 ..< max_units {
+			if ctx.texture_units[i].bind_count == 0 {
+				chosen = i
+				break
+			}
+		}
+		if chosen < 0 {
+			report_misuse(ctx, .Resource, "cannot mutate texture while all texture units are pinned")
+			chosen = 0
+		}
 	}
-	slot := &ctx.texture_units[0]
+	if ctx.active_tex_unit != i32(chosen) {
+		b.active_texture(b, i32(chosen))
+		ctx.active_tex_unit = i32(chosen)
+	}
+	slot := &ctx.texture_units[chosen]
 	if slot.tex_gl_id != 0 && slot.target != gl_target {
 		b.bind_texture(b, slot.target, 0)
 	}
 	slot.tex_gl_id = 0
 }
 
+@(private="package")
 free_texture_cpu_data :: proc(ctx: ^Context, res: ^Texture_Resource) {
 	if len(res.cpu_data) > 0 {
 		delete(res.cpu_data, ctx.allocator)
@@ -163,6 +400,7 @@ free_texture_cpu_data :: proc(ctx: ^Context, res: ^Texture_Resource) {
 	}
 }
 
+@(private="package")
 store_texture_cpu_data :: proc(ctx: ^Context, res: ^Texture_Resource, data: []byte, cube_faces: [6][]byte) {
 	free_texture_cpu_data(ctx, res)
 	if !res.persistent {
@@ -179,6 +417,7 @@ store_texture_cpu_data :: proc(ctx: ^Context, res: ^Texture_Resource, data: []by
 	}
 }
 
+@(private="package")
 unbind_texture_from_units :: proc(ctx: ^Context, gl_id: u32) {
 	if gl_id == 0 {
 		return
@@ -197,17 +436,44 @@ unbind_texture_from_units :: proc(ctx: ^Context, gl_id: u32) {
 	}
 }
 
+@(private="package")
 bind_texture_unit :: proc(ctx: ^Context, handle: Texture_Handle, sampler: Sampler_Handle = {}) -> (i32, bool) {
 	res, ok := pool_get(&ctx.textures, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "bind_texture_unit called with invalid texture handle")
+		return -1, false
+	}
+	if res.gl_id == 0 {
+		set_error(ctx, "texture has no valid GL object")
 		return -1, false
 	}
 
 	sampler_gl: u32 = 0
 	if sampler.id != 0 {
-		if sres, sok := pool_get(&ctx.samplers, Handle(sampler)); sok {
-			sampler_gl = sres.gl_id
+		sres, sok := pool_get(&ctx.samplers, Handle(sampler))
+		if !sok {
+			report_misuse(ctx, .Resource, "bind_texture_unit called with invalid sampler handle")
+			return -1, false
 		}
+		info := texture_format_info(res.format)
+		if info.is_integer && (sres.min_filter != .Nearest || sres.mag_filter != .Nearest) {
+			report_misuse(ctx, .Resource, "integer texture requires Nearest filter on bound sampler")
+			return -1, false
+		}
+		if is_mipmap_filter(sres.min_filter) && res.levels <= 1 {
+			report_misuse(ctx, .Resource, "sampler mipmap min_filter used with single-level texture")
+			return -1, false
+		}
+		if sres.compare_mode && !info.is_depth {
+			report_misuse(ctx, .Resource, "sampler compare_mode is only valid with depth textures")
+			return -1, false
+		}
+		if is_float32_color_format(res.format) && !ctx.limits.texture_float_linear &&
+		   (is_linear_filter(sres.min_filter) || is_linear_filter(sres.mag_filter)) {
+			report_misuse(ctx, .Resource, "sampler linear filter used on 32-bit float texture without float linear support")
+			return -1, false
+		}
+		sampler_gl = sres.gl_id
 	}
 
 	b := &ctx.backend
@@ -241,7 +507,7 @@ bind_texture_unit :: proc(ctx: ^Context, handle: Texture_Handle, sampler: Sample
 	}
 
 	if chosen < 0 {
-		set_error(ctx, "all texture units are pinned")
+		report_misuse(ctx, .Resource, "all texture units are pinned")
 		return -1, false
 	}
 
@@ -266,6 +532,7 @@ bind_texture_unit :: proc(ctx: ^Context, handle: Texture_Handle, sampler: Sample
 	return i32(chosen), true
 }
 
+@(private="package")
 release_texture_units :: proc(ctx: ^Context, units: []i32) {
 	for u in units {
 		if u >= 0 && int(u) < len(ctx.texture_units) {
@@ -276,6 +543,7 @@ release_texture_units :: proc(ctx: ^Context, units: []i32) {
 	}
 }
 
+@(private="package")
 apply_texture_params :: proc(ctx: ^Context, gl_target: GL_Enum, target: Texture_Target, res: ^Texture_Resource) {
 	b := &ctx.backend
 	b.tex_parameter_i(b, gl_target, GL_TEXTURE_MIN_FILTER, filter_to_gl(res.min_filter))
@@ -298,27 +566,44 @@ apply_texture_params :: proc(ctx: ^Context, gl_target: GL_Enum, target: Texture_
 }
 
 texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool) {
-	if desc.format == .Stencil8 {
-		set_error(ctx, "Stencil8 is renderbuffer-only and cannot be used for textures")
+	if ctx.context_lost {
+		set_error(ctx, "cannot create texture while context is lost")
 		return {}, false
 	}
 
-	w := desc.width > 0 ? desc.width : 1
-	h := desc.height > 0 ? desc.height : 1
-	d := desc.depth > 0 ? desc.depth : 1
+	w := desc.width
+	h := desc.height
+	d := desc.depth
+	if (desc.target == .Tex_2D || desc.target == .Tex_Cube) && d == 0 {
+		d = 1
+	}
 
 	info := texture_format_info(desc.format)
+	levels := desc.levels
+	if levels == 0 {
+		if desc.mipmap && !info.is_compressed && !info.is_integer && !info.is_depth && !info.is_stencil {
+			d_for_mip := desc.target == .Tex_3D ? max(d, i32(1)) : 1
+			levels = calc_mip_levels(max(w, i32(1)), max(h, i32(1)), d_for_mip)
+		} else {
+			levels = 1
+		}
+	}
+
+	if !validate_texture_desc_params(ctx, desc.target, desc, w, h, d, levels) {
+		return {}, false
+	}
+
 	if info.is_compressed && !desc.immutable {
 		switch desc.target {
 		case .Tex_2D, .Tex_2D_Array, .Tex_3D:
 			if len(desc.data) == 0 {
-				set_error(ctx, "mutable compressed texture requires initial data")
+				report_misuse(ctx, .Resource, "mutable compressed texture requires initial data")
 				return {}, false
 			}
 		case .Tex_Cube:
 			for face in 0 ..< 6 {
 				if len(desc.cube_faces[face]) == 0 {
-					set_error(ctx, "mutable compressed cube texture requires initial data for all 6 faces")
+					report_misuse(ctx, .Resource, "mutable compressed cube texture requires initial data for all 6 faces")
 					return {}, false
 				}
 			}
@@ -333,23 +618,8 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 	}
 
 	gl_target := texture_target_to_gl(desc.target)
-
-	levels := desc.levels
-	if levels <= 0 {
-		if desc.mipmap && !info.is_compressed {
-			d_for_mip := desc.target == .Tex_3D ? d : 1
-			levels = calc_mip_levels(w, h, d_for_mip)
-		} else {
-			levels = 1
-		}
-	}
-
 	min_flt := desc.min_filter
 	mag_flt := desc.mag_filter
-	if info.is_integer {
-		min_flt = .Nearest
-		mag_flt = .Nearest
-	}
 
 	comp_bytes := len(desc.data)
 	if info.is_compressed && desc.target == .Tex_Cube {
@@ -501,7 +771,7 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 
 	apply_texture_params(ctx, gl_target, desc.target, &res)
 
-	if desc.mipmap && !info.is_integer && !info.is_compressed {
+	if desc.mipmap {
 		b.generate_mipmap(b, gl_target)
 	}
 
@@ -526,8 +796,25 @@ texture_subimage :: proc(
 	level: i32 = 0,
 	face: i32 = 0,
 ) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot update texture while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok || len(data) == 0 || level < 0 {
+	if !ok {
+		report_misuse(ctx, .Resource, "texture_subimage called with invalid texture handle")
+		return false
+	}
+	if len(data) == 0 {
+		report_misuse(ctx, .Resource, "texture_subimage requires non-empty data")
+		return false
+	}
+	if level < 0 || level >= res.levels {
+		report_misuse(ctx, .Resource, "texture_subimage mip level out of range")
+		return false
+	}
+	if x < 0 || y < 0 || w < 0 || h < 0 {
+		report_misuse(ctx, .Resource, "texture_subimage region offset or size cannot be negative")
 		return false
 	}
 
@@ -536,11 +823,40 @@ texture_subimage :: proc(
 	mip_d := res.target == .Tex_3D ? max(i32(1), res.depth >> u32(level)) : res.depth
 	sub_w := w > 0 ? w : mip_w - x
 	sub_h := h > 0 ? h : mip_h - y
-	if sub_w <= 0 || sub_h <= 0 {
+	if sub_w <= 0 || sub_h <= 0 || i64(x) + i64(sub_w) > i64(mip_w) || i64(y) + i64(sub_h) > i64(mip_h) {
+		report_misuse(ctx, .Resource, "texture_subimage 2D region out of bounds")
 		return false
+	}
+	sub_d := i32(1)
+	if res.target == .Tex_Cube {
+		if face < 0 || face >= 6 {
+			report_misuse(ctx, .Resource, "texture_subimage cube face out of range 0..5")
+			return false
+		}
+	} else if res.target == .Tex_2D_Array || res.target == .Tex_3D {
+		if z < 0 || d < 0 {
+			report_misuse(ctx, .Resource, "texture_subimage z or depth cannot be negative")
+			return false
+		}
+		sub_d = d > 0 ? d : mip_d - z
+		if sub_d <= 0 || i64(z) + i64(sub_d) > i64(mip_d) {
+			report_misuse(ctx, .Resource, "texture_subimage 3D/array depth range out of bounds")
+			return false
+		}
 	}
 
 	info := texture_format_info(res.format)
+	if info.is_compressed && (res.target == .Tex_2D_Array || res.target == .Tex_3D) && ctx.backend.kind == .WebGL2 && (x != 0 || y != 0 || z != 0) {
+		report_misuse(ctx, .Resource, "compressed 3D/array texture_subimage with non-zero offset is unsupported on WebGL2")
+		return false
+	}
+	if !info.is_compressed {
+		min_bytes := expected_uncompressed_bytes(sub_w, sub_h, sub_d, info.bytes_per_pixel, 1, false)
+		if i64(len(data)) < min_bytes {
+			report_misuse(ctx, .Resource, "texture_subimage data slice is smaller than required region size")
+			return false
+		}
+	}
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
 
@@ -563,7 +879,6 @@ texture_subimage :: proc(
 			b.tex_sub_image_2d(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, len(data), raw_data(data))
 		}
 	case .Tex_2D_Array, .Tex_3D:
-		sub_d := d > 0 ? d : mip_d - z
 		if info.is_compressed {
 			b.compressed_tex_sub_image_3d(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.internal_format, len(data), raw_data(data))
 		} else {
@@ -573,14 +888,18 @@ texture_subimage :: proc(
 
 	b.bind_texture(b, gl_target, 0)
 	if res.persistent && level == 0 && x == 0 && y == 0 && sub_w == res.width && sub_h == res.height {
-		if res.target == .Tex_Cube && face >= 0 && face < 6 {
+		if res.target == .Tex_Cube {
 			if len(res.cpu_cube_faces[face]) > 0 {
 				delete(res.cpu_cube_faces[face], ctx.allocator)
 			}
-			res.cpu_cube_faces[face] = slice.clone(data, ctx.allocator)
-			res.flip_y = false
+			if res.flip_y && !info.is_compressed {
+				row_stride := aligned_row_stride(res.width, info.bytes_per_pixel, 1)
+				res.cpu_cube_faces[face] = flip_rows_copy(ctx, data, row_stride, int(res.height))
+			} else {
+				res.cpu_cube_faces[face] = slice.clone(data, ctx.allocator)
+			}
 			res.alignment = 1
-		} else if res.target == .Tex_2D || (z == 0 && (d <= 0 || d == res.depth)) {
+		} else if res.target == .Tex_2D || (z == 0 && sub_d == res.depth) {
 			if len(res.cpu_data) > 0 {
 				delete(res.cpu_data, ctx.allocator)
 			}
@@ -607,12 +926,30 @@ texture_subimage_from_buffer :: proc(
 	face: i32 = 0,
 	image_size: int = 0,
 ) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot update texture from buffer while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok || level < 0 {
+	if !ok {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer called with invalid texture handle")
 		return false
 	}
 	buf_res, bok := pool_get(&ctx.buffers, Handle(buf))
 	if !bok {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer called with invalid buffer handle")
+		return false
+	}
+	if level < 0 || level >= res.levels {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer mip level out of range")
+		return false
+	}
+	if x < 0 || y < 0 || w < 0 || h < 0 {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer region offset or size cannot be negative")
+		return false
+	}
+	if image_size < 0 {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer image_size cannot be negative")
 		return false
 	}
 
@@ -621,14 +958,53 @@ texture_subimage_from_buffer :: proc(
 	mip_d := res.target == .Tex_3D ? max(i32(1), res.depth >> u32(level)) : res.depth
 	sub_w := w > 0 ? w : mip_w - x
 	sub_h := h > 0 ? h : mip_h - y
-	if sub_w <= 0 || sub_h <= 0 {
+	if sub_w <= 0 || sub_h <= 0 || i64(x) + i64(sub_w) > i64(mip_w) || i64(y) + i64(sub_h) > i64(mip_h) {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer 2D region out of bounds")
+		return false
+	}
+	sub_d := i32(1)
+	if res.target == .Tex_Cube {
+		if face < 0 || face >= 6 {
+			report_misuse(ctx, .Resource, "texture_subimage_from_buffer cube face out of range 0..5")
+			return false
+		}
+	} else if res.target == .Tex_2D_Array || res.target == .Tex_3D {
+		if z < 0 || d < 0 {
+			report_misuse(ctx, .Resource, "texture_subimage_from_buffer z or depth cannot be negative")
+			return false
+		}
+		sub_d = d > 0 ? d : mip_d - z
+		if sub_d <= 0 || i64(z) + i64(sub_d) > i64(mip_d) {
+			report_misuse(ctx, .Resource, "texture_subimage_from_buffer 3D/array depth range out of bounds")
+			return false
+		}
+	}
+
+	if i64(byte_offset) > i64(buf_res.size) {
+		report_misuse(ctx, .Resource, "texture_subimage_from_buffer byte_offset exceeds buffer size")
 		return false
 	}
 
 	info := texture_format_info(res.format)
+	if info.is_compressed && (res.target == .Tex_2D_Array || res.target == .Tex_3D) && ctx.backend.kind == .WebGL2 && (x != 0 || y != 0 || z != 0) {
+		report_misuse(ctx, .Resource, "compressed 3D/array texture_subimage_from_buffer with non-zero offset is unsupported on WebGL2")
+		return false
+	}
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
-	comp_size := image_size > 0 ? image_size : max(0, buf_res.size - int(byte_offset))
+	comp_size := image_size > 0 ? image_size : buf_res.size - int(byte_offset)
+	if info.is_compressed {
+		if comp_size <= 0 || i64(byte_offset) + i64(comp_size) > i64(buf_res.size) {
+			report_misuse(ctx, .Resource, "texture_subimage_from_buffer compressed image_size out of buffer bounds")
+			return false
+		}
+	} else {
+		min_bytes := expected_uncompressed_bytes(sub_w, sub_h, sub_d, info.bytes_per_pixel, 1, false)
+		if i64(byte_offset) + min_bytes > i64(buf_res.size) {
+			report_misuse(ctx, .Resource, "texture_subimage_from_buffer exceeds source buffer size")
+			return false
+		}
+	}
 
 	prepare_texture_unit0_for_mutation(ctx, gl_target)
 	b.bind_texture(b, gl_target, res.gl_id)
@@ -649,7 +1025,6 @@ texture_subimage_from_buffer :: proc(
 			b.tex_sub_image_2d_pbo(b, face_target, level, x, y, sub_w, sub_h, info.format, info.pixel_type, buf_res.gl_id, byte_offset)
 		}
 	case .Tex_2D_Array, .Tex_3D:
-		sub_d := d > 0 ? d : mip_d - z
 		if info.is_compressed {
 			b.compressed_tex_sub_image_3d_pbo(b, gl_target, level, x, y, z, sub_w, sub_h, sub_d, info.internal_format, comp_size, buf_res.gl_id, byte_offset)
 		} else {
@@ -678,20 +1053,44 @@ texture_copy_from_framebuffer :: proc(
 	face: i32 = 0,
 	dst_z: i32 = 0,
 ) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot copy framebuffer to texture while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok || level < 0 {
+	if !ok {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer called with invalid texture handle")
+		return false
+	}
+	info := texture_format_info(res.format)
+	if info.is_compressed {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer cannot copy into a compressed texture")
+		return false
+	}
+	if level < 0 || level >= res.levels {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer mip level out of range")
+		return false
+	}
+	if src_x < 0 || src_y < 0 || dst_x < 0 || dst_y < 0 || w < 0 || h < 0 {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer coordinates or dimensions cannot be negative")
 		return false
 	}
 	mip_w := max(i32(1), res.width >> u32(level))
 	mip_h := max(i32(1), res.height >> u32(level))
 	copy_w := w > 0 ? w : mip_w - dst_x
 	copy_h := h > 0 ? h : mip_h - dst_y
-	if copy_w <= 0 || copy_h <= 0 {
+	if copy_w <= 0 || copy_h <= 0 || i64(dst_x) + i64(copy_w) > i64(mip_w) || i64(dst_y) + i64(copy_h) > i64(mip_h) {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer destination region out of bounds")
+		return false
+	}
+	if res.target == .Tex_Cube && (face < 0 || face >= 6) {
+		report_misuse(ctx, .Resource, "texture_copy_from_framebuffer cube face out of range 0..5")
 		return false
 	}
 	if res.target == .Tex_3D || res.target == .Tex_2D_Array {
 		mip_d := res.target == .Tex_3D ? max(i32(1), res.depth >> u32(level)) : res.depth
 		if dst_z < 0 || dst_z >= mip_d {
+			report_misuse(ctx, .Resource, "texture_copy_from_framebuffer dst_z out of range")
 			return false
 		}
 	}
@@ -706,7 +1105,18 @@ texture_copy_from_framebuffer :: proc(
 	if target_fbo.id != 0 {
 		fb_res, fok := pool_get(&ctx.framebuffers, Handle(target_fbo))
 		if !fok {
+			report_misuse(ctx, .Framebuffer, "texture_copy_from_framebuffer called with invalid source framebuffer")
 			return false
+		}
+		if fb_res.color_count <= 0 {
+			report_misuse(ctx, .Framebuffer, "texture_copy_from_framebuffer source framebuffer has no color attachment")
+			return false
+		}
+		if fb_res.color_rbs[0].id != 0 {
+			if rb, rbok := pool_get(&ctx.renderbuffers, Handle(fb_res.color_rbs[0])); rbok && rb.samples > 1 {
+				report_misuse(ctx, .Framebuffer, "texture_copy_from_framebuffer cannot read from a multisampled framebuffer")
+				return false
+			}
 		}
 		src_gl = fb_res.gl_id
 	}
@@ -732,6 +1142,9 @@ texture_copy_from_framebuffer :: proc(
 		b.copy_tex_sub_image_2d(b, copy_target, level, dst_x, dst_y, src_x, src_y, copy_w, copy_h)
 	}
 	b.bind_texture(b, gl_target, 0)
+	if res.persistent {
+		free_texture_cpu_data(ctx, res)
+	}
 
 	cur_fb_gl: u32 = 0
 	if ctx.current_state.framebuffer.id != 0 {
@@ -744,16 +1157,21 @@ texture_copy_from_framebuffer :: proc(
 }
 
 texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot update texture while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "texture_update called with invalid texture handle")
 		return false
 	}
 	if res.immutable {
-		set_error(ctx, "cannot re-initialize immutable texture")
+		report_misuse(ctx, .Resource, "cannot re-initialize immutable texture")
 		return false
 	}
-	if desc.format == .Stencil8 {
-		set_error(ctx, "Stencil8 is renderbuffer-only and cannot be used for textures")
+	if desc.width < 0 || desc.height < 0 || desc.depth < 0 {
+		report_misuse(ctx, .Resource, "texture_update dimensions cannot be negative")
 		return false
 	}
 
@@ -762,17 +1180,30 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 	d := desc.depth > 0 ? desc.depth : res.depth
 	info := texture_format_info(desc.format)
 
+	levels := desc.levels
+	if levels == 0 {
+		if desc.mipmap && !info.is_compressed && !info.is_integer && !info.is_depth && !info.is_stencil {
+			levels = calc_mip_levels(w, h, res.target == .Tex_3D ? d : 1)
+		} else {
+			levels = 1
+		}
+	}
+
+	if !validate_texture_desc_params(ctx, res.target, desc, w, h, d, levels) {
+		return false
+	}
+
 	if info.is_compressed {
 		switch res.target {
 		case .Tex_2D, .Tex_2D_Array, .Tex_3D:
 			if len(desc.data) == 0 {
-				set_error(ctx, "compressed texture_update requires data")
+				report_misuse(ctx, .Resource, "compressed texture_update requires data")
 				return false
 			}
 		case .Tex_Cube:
 			for face in 0 ..< 6 {
 				if len(desc.cube_faces[face]) == 0 {
-					set_error(ctx, "compressed cube texture_update requires data for all 6 faces")
+					report_misuse(ctx, .Resource, "compressed cube texture_update requires data for all 6 faces")
 					return false
 				}
 			}
@@ -849,22 +1280,13 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 		b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 0)
 	}
 
-	levels := desc.levels
-	if levels <= 0 {
-		if desc.mipmap && !info.is_compressed && !info.is_integer {
-			levels = calc_mip_levels(w, h, res.target == .Tex_3D ? d : 1)
-		} else {
-			levels = 1
-		}
-	}
-
 	res.format = desc.format
 	res.width = w
 	res.height = h
 	res.depth = d
 	res.levels = levels
-	res.min_filter = info.is_integer ? .Nearest : desc.min_filter
-	res.mag_filter = info.is_integer ? .Nearest : desc.mag_filter
+	res.min_filter = desc.min_filter
+	res.mag_filter = desc.mag_filter
 	res.wrap_s = desc.wrap_s
 	res.wrap_t = desc.wrap_t
 	res.wrap_r = desc.wrap_r
@@ -879,7 +1301,7 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 	store_texture_cpu_data(ctx, res, desc.data, desc.cube_faces)
 	apply_texture_params(ctx, gl_target, res.target, res)
 
-	if desc.mipmap && !info.is_integer && !info.is_compressed {
+	if desc.mipmap {
 		b.generate_mipmap(b, gl_target)
 	}
 
@@ -898,17 +1320,25 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 }
 
 texture_resize :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32, depth: i32 = 1) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot resize texture while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
-	if !ok || width <= 0 || height <= 0 {
+	if !ok {
+		report_misuse(ctx, .Resource, "texture_resize called with invalid texture handle")
+		return false
+	}
+	if !validate_texture_dims(ctx, res.target, width, height, depth) {
 		return false
 	}
 	if res.immutable {
-		set_error(ctx, "cannot resize immutable texture")
+		report_misuse(ctx, .Resource, "cannot resize immutable texture")
 		return false
 	}
 	info := texture_format_info(res.format)
 	if info.is_compressed {
-		set_error(ctx, "cannot resize compressed texture")
+		report_misuse(ctx, .Resource, "cannot resize compressed texture")
 		return false
 	}
 	if res.width == width && res.height == height && (res.target != .Tex_3D && res.target != .Tex_2D_Array || res.depth == depth) {
@@ -933,7 +1363,7 @@ texture_resize :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32
 		res.depth = depth
 	}
 
-	if res.levels > 1 && !info.is_integer {
+	if res.levels > 1 && !info.is_integer && !info.is_depth && !info.is_stencil {
 		res.levels = calc_mip_levels(width, height, res.target == .Tex_3D ? res.depth : 1)
 		b.generate_mipmap(b, gl_target)
 	}
@@ -950,13 +1380,18 @@ texture_resize :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32
 }
 
 texture_generate_mipmaps :: proc(ctx: ^Context, handle: Texture_Handle) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "cannot generate mipmaps while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.textures, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "texture_generate_mipmaps called with invalid texture handle")
 		return false
 	}
 	info := texture_format_info(res.format)
-	if info.is_integer || info.is_compressed {
-		set_error(ctx, "cannot generate mipmaps for integer or compressed texture")
+	if info.is_integer || info.is_depth || info.is_stencil || info.is_compressed {
+		report_misuse(ctx, .Resource, "cannot generate mipmaps for integer, depth, stencil, or compressed texture")
 		return false
 	}
 	b := &ctx.backend
@@ -991,12 +1426,14 @@ texture_dimensions :: proc(ctx: ^Context, handle: Texture_Handle) -> (i32, i32, 
 	return 0, 0, 0
 }
 
+@(private="package")
 texture_inc_ref :: proc(ctx: ^Context, handle: Texture_Handle) {
 	if res, ok := pool_get(&ctx.textures, Handle(handle)); ok {
 		res.ref_count += 1
 	}
 }
 
+@(private="package")
 texture_dec_ref :: proc(ctx: ^Context, handle: Texture_Handle) {
 	if res, ok := pool_get(&ctx.textures, Handle(handle)); ok {
 		res.ref_count -= 1
@@ -1006,13 +1443,14 @@ texture_dec_ref :: proc(ctx: ^Context, handle: Texture_Handle) {
 	}
 }
 
+@(private="package")
 texture_destroy_immediate :: proc(ctx: ^Context, handle: Texture_Handle) {
 	res, ok := pool_free(&ctx.textures, Handle(handle))
 	if !ok {
 		return
 	}
-	unbind_texture_from_units(ctx, res.gl_id)
-	if res.gl_id != 0 {
+	if !ctx.context_lost && res.gl_id != 0 {
+		unbind_texture_from_units(ctx, res.gl_id)
 		ctx.backend.delete_texture(&ctx.backend, res.gl_id)
 	}
 	free_texture_cpu_data(ctx, &res)
@@ -1021,9 +1459,20 @@ texture_destroy_immediate :: proc(ctx: ^Context, handle: Texture_Handle) {
 }
 
 texture_destroy :: proc(ctx: ^Context, handle: Texture_Handle) {
+	res, ok := pool_get(&ctx.textures, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Resource, "texture_destroy called with invalid or already-destroyed handle")
+		return
+	}
+	if res.user_destroyed {
+		report_misuse(ctx, .Resource, "texture_destroy called twice on texture still referenced by a framebuffer")
+		return
+	}
+	res.user_destroyed = true
 	texture_dec_ref(ctx, handle)
 }
 
+@(private="package")
 apply_sampler_params :: proc(ctx: ^Context, gl_id: u32, s: ^Sampler_Resource) {
 	b := &ctx.backend
 	b.sampler_parameter_i(b, gl_id, GL_TEXTURE_MIN_FILTER, filter_to_gl(s.min_filter))
@@ -1054,6 +1503,13 @@ apply_sampler_params :: proc(ctx: ^Context, gl_id: u32, s: ^Sampler_Resource) {
 }
 
 sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create sampler while context is lost")
+		return {}, false
+	}
+	if !validate_sampler_desc(ctx, desc) {
+		return {}, false
+	}
 	b := &ctx.backend
 	gl_id := b.create_sampler(b)
 	if gl_id == 0 {
@@ -1083,6 +1539,10 @@ sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bo
 sampler_update :: proc(ctx: ^Context, handle: Sampler_Handle, desc: Sampler_Desc) -> bool {
 	res, ok := pool_get(&ctx.samplers, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "sampler_update called with invalid sampler handle")
+		return false
+	}
+	if !validate_sampler_desc(ctx, desc) {
 		return false
 	}
 	res.min_filter = desc.min_filter
@@ -1104,21 +1564,23 @@ sampler_update :: proc(ctx: ^Context, handle: Sampler_Handle, desc: Sampler_Desc
 sampler_destroy :: proc(ctx: ^Context, handle: Sampler_Handle) {
 	res, ok := pool_free(&ctx.samplers, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "sampler_destroy called with invalid or already-destroyed handle")
 		return
 	}
-	max_units := int(ctx.limits.max_texture_units)
-	for i in 0 ..< max_units {
-		if ctx.texture_units[i].sampler_id == res.gl_id {
-			ctx.backend.bind_sampler(&ctx.backend, i32(i), 0)
-			ctx.texture_units[i].sampler_id = 0
+	if !ctx.context_lost && res.gl_id != 0 {
+		max_units := int(ctx.limits.max_texture_units)
+		for i in 0 ..< max_units {
+			if ctx.texture_units[i].sampler_id == res.gl_id {
+				ctx.backend.bind_sampler(&ctx.backend, i32(i), 0)
+				ctx.texture_units[i].sampler_id = 0
+			}
 		}
-	}
-	if res.gl_id != 0 {
 		ctx.backend.delete_sampler(&ctx.backend, res.gl_id)
 	}
 	ctx.stats.sampler_count -= 1
 }
 
+@(private="package")
 restore_textures_and_samplers :: proc(ctx: ^Context) {
 	b := &ctx.backend
 	b.active_texture(b, 0)
@@ -1241,7 +1703,7 @@ restore_textures_and_samplers :: proc(ctx: ^Context) {
 		if do_flip && b.kind == .WebGL2 {
 			b.pixel_store_i(b, GL_UNPACK_FLIP_Y_WEBGL, 0)
 		}
-		if t.levels > 1 && !info.is_integer && !info.is_compressed {
+		if t.levels > 1 && !info.is_integer && !info.is_depth && !info.is_stencil && !info.is_compressed {
 			b.generate_mipmap(b, gl_target)
 		}
 		apply_texture_params(ctx, gl_target, t.target, t)

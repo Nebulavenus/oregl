@@ -191,7 +191,7 @@ void main() {
 	testing.expect_value(t, blit_px[right_idx + 1], 255)
 
 	testing.expect(t, oregl.framebuffer_resize(ctx, fb_blit, 8, 8))
-	rw, rh := oregl.framebuffer_dimensions(ctx, fb_blit)
+	rw, rh := oregl.framebuffer_size(ctx, fb_blit)
 	testing.expect_value(t, rw, 8)
 	testing.expect_value(t, rh, 8)
 
@@ -1324,5 +1324,106 @@ void main() {
 	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 6, height = 6, framebuffer = arr_dst_fb, format = .RGBA8}, pvp_px[:]))
 	testing.expect(t, pvp_px[0] == 0 && pvp_px[1] == 255 && pvp_px[2] == 0 && pvp_px[3] == 255)
 
+	oregl.push_debug_group(ctx, "HardeningRealGL")
+	oregl.set_validation_mode(ctx, .Strict)
+
+	INTRO_VERT :: `#version 300 es
+void main() {
+	vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+	gl_Position = vec4(pos, 0.0, 1.0);
+}
+`
+	INTRO_FRAG :: `#version 300 es
+precision highp float;
+uniform int u_mode;
+uniform sampler2D u_tex;
+layout(std140) uniform IntroBlock {
+	vec4 u_tint;
+	vec4 u_pad;
+};
+out vec4 o_col;
+void main() {
+	vec4 t = texelFetch(u_tex, ivec2(0, 0), 0);
+	o_col = (u_mode == 1) ? u_tint : t;
+}
+`
+	intro_cmd, intro_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = INTRO_VERT,
+		frag  = INTRO_FRAG,
+		count = 3,
+		state = oregl.State_Overrides{
+			framebuffer = arr_dst_fb,
+			depth       = oregl.depth_state(enable = false, mask = false),
+			cull        = oregl.cull_state(enable = false),
+		},
+	})
+	testing.expect(t, intro_ok)
+	defer oregl.command_destroy(ctx, intro_cmd)
+
+	intro_ubo, intro_ubo_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Uniform, size = 512})
+	testing.expect(t, intro_ubo_ok)
+	defer oregl.buffer_destroy(ctx, intro_ubo)
+	ubo_vals := [8]f32{0.0, 0.0, 1.0, 1.0, 0, 0, 0, 0}
+	testing.expect(t, oregl.buffer_update_slice(ctx, intro_ubo, ubo_vals[:]))
+
+	bad_type_args := oregl.Draw_Args{
+		uniforms = {{name = "u_mode", value = f32(1.0)}, {name = "u_tex", value = pvp_tex}},
+		ubos     = {{block_name = "IntroBlock", buffer = intro_ubo, offset = 0, size = 32}},
+	}
+	testing.expect(t, !oregl.draw(ctx, intro_cmd, &bad_type_args))
+
+	bad_ubo_sz_args := oregl.Draw_Args{
+		uniforms = {{name = "u_mode", value = i32(1)}, {name = "u_tex", value = pvp_tex}},
+		ubos     = {{block_name = "IntroBlock", buffer = intro_ubo, offset = 0, size = 16}},
+	}
+	testing.expect(t, !oregl.draw(ctx, intro_cmd, &bad_ubo_sz_args))
+
+	good_intro_args := oregl.Draw_Args{
+		uniforms = {{name = "u_mode", value = i32(1)}, {name = "u_tex", value = pvp_tex}},
+		ubos     = {{block_name = "IntroBlock", buffer = intro_ubo, offset = 0, size = 32}},
+	}
+	testing.expect(t, oregl.draw(ctx, intro_cmd, &good_intro_args))
+	intro_px: [6 * 6 * 4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 6, height = 6, framebuffer = arr_dst_fb, format = .RGBA8}, intro_px[:]))
+	testing.expect(t, intro_px[0] == 0 && intro_px[1] == 0 && intro_px[2] == 255 && intro_px[3] == 255)
+
+	discard_scope_cmd, ds_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		state = oregl.State_Overrides{rasterizer_discard = true},
+	})
+	testing.expect(t, ds_ok)
+	defer oregl.command_destroy(ctx, discard_scope_cmd)
+	testing.expect(t, oregl.scope_begin(ctx, discard_scope_cmd))
+	oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{1, 0, 0, 1}, framebuffer = arr_dst_fb})
+	oregl.scope_end(ctx)
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 6, height = 6, framebuffer = arr_dst_fb, format = .RGBA8}, intro_px[:]))
+	testing.expect(t, intro_px[0] == 255 && intro_px[1] == 0 && intro_px[2] == 0 && intro_px[3] == 255)
+
+	flip_src_fb, flip_s_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA8})
+	flip_dst_fb, flip_d_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA8})
+	testing.expect(t, flip_s_ok && flip_d_ok)
+	defer oregl.framebuffer_destroy(ctx, flip_src_fb)
+	defer oregl.framebuffer_destroy(ctx, flip_dst_fb)
+	oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{0, 0, 0, 1}, framebuffer = flip_src_fb})
+	yellow_rows: [4 * 2 * 4]u8
+	for i := 0; i < len(yellow_rows); i += 4 {
+		yellow_rows[i + 0] = 255
+		yellow_rows[i + 1] = 255
+		yellow_rows[i + 2] = 0
+		yellow_rows[i + 3] = 255
+	}
+	testing.expect(t, oregl.texture_subimage(ctx, oregl.framebuffer_color_texture(ctx, flip_src_fb), yellow_rows[:], 0, 0, 4, 2))
+	testing.expect(t, oregl.blit_framebuffer(ctx, oregl.Blit_Options{
+		src_fbo = flip_src_fb,
+		dst_fbo = flip_dst_fb,
+		color   = true,
+		flip_y  = true,
+	}))
+	flip_px: [4 * 4 * 4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 4, framebuffer = flip_dst_fb, format = .RGBA8}, flip_px[:]))
+	top_off := 3 * 4 * 4
+	testing.expect(t, flip_px[0] == 0 && flip_px[1] == 0 && flip_px[top_off] == 255 && flip_px[top_off + 1] == 255)
+
+	oregl.pop_debug_group(ctx)
+	testing.expect_value(t, oregl.check_gl_errors(ctx, "hardening"), oregl.GL_NO_ERROR)
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

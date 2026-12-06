@@ -405,19 +405,36 @@ test_phase2_to_4_mock_contracts :: proc(t: ^testing.T) {
 
 	comp_data: [16]u8
 	ctex, ctok := oregl.texture_create(ctx, oregl.Texture_Desc{
-		width        = 4,
-		height       = 4,
-		format       = .ETC2_RGBA8,
-		anisotropy   = 4.0,
-		compare_mode = true,
-		compare_func = .Lequal,
-		data         = comp_data[:],
+		width      = 4,
+		height     = 4,
+		format     = .ETC2_RGBA8,
+		anisotropy = 4.0,
+		data       = comp_data[:],
 	})
 	testing.expect(t, ctok)
 	testing.expect(t, ms.compressed_tex_calls >= 1)
-	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, ctex))
-	testing.expect_value(t, ms.copy_tex_calls, 1)
+	testing.expect(t, !oregl.texture_copy_from_framebuffer(ctx, ctex))
 	oregl.texture_destroy(ctx, ctex)
+
+	dtex, dtok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width        = 4,
+		height       = 4,
+		format       = .Depth24,
+		compare_mode = true,
+		compare_func = .Lequal,
+	})
+	testing.expect(t, dtok)
+	oregl.texture_destroy(ctx, dtex)
+
+	copy_tex, cptok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width  = 4,
+		height = 4,
+		format = .RGBA8,
+	})
+	testing.expect(t, cptok)
+	testing.expect(t, oregl.texture_copy_from_framebuffer(ctx, copy_tex))
+	testing.expect_value(t, ms.copy_tex_calls, 1)
+	oregl.texture_destroy(ctx, copy_tex)
 
 	pp3d, p3ok := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{
 		width  = 4,
@@ -596,7 +613,7 @@ test_samplers_and_gpu_profiling_mock :: proc(t: ^testing.T) {
 
 	s1, s1ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{
 		min_filter   = .Nearest,
-		mag_filter   = .Linear_Mipmap_Linear,
+		mag_filter   = .Linear,
 		wrap_s       = .Clamp_To_Edge,
 		wrap_t       = .Clamp_To_Edge,
 		anisotropy   = 8.0,
@@ -1246,4 +1263,331 @@ test_goal_extended_features_mock :: proc(t: ^testing.T) {
 	oregl.texture_destroy(ctx, tex3d)
 	oregl.framebuffer_destroy(ctx, fb)
 	oregl.destroy(ctx)
+}
+
+@(test)
+test_hardening_validation_and_debug_mock :: proc(t: ^testing.T) {
+	Callback_Log :: struct {
+		errors:   int,
+		warnings: int,
+		last_cat: oregl.Debug_Category,
+	}
+	cb_log: Callback_Log
+	debug_cb :: proc(
+		ctx: ^oregl.Context,
+		severity: oregl.Debug_Severity,
+		category: oregl.Debug_Category,
+		message: string,
+		user_data: rawptr,
+	) {
+		log := cast(^Callback_Log)user_data
+		if severity == .Error {
+			log.errors += 1
+		} else if severity == .Warning {
+			log.warnings += 1
+		}
+		log.last_cat = category
+	}
+
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend               = .Mock,
+		width                 = 64,
+		height                = 64,
+		validation            = .Strict,
+		debug_callback        = debug_cb,
+		debug_user_data       = &cb_log,
+		warn_missing_uniforms = true,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+	testing.expect_value(t, ctx.limits.uniform_buffer_offset_alignment, i32(256))
+	testing.expect_value(t, ctx.limits.max_uniform_block_size, i32(65536))
+	testing.expect_value(t, oregl.gl_error_string(oregl.GL_INVALID_ENUM), "GL_INVALID_ENUM")
+	testing.expect_value(t, oregl.check_gl_errors(ctx, "init"), oregl.GL_NO_ERROR)
+
+	oregl.push_debug_group(ctx, "HardeningPass")
+	testing.expect_value(t, ms.debug_group_pushes, 1)
+	testing.expect_value(t, ms.debug_group_depth, 1)
+	oregl.pop_debug_group(ctx)
+	testing.expect_value(t, ms.debug_group_depth, 0)
+	oregl.flush(ctx)
+	oregl.finish(ctx)
+
+	commented_src := "// leading comment\n/* block */\n#version 300 es\nprecision\nhighp float;\nvoid main(){}"
+	gl_src := oregl.prepare_shader_source(commented_src, .OpenGL, context.allocator)
+	defer delete(gl_src)
+	testing.expect(t, strings.has_prefix(gl_src, "#version 330 core\n"))
+	testing.expect(t, !strings.contains(gl_src, "#version 300 es"))
+	testing.expect(t, !strings.contains(gl_src, "precision"))
+
+	ext_src := "#extension GL_EXT_foo : require\nvoid main(){}"
+	wgl_src := oregl.prepare_shader_source(ext_src, .WebGL2, context.allocator)
+	defer delete(wgl_src)
+	ext_idx := strings.index(wgl_src, "#extension GL_EXT_foo")
+	prec_idx := strings.index(wgl_src, "precision highp float;")
+	testing.expect(t, ext_idx > 0 && prec_idx > ext_idx)
+	testing.expect(t, strings.contains(wgl_src, "precision highp isamplerCube;"))
+
+	bad_def := [1]oregl.Shader_Define{{name = "BAD\nNAME", value = "1"}}
+	_, bad_def_ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, frag = MOCK_FRAG, defines = bad_def[:]})
+	testing.expect(t, !bad_def_ok)
+
+	vbo, vbo_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Array, size = 64})
+	testing.expect(t, vbo_ok)
+	testing.expect(t, oregl.buffer_is_valid(ctx, vbo))
+	testing.expect(t, !oregl.buffer_copy(ctx, vbo, vbo, 0, 16, 32))
+	testing.expect(t, oregl.buffer_copy(ctx, vbo, vbo, 0, 32, 32))
+
+	ebo_u16, ebo_ok := oregl.elements_create_u16(ctx, []u16{0, 1, 2})
+	testing.expect(t, ebo_ok)
+	testing.expect(t, oregl.elements_is_valid(ctx, ebo_u16))
+	testing.expect(t, !oregl.elements_update_slice(ctx, ebo_u16, []u32{0, 1, 2}))
+
+	_, bad_vao_named := oregl.vao_create(ctx, oregl.VAO_Desc{
+		attributes = {{name = "a_pos", buffer = vbo, size = 2}},
+	})
+	testing.expect(t, !bad_vao_named)
+	_, bad_vao_int := oregl.vao_create(ctx, oregl.VAO_Desc{
+		attributes = {{location = 0, buffer = vbo, size = 2, type = .F32, integer = true}},
+	})
+	testing.expect(t, !bad_vao_int)
+
+	ebo_buf, eb_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Element_Array, size = 32})
+	testing.expect(t, eb_ok)
+	_, bad_vao_target := oregl.vao_create(ctx, oregl.VAO_Desc{
+		attributes = {{location = 0, buffer = ebo_buf, size = 2}},
+	})
+	testing.expect(t, !bad_vao_target)
+
+	tb, tb_ok := oregl.transient_buffer_create(ctx, 1024, .Uniform)
+	testing.expect(t, tb_ok)
+	tb_bytes: [16]byte
+	_, off1, a1_ok := oregl.transient_alloc(ctx, &tb, tb_bytes[:], 16)
+	_, off2, a2_ok := oregl.transient_alloc(ctx, &tb, tb_bytes[:], 16)
+	testing.expect(t, a1_ok && a2_ok)
+	testing.expect_value(t, off1, uintptr(0))
+	testing.expect_value(t, off2, uintptr(256))
+	oregl.transient_destroy(ctx, &tb)
+
+	_, bad_int_lin := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 4,
+		height     = 4,
+		format     = .R32UI,
+		min_filter = .Linear,
+	})
+	testing.expect(t, !bad_int_lin)
+
+	_, bad_mip_flt := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 4,
+		height     = 4,
+		format     = .RGBA8,
+		min_filter = .Linear_Mipmap_Linear,
+	})
+	testing.expect(t, !bad_mip_flt)
+
+	_, bad_mag_flt := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width      = 4,
+		height     = 4,
+		format     = .RGBA8,
+		mag_filter = .Linear_Mipmap_Linear,
+	})
+	testing.expect(t, !bad_mag_flt)
+
+	small_px: [4]u8
+	_, bad_short_data := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width  = 4,
+		height = 4,
+		format = .RGBA8,
+		data   = small_px[:],
+	})
+	testing.expect(t, !bad_short_data)
+
+	_, bad_samp_lod := oregl.sampler_create(ctx, oregl.Sampler_Desc{
+		min_lod = f32(4.0),
+		max_lod = f32(1.0),
+	})
+	testing.expect(t, !bad_samp_lod)
+
+	att_tex, att_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 8, height = 8, format = .RGBA8})
+	testing.expect(t, att_ok)
+	ext_fb, ext_fb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width  = 8,
+		height = 8,
+		colors = {{texture = att_tex}},
+	})
+	testing.expect(t, ext_fb_ok)
+	oregl.texture_destroy(ctx, att_tex)
+	oregl.texture_destroy(ctx, att_tex)
+	testing.expect(t, oregl.texture_is_valid(ctx, att_tex))
+	testing.expect(t, !oregl.framebuffer_resize(ctx, ext_fb, 16, 16))
+	oregl.framebuffer_destroy(ctx, ext_fb)
+	testing.expect(t, !oregl.texture_is_valid(ctx, att_tex))
+
+	_, bad_msaa_dtex := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width         = 8,
+		height        = 8,
+		depth         = true,
+		depth_texture = true,
+		samples       = 4,
+	})
+	testing.expect(t, !bad_msaa_dtex)
+
+	cmd, cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+	})
+	testing.expect(t, cmd_ok)
+
+	bad_depth_args := oregl.Draw_Args{state = oregl.State_Overrides{depth = oregl.Depth_State{enable = true}}}
+	testing.expect(t, !oregl.draw(ctx, cmd, &bad_depth_args))
+	bad_stencil_args := oregl.Draw_Args{state = oregl.State_Overrides{stencil = oregl.Stencil_State{enable = true}}}
+	testing.expect(t, !oregl.draw(ctx, cmd, &bad_stencil_args))
+	bad_vp_args := oregl.Draw_Args{state = oregl.State_Overrides{viewport = oregl.Viewport_State{w = 0, h = 0, use_full_fb = false}}}
+	testing.expect(t, !oregl.draw(ctx, cmd, &bad_vp_args))
+
+	bad_off_args := oregl.Draw_Args{offset = -1}
+	testing.expect(t, !oregl.draw(ctx, cmd, &bad_off_args))
+	bad_inst_args := oregl.Draw_Args{instances = -2}
+	testing.expect(t, !oregl.draw(ctx, cmd, &bad_inst_args))
+	oob_el_args := oregl.Draw_Args{elements = ebo_u16, offset = 2, count = 2}
+	testing.expect(t, !oregl.draw(ctx, cmd, &oob_el_args))
+
+	stale_fb, sfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 8, height = 8})
+	testing.expect(t, sfb_ok)
+	oregl.framebuffer_destroy(ctx, stale_fb)
+	stale_fb_args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = stale_fb}}
+	testing.expect(t, !oregl.draw(ctx, cmd, &stale_fb_args))
+
+	oregl.scope_end(ctx)
+
+	vert_scope_cmd, vs_ok := oregl.command_create(ctx, oregl.Command_Desc{vert = MOCK_VERT, count = 3})
+	frag_scope_cmd, fs_ok := oregl.command_create(ctx, oregl.Command_Desc{frag = MOCK_FRAG})
+	testing.expect(t, vs_ok && fs_ok)
+	local_u := [1]oregl.Uniform_Binding{{name = "u_color", value = [4]f32{1, 0, 0, 1}}}
+	scope_args := oregl.Draw_Args{uniforms = local_u[:]}
+	testing.expect(t, oregl.scope_begin(ctx, vert_scope_cmd, &scope_args))
+	local_u[0].name = "clobbered"
+	testing.expect(t, oregl.scope_begin(ctx, frag_scope_cmd))
+	testing.expect(t, oregl.draw_scoped(ctx))
+	oregl.scope_end(ctx)
+	oregl.scope_end(ctx)
+	oregl.command_destroy(ctx, frag_scope_cmd)
+	oregl.command_destroy(ctx, vert_scope_cmd)
+
+	oregl.mock_register_active_uniform(ctx, "u_int", oregl.GL_INT, 1)
+	oregl.mock_register_active_uniform(ctx, "u_arr", oregl.GL_FLOAT, 2)
+	oregl.mock_register_active_uniform(ctx, "u_tex2d", oregl.GL_SAMPLER_2D, 1)
+	oregl.mock_register_active_uniform(ctx, "u_shadow", oregl.GL_SAMPLER_2D_SHADOW, 1)
+	oregl.mock_set_ubo_block_size(ctx, "BlockA", 64)
+	oregl.mock_set_ubo_block_size(ctx, "BlockB", 64)
+
+	icmd, icmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT + " ",
+		frag  = MOCK_FRAG + " ",
+		count = 3,
+	})
+	testing.expect(t, icmd_ok)
+
+	bad_u_type := oregl.Draw_Args{uniforms = {{name = "u_int", value = f32(1.0)}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_u_type))
+	good_u_type := oregl.Draw_Args{uniforms = {{name = "u_int", value = i32(1)}}}
+	testing.expect(t, oregl.draw(ctx, icmd, &good_u_type))
+
+	bad_u_arr := oregl.Draw_Args{uniforms = {{name = "u_arr", value = []f32{1, 2, 3}}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_u_arr))
+
+	tex3d, t3_ok := oregl.texture_create(ctx, oregl.Texture_Desc{target = .Tex_3D, width = 2, height = 2, depth = 2, format = .RGBA8})
+	testing.expect(t, t3_ok)
+	bad_tex_target := oregl.Draw_Args{uniforms = {{name = "u_tex2d", value = tex3d}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_tex_target))
+
+	depth_no_cmp, dnc_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .Depth24})
+	testing.expect(t, dnc_ok)
+	bad_shadow := oregl.Draw_Args{uniforms = {{name = "u_shadow", value = depth_no_cmp}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_shadow))
+
+	warn_before := cb_log.warnings
+	miss_u := oregl.Draw_Args{uniforms = {{name = "missing_uniform", value = f32(1.0)}}}
+	testing.expect(t, oregl.draw(ctx, icmd, &miss_u))
+	testing.expect_value(t, cb_log.warnings, warn_before + 1)
+
+	ubo_buf, ubo_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Uniform, size = 512})
+	testing.expect(t, ubo_ok)
+	bad_ubo_align := oregl.Draw_Args{ubos = {{block_name = "BlockA", buffer = ubo_buf, offset = 16, size = 64}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_ubo_align))
+	bad_ubo_small := oregl.Draw_Args{ubos = {{block_name = "BlockA", buffer = ubo_buf, offset = 0, size = 32}}}
+	testing.expect(t, !oregl.draw(ctx, icmd, &bad_ubo_small))
+
+	batch_ubos := [2]oregl.Draw_Args{
+		{ubos = {{block_name = "BlockA", buffer = ubo_buf, offset = 0, size = 64}}},
+		{ubos = {{block_name = "BlockB", buffer = ubo_buf, offset = 256, size = 64}}},
+	}
+	testing.expect(t, oregl.draw_batch(ctx, icmd, batch_ubos[:]))
+	b_idx_a := u32(ms.ubo_name_map["BlockA"])
+	b_idx_b := u32(ms.ubo_name_map["BlockB"])
+	testing.expect(t, ms.last_ubo_bindings[b_idx_a] != ms.last_ubo_bindings[b_idx_b])
+
+	oregl.mock_clear_active_uniforms(ctx)
+
+	cpass, cpass_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = MOCK_FRAG})
+	testing.expect(t, cpass_ok)
+	testing.expect(t, !oregl.compute_pass_dispatch(ctx, cpass, {}))
+	oregl.compute_pass_destroy(ctx, &cpass)
+
+	_, bad_red_unorm := oregl.reduction_create(ctx, 4, 4, .Sum, .RGBA8)
+	testing.expect(t, !bad_red_unorm)
+	_, bad_red_int := oregl.reduction_create(ctx, 4, 4, .Max, .R32UI)
+	testing.expect(t, !bad_red_int)
+
+	_, bad_pp3d_2d := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{width = 4, height = 4, depth = 2, target = .Tex_2D})
+	testing.expect(t, !bad_pp3d_2d)
+
+	arb, arb_ok := oregl.async_readback_create(ctx, 4, 4, .RGBA8)
+	testing.expect(t, arb_ok)
+	arb_fb, arb_fb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA8})
+	testing.expect(t, arb_fb_ok)
+	testing.expect(t, oregl.async_readback_begin(ctx, &arb, arb_fb))
+	testing.expect(t, oregl.async_readback_begin(ctx, &arb, arb_fb))
+	testing.expect(t, !oregl.async_readback_begin(ctx, &arb, arb_fb))
+	short_dst: [8]u8
+	testing.expect(t, !oregl.async_readback_read(ctx, &arb, short_dst[:]))
+	full_dst: [4 * 4 * 4]u8
+	testing.expect(t, oregl.async_readback_read(ctx, &arb, full_dst[:]))
+	testing.expect(t, oregl.async_readback_read(ctx, &arb, full_dst[:]))
+	oregl.async_readback_destroy(ctx, &arb)
+	oregl.framebuffer_destroy(ctx, arb_fb)
+
+	f := oregl.fence_create(ctx)
+	testing.expect(t, f != 0)
+	testing.expect_value(t, ctx.stats.fence_count, 1)
+	testing.expect(t, oregl.fence_is_signaled(ctx, f))
+	oregl.fence_destroy(ctx, f)
+	oregl.fence_destroy(ctx, f)
+	testing.expect_value(t, ctx.stats.fence_count, 0)
+
+	q, q_ok := oregl.query_create(ctx, .Any_Samples_Passed)
+	testing.expect(t, q_ok)
+	testing.expect(t, oregl.query_begin(ctx, q))
+	_, q_premature := oregl.query_result(ctx, q)
+	testing.expect(t, !q_premature)
+	oregl.query_end(ctx, q)
+	_, q_ready := oregl.query_result(ctx, q)
+	testing.expect(t, q_ready)
+	oregl.query_destroy(ctx, q)
+
+	testing.expect(t, cb_log.errors > 0)
+	testing.expect_value(t, ms.double_delete_count, 0)
+
+	oregl.buffer_destroy(ctx, ubo_buf)
+	oregl.texture_destroy(ctx, depth_no_cmp)
+	oregl.texture_destroy(ctx, tex3d)
+	oregl.command_destroy(ctx, icmd)
+	oregl.command_destroy(ctx, cmd)
+	oregl.buffer_destroy(ctx, ebo_buf)
+	oregl.elements_destroy(ctx, ebo_u16)
+	oregl.buffer_destroy(ctx, vbo)
 }

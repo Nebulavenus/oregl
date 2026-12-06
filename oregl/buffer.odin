@@ -40,12 +40,14 @@ Elements_Desc :: struct {
 }
 
 Transient_Buffer :: struct {
-	buffer:   Buffer_Handle,
-	target:   Buffer_Target,
-	capacity: int,
-	offset:   int,
+	buffer:          Buffer_Handle,
+	target:          Buffer_Target,
+	capacity:        int,
+	offset:          int,
+	last_reset_tick: u64,
 }
 
+@(private="package")
 guard_element_array_vao :: proc(ctx: ^Context, gl_target: GL_Enum) {
 	if gl_target == GL_ELEMENT_ARRAY_BUFFER && ctx.empty_vao != 0 {
 		bind_vao_cached(ctx, ctx.empty_vao)
@@ -53,6 +55,19 @@ guard_element_array_vao :: proc(ctx: ^Context, gl_target: GL_Enum) {
 }
 
 buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "buffer_create called while context is lost")
+		return {}, false
+	}
+	if desc.size < 0 {
+		report_misuse(ctx, .Resource, "buffer_create size must be non-negative")
+		return {}, false
+	}
+	if desc.size > 0 && len(desc.data) > desc.size {
+		report_misuse(ctx, .Resource, "buffer_create data length exceeds explicit desc.size")
+		return {}, false
+	}
+
 	b := &ctx.backend
 	gl_id := b.create_buffer(b)
 	if gl_id == 0 {
@@ -60,10 +75,7 @@ buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool)
 		return {}, false
 	}
 
-	byte_size := len(desc.data)
-	if desc.size > byte_size {
-		byte_size = desc.size
-	}
+	byte_size := max(len(desc.data), desc.size)
 
 	gl_target := buffer_target_to_gl(desc.target)
 	gl_usage := buffer_usage_to_gl(desc.usage)
@@ -118,8 +130,13 @@ buffer_create_slice :: proc(
 }
 
 buffer_update :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, usage: Maybe(Buffer_Usage) = nil) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "buffer_update called while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.buffers, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "buffer_update called with invalid Buffer_Handle")
 		return false
 	}
 	if u, has_u := usage.?; has_u {
@@ -154,13 +171,18 @@ buffer_update_slice :: proc(ctx: ^Context, handle: Buffer_Handle, data: []$T, us
 }
 
 buffer_subdata :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, byte_offset: uintptr = 0) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "buffer_subdata called while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.buffers, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "buffer_subdata called with invalid Buffer_Handle")
 		return false
 	}
 	off := int(byte_offset)
-	if off < 0 || len(data) > res.size - off {
-		set_error(ctx, "buffer_subdata exceeds buffer size")
+	if off < 0 || off > res.size || len(data) > res.size - off {
+		report_misuse(ctx, .Resource, "buffer_subdata exceeds buffer size")
 		return false
 	}
 	if len(data) == 0 {
@@ -184,18 +206,28 @@ buffer_subdata_slice :: proc(ctx: ^Context, handle: Buffer_Handle, data: []$T, b
 }
 
 buffer_copy :: proc(ctx: ^Context, src, dst: Buffer_Handle, src_offset, dst_offset, size: int) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "buffer_copy called while context is lost")
+		return false
+	}
 	src_res, ok1 := pool_get(&ctx.buffers, Handle(src))
 	dst_res, ok2 := pool_get(&ctx.buffers, Handle(dst))
 	if !ok1 || !ok2 {
+		report_misuse(ctx, .Resource, "buffer_copy called with invalid Buffer_Handle")
 		return false
 	}
 	if src_offset < 0 || dst_offset < 0 || size < 0 ||
-	   src_offset + size > src_res.size || dst_offset + size > dst_res.size {
-		set_error(ctx, "buffer_copy range out of bounds")
+	   src_offset > src_res.size || dst_offset > dst_res.size ||
+	   size > src_res.size - src_offset || size > dst_res.size - dst_offset {
+		report_misuse(ctx, .Resource, "buffer_copy range out of bounds")
 		return false
 	}
 	if size == 0 {
 		return true
+	}
+	if src == dst && src_offset < dst_offset + size && dst_offset < src_offset + size {
+		report_misuse(ctx, .Resource, "buffer_copy overlapping self-copy range is invalid in OpenGL/WebGL2")
+		return false
 	}
 
 	if ctx.limits.is_webgl2 && (src_res.target == .Element_Array || dst_res.target == .Element_Array) {
@@ -218,19 +250,26 @@ buffer_copy :: proc(ctx: ^Context, src, dst: Buffer_Handle, src_offset, dst_offs
 		if src_res.persistent && len(src_res.cpu_data) >= src_offset + size {
 			copy(dst_res.cpu_data[dst_offset:dst_offset + size], src_res.cpu_data[src_offset:src_offset + size])
 		} else {
-			_ = buffer_read(ctx, dst, dst_res.cpu_data[dst_offset:dst_offset + size], dst_offset)
+			if !buffer_read(ctx, dst, dst_res.cpu_data[dst_offset:dst_offset + size], dst_offset) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
 buffer_read :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []byte, src_offset: int = 0) -> bool {
-	res, ok := pool_get(&ctx.buffers, Handle(handle))
-	if !ok {
+	if ctx.context_lost {
+		set_error(ctx, "buffer_read called while context is lost")
 		return false
 	}
-	if src_offset < 0 || src_offset + len(dst) > res.size {
-		set_error(ctx, "buffer_read range out of bounds")
+	res, ok := pool_get(&ctx.buffers, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Resource, "buffer_read called with invalid Buffer_Handle")
+		return false
+	}
+	if src_offset < 0 || src_offset > res.size || len(dst) > res.size - src_offset {
+		report_misuse(ctx, .Resource, "buffer_read range out of bounds")
 		return false
 	}
 	if len(dst) == 0 {
@@ -253,11 +292,14 @@ buffer_size :: proc(ctx: ^Context, handle: Buffer_Handle) -> int {
 }
 
 buffer_destroy :: proc(ctx: ^Context, handle: Buffer_Handle) {
+	if handle.id == 0 {
+		return
+	}
 	res, ok := pool_free(&ctx.buffers, Handle(handle))
 	if !ok {
 		return
 	}
-	if res.gl_id != 0 {
+	if res.gl_id != 0 && !ctx.context_lost {
 		ctx.backend.delete_buffer(&ctx.backend, res.gl_id)
 	}
 	if len(res.cpu_data) > 0 {
@@ -268,6 +310,24 @@ buffer_destroy :: proc(ctx: ^Context, handle: Buffer_Handle) {
 }
 
 elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "elements_create called while context is lost")
+		return {}, false
+	}
+	if desc.count < 0 {
+		report_misuse(ctx, .Resource, "elements_create count must be non-negative")
+		return {}, false
+	}
+	elem_size := index_type_size(desc.index_type)
+	if len(desc.data) % elem_size != 0 {
+		report_misuse(ctx, .Resource, "elements_create data byte length must be a multiple of index_type size")
+		return {}, false
+	}
+	if desc.count > 0 && len(desc.data) > int(desc.count) * elem_size {
+		report_misuse(ctx, .Resource, "elements_create data exceeds count * index_type size")
+		return {}, false
+	}
+
 	b := &ctx.backend
 	gl_id := b.create_buffer(b)
 	if gl_id == 0 {
@@ -275,9 +335,8 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 		return {}, false
 	}
 
-	elem_size := index_type_size(desc.index_type)
 	count := desc.count
-	if count <= 0 && len(desc.data) > 0 {
+	if count == 0 && len(desc.data) > 0 {
 		count = i32(len(desc.data) / elem_size)
 	}
 	byte_size := max(len(desc.data), int(count) * elem_size)
@@ -359,8 +418,26 @@ elements_update :: proc(
 	primitive: Maybe(Primitive) = nil,
 	usage: Maybe(Buffer_Usage) = nil,
 ) -> bool {
+	if ctx.context_lost {
+		set_error(ctx, "elements_update called while context is lost")
+		return false
+	}
 	res, ok := pool_get(&ctx.elements, Handle(handle))
 	if !ok {
+		report_misuse(ctx, .Resource, "elements_update called with invalid Elements_Handle")
+		return false
+	}
+	if count < -1 {
+		report_misuse(ctx, .Resource, "elements_update count must be >= -1")
+		return false
+	}
+	elem_size := index_type_size(res.index_type)
+	if len(data) % elem_size != 0 {
+		report_misuse(ctx, .Resource, "elements_update data byte length must be a multiple of index_type size")
+		return false
+	}
+	if count > 0 && len(data) > int(count) * elem_size {
+		report_misuse(ctx, .Resource, "elements_update data exceeds count * index_type size")
 		return false
 	}
 	if p, has_p := primitive.?; has_p {
@@ -370,12 +447,11 @@ elements_update :: proc(
 		res.usage = u
 	}
 
-	elem_size := index_type_size(res.index_type)
 	new_count := count
-	if new_count < 0 {
+	if new_count == -1 {
 		new_count = i32(len(data) / elem_size)
 	}
-	byte_size := max(len(data), int(max(new_count, 0)) * elem_size)
+	byte_size := max(len(data), int(new_count) * elem_size)
 
 	b := &ctx.backend
 	guard_element_array_vao(ctx, GL_ELEMENT_ARRAY_BUFFER)
@@ -415,17 +491,36 @@ elements_update_slice :: proc(
 	primitive: Maybe(Primitive) = nil,
 	usage: Maybe(Buffer_Usage) = nil,
 ) -> bool {
+	res, ok := pool_get(&ctx.elements, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Resource, "elements_update_slice called with invalid Elements_Handle")
+		return false
+	}
+	if size_of(T) != index_type_size(res.index_type) {
+		report_misuse(ctx, .Resource, "elements_update_slice element type size does not match Elements_Handle index_type")
+		return false
+	}
 	return elements_update(ctx, handle, slice.to_bytes(indices), i32(len(indices)), primitive, usage)
 }
 
 elements_subdata :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, byte_offset: uintptr = 0) -> bool {
-	res, ok := pool_get(&ctx.elements, Handle(handle))
-	if !ok {
+	if ctx.context_lost {
+		set_error(ctx, "elements_subdata called while context is lost")
 		return false
 	}
+	res, ok := pool_get(&ctx.elements, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Resource, "elements_subdata called with invalid Elements_Handle")
+		return false
+	}
+	elem_size := index_type_size(res.index_type)
 	off := int(byte_offset)
-	if off < 0 || len(data) > res.size - off {
-		set_error(ctx, "elements_subdata exceeds buffer size")
+	if off < 0 || off > res.size || len(data) > res.size - off {
+		report_misuse(ctx, .Resource, "elements_subdata exceeds buffer size")
+		return false
+	}
+	if off % elem_size != 0 || len(data) % elem_size != 0 {
+		report_misuse(ctx, .Resource, "elements_subdata offset and data length must be aligned to index_type size")
 		return false
 	}
 	if len(data) == 0 {
@@ -443,6 +538,15 @@ elements_subdata :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, b
 }
 
 elements_subdata_slice :: proc(ctx: ^Context, handle: Elements_Handle, indices: []$T, byte_offset: uintptr = 0) -> bool {
+	res, ok := pool_get(&ctx.elements, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Resource, "elements_subdata_slice called with invalid Elements_Handle")
+		return false
+	}
+	if size_of(T) != index_type_size(res.index_type) {
+		report_misuse(ctx, .Resource, "elements_subdata_slice element type size does not match Elements_Handle index_type")
+		return false
+	}
 	return elements_subdata(ctx, handle, slice.to_bytes(indices), byte_offset)
 }
 
@@ -461,12 +565,22 @@ elements_size :: proc(ctx: ^Context, handle: Elements_Handle) -> int {
 }
 
 elements_destroy :: proc(ctx: ^Context, handle: Elements_Handle) {
+	if handle.id == 0 {
+		return
+	}
 	res, ok := pool_free(&ctx.elements, Handle(handle))
 	if !ok {
 		return
 	}
 	if res.gl_id != 0 {
-		ctx.backend.delete_buffer(&ctx.backend, res.gl_id)
+		for &vslot in ctx.vaos.slots {
+			if vslot.alive && vslot.item.bound_ebo_gl == res.gl_id {
+				vslot.item.bound_ebo_gl = 0
+			}
+		}
+		if !ctx.context_lost {
+			ctx.backend.delete_buffer(&ctx.backend, res.gl_id)
+		}
 	}
 	if len(res.cpu_data) > 0 {
 		delete(res.cpu_data, ctx.allocator)
@@ -477,6 +591,7 @@ elements_destroy :: proc(ctx: ^Context, handle: Elements_Handle) {
 
 transient_buffer_create :: proc(ctx: ^Context, capacity_bytes: int, target: Buffer_Target = .Array) -> (Transient_Buffer, bool) {
 	if capacity_bytes <= 0 {
+		report_misuse(ctx, .Resource, "transient_buffer_create requires positive capacity_bytes")
 		return {}, false
 	}
 	buf, ok := buffer_create(ctx, Buffer_Desc{
@@ -488,21 +603,46 @@ transient_buffer_create :: proc(ctx: ^Context, capacity_bytes: int, target: Buff
 		return {}, false
 	}
 	return Transient_Buffer{
-		buffer   = buf,
-		target   = target,
-		capacity = capacity_bytes,
-		offset   = 0,
+		buffer          = buf,
+		target          = target,
+		capacity        = capacity_bytes,
+		offset          = 0,
+		last_reset_tick = ctx.tick,
 	}, true
 }
 
 transient_alloc :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []byte, align: int = 16) -> (Buffer_Handle, uintptr, bool) {
-	if tb == nil || tb.buffer.id == 0 || len(data) == 0 {
+	if tb == nil || tb.buffer.id == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc called on uninitialized Transient_Buffer")
 		return {}, 0, false
 	}
-	a := align > 1 ? align : 1
-	aligned_off := ((tb.offset + a - 1) / a) * a
-	if aligned_off + len(data) > tb.capacity {
-		set_error(ctx, "transient_buffer capacity exceeded")
+	if len(data) == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc requires non-empty data")
+		return {}, 0, false
+	}
+	if align <= 0 {
+		report_misuse(ctx, .Resource, "transient_alloc align must be positive")
+		return {}, 0, false
+	}
+	if tb.offset > 0 && ctx.tick > 0 && tb.last_reset_tick != ctx.tick {
+		report_warning(ctx, .Resource, "transient_alloc used across frames without calling transient_reset")
+	}
+	a := align
+	if tb.target == .Uniform {
+		ubo_align := int(ctx.limits.uniform_buffer_offset_alignment)
+		if ubo_align > a {
+			a = ubo_align
+		}
+	}
+	rem := tb.offset % a
+	pad := rem == 0 ? 0 : (a - rem)
+	if pad > tb.capacity - tb.offset {
+		report_misuse(ctx, .Resource, "transient_buffer capacity exceeded")
+		return {}, 0, false
+	}
+	aligned_off := tb.offset + pad
+	if len(data) > tb.capacity - aligned_off {
+		report_misuse(ctx, .Resource, "transient_buffer capacity exceeded")
 		return {}, 0, false
 	}
 	if !buffer_subdata(ctx, tb.buffer, data, uintptr(aligned_off)) {
@@ -521,7 +661,12 @@ transient_reset :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
 		return
 	}
 	res, ok := pool_get(&ctx.buffers, Handle(tb.buffer))
-	if ok {
+	if !ok {
+		report_misuse(ctx, .Resource, "transient_reset called with destroyed underlying buffer")
+		tb.offset = 0
+		return
+	}
+	if !ctx.context_lost {
 		b := &ctx.backend
 		gl_target := buffer_target_to_gl(res.target)
 		guard_element_array_vao(ctx, gl_target)
@@ -529,7 +674,11 @@ transient_reset :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
 		b.buffer_data(b, gl_target, tb.capacity, nil, GL_STREAM_DRAW)
 		b.bind_buffer(b, gl_target, 0)
 	}
+	ctx.stats.buffer_bytes += tb.capacity - res.size
+	res.size = tb.capacity
+	res.usage = .Stream_Draw
 	tb.offset = 0
+	tb.last_reset_tick = ctx.tick
 }
 
 transient_destroy :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
@@ -542,6 +691,7 @@ transient_destroy :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
 	tb^ = {}
 }
 
+@(private="package")
 restore_buffers_and_elements :: proc(ctx: ^Context) {
 	b := &ctx.backend
 	for &slot in ctx.buffers.slots {
