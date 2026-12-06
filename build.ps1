@@ -139,7 +139,11 @@ function Invoke-WasmServe {
     $url = "http://localhost:$Port"
     Write-Host "Serving $WebDir at $url ..." -ForegroundColor Green
     if ($OpenBrowser) {
-        Start-Process $url
+        Start-Job -ScriptBlock {
+            param($targetUrl)
+            Start-Sleep -Milliseconds 600
+            Start-Process $targetUrl
+        } -ArgumentList $url | Out-Null
     }
     python -m http.server $Port --directory $WebDir
 }

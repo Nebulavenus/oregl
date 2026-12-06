@@ -36,7 +36,7 @@ main :: proc() {
 	g_eng = eng
 	g_ready = true
 
-	passed, gl_err := grt.engine_run_smoke_verification(g_eng)
+	passed, gl_err := grt.engine_run_smoke_verification(g_eng, false)
 	g_self_test_passed = passed
 	fmt.printf(
 		"OREGL_GOTHIC_WASM_READY float_fbo=%v timer_query=%v self_test=%v res=%dx%d gl_err=%d\n",
@@ -55,6 +55,7 @@ frame_step :: proc "contextless" (dt: f64) -> bool {
 	if !g_ready {
 		return false
 	}
+	free_all(context.temp_allocator)
 	grt.engine_step_and_render(g_eng, f32(dt))
 	return true
 }

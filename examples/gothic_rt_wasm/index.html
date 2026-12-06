@@ -355,6 +355,8 @@
         }
 
         try {
+            hudStatus.textContent = "Loading Odin WASM & compiling RT shaders...";
+            await new Promise((r) => requestAnimationFrame(r));
             const mem = new odin.WasmMemoryInterface();
             const ex = await loadOdinWasm("oregl_gothic.wasm", mem);
 

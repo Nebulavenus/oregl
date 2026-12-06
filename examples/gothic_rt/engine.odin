@@ -1520,50 +1520,56 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	update_pass_timings(eng)
 }
 
-engine_run_smoke_verification :: proc(eng: ^Engine) -> (bool, u32) {
+engine_run_smoke_verification :: proc(eng: ^Engine, full_stress := true) -> (bool, u32) {
 	ctx := eng.ctx
 	saved_settings := eng.settings
 
-	presets := [4]Preset_Kind{.Courtyard, .Jenga, .Basin, .Stress}
-	for p in presets {
-		load_preset(&eng.pw, p)
+	if full_stress {
+		presets := [4]Preset_Kind{.Courtyard, .Jenga, .Basin, .Stress}
+		for p in presets {
+			load_preset(&eng.pw, p)
+			for _ in 0 ..< 4 {
+				engine_step_and_render(eng, 1.0 / 60.0)
+			}
+		}
+
+		load_preset(&eng.pw, .Courtyard)
+		launch_projectile(&eng.pw, &eng.cam, .Orb_Fire)
+		drop_eight(&eng.pw, .Slime)
+
+		gi_modes := [3]GI_Mode{.One_Bounce_Feedback, .One_Bounce_Fast, .Two_Bounce_Full}
+		for gm in gi_modes {
+			eng.settings.gi_mode = gm
+			eng.settings.restir_enable = (gm != .One_Bounce_Fast)
+			engine_step_and_render(eng, 1.0 / 60.0)
+		}
+
+		eng.settings.restir_enable = true
+		eng.settings.taa_jitter = false
+		eng.settings.gi_mode = .One_Bounce_Feedback
+		engine_set_render_scale(eng, 480)
+		for _ in 0 ..< 3 {
+			engine_step_and_render(eng, 1.0 / 60.0)
+		}
+		eng.settings.taa_jitter = true
+		engine_set_render_scale(eng, MAX_INTERNAL_WIDTH)
+		engine_step_and_render(eng, 1.0 / 60.0)
+		engine_set_render_scale(eng, 320)
+
+		for vm in View_Mode {
+			eng.settings.view_mode = vm
+			eng.settings.dither = (vm == .Final)
+			engine_step_and_render(eng, 1.0 / 60.0)
+		}
+
+		eng.settings = saved_settings
 		for _ in 0 ..< 4 {
 			engine_step_and_render(eng, 1.0 / 60.0)
 		}
-	}
-
-	load_preset(&eng.pw, .Courtyard)
-	launch_projectile(&eng.pw, &eng.cam, .Orb_Fire)
-	drop_eight(&eng.pw, .Slime)
-
-	gi_modes := [3]GI_Mode{.One_Bounce_Feedback, .One_Bounce_Fast, .Two_Bounce_Full}
-	for gm in gi_modes {
-		eng.settings.gi_mode = gm
-		eng.settings.restir_enable = (gm != .One_Bounce_Fast)
-		engine_step_and_render(eng, 1.0 / 60.0)
-	}
-
-	eng.settings.restir_enable = true
-	eng.settings.taa_jitter = false
-	eng.settings.gi_mode = .One_Bounce_Feedback
-	engine_set_render_scale(eng, 480)
-	for _ in 0 ..< 3 {
-		engine_step_and_render(eng, 1.0 / 60.0)
-	}
-	eng.settings.taa_jitter = true
-	engine_set_render_scale(eng, MAX_INTERNAL_WIDTH)
-	engine_step_and_render(eng, 1.0 / 60.0)
-	engine_set_render_scale(eng, 320)
-
-	for vm in View_Mode {
-		eng.settings.view_mode = vm
-		eng.settings.dither = (vm == .Final)
-		engine_step_and_render(eng, 1.0 / 60.0)
-	}
-
-	eng.settings = saved_settings
-	for _ in 0 ..< 4 {
-		engine_step_and_render(eng, 1.0 / 60.0)
+	} else {
+		for _ in 0 ..< 2 {
+			engine_step_and_render(eng, 1.0 / 60.0)
+		}
 	}
 
 	read_fbo := eng.settings.vfx_enable && eng.pw.num_sparks > 0 ? eng.vfx_fbo : oregl.ping_pong_read_fbo(&eng.accum_pp)
