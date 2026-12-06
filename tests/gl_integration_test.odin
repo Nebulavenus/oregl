@@ -3,6 +3,7 @@ package oregl_tests
 
 import "core:math"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import gl "vendor:OpenGL"
 import sdl "vendor:sdl3"
@@ -1916,6 +1917,84 @@ void main() { o_color = v_col * u_scale; }
 	oregl.begin_frame(ctx, 1.0 / 60.0)
 	testing.expect_value(t, ctx.stats.last_frame_draw_calls, u64(2))
 	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(0))
+
+	sqol_bad_inc := "vec4 sqol_ok() {\n    float x = 1.0;\n    return undeclared_sqol_symbol;\n}\n"
+	testing.expect(t, oregl.shader_register_include(ctx, "sqol_bad.glsl", sqol_bad_inc))
+	defer oregl.shader_unregister_include(ctx, "sqol_bad.glsl")
+	sqol_bad_frag := "#version 300 es\nprecision highp float;\n#include \"sqol_bad.glsl\"\nout vec4 o;\nvoid main() { o = sqol_ok(); }\n"
+	_, sqol_fail_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = oregl.GPGPU_FULLSCREEN_VERT,
+		frag  = sqol_bad_frag,
+		count = 3,
+		label = "sqol_err_cmd",
+	})
+	testing.expect(t, !sqol_fail_ok)
+	testing.expect(t, strings.contains(ctx.last_error, "[sqol_err_cmd]"))
+	testing.expect(t, strings.contains(ctx.last_error, "sqol_bad.glsl:3"))
+	testing.expect(t, strings.contains(ctx.last_error, "undeclared_sqol_symbol"))
+
+	sqol_gd_frag := "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n#ifdef SQOL_GREEN\n    o = vec4(0.0, 1.0, 0.0, 1.0);\n#else\n    o = vec4(1.0, 0.0, 0.0, 1.0);\n#endif\n}\n"
+	sqol_gd_cp, sqol_gd_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = sqol_gd_frag,
+		label = "sqol_gd_pass",
+	})
+	testing.expect(t, sqol_gd_ok)
+	defer oregl.compute_pass_destroy(ctx, &sqol_gd_cp)
+
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, sqol_gd_cp, r2d_mip_fb))
+	sqol_px: [4]u8
+	testing.expect(t, oregl.read_pixels_slice(ctx, oregl.Read_Options{x = 2, y = 2, width = 1, height = 1, framebuffer = r2d_mip_fb, format = .RGBA8}, sqol_px[:]))
+	testing.expect(t, sqol_px[0] > 240 && sqol_px[1] < 15)
+
+	testing.expect(t, oregl.shader_set_global_define(ctx, "SQOL_GREEN", "1"))
+	sqol_reloaded, sqol_failed := oregl.shader_reload_all_programs(ctx)
+	testing.expect(t, sqol_reloaded >= 1 && sqol_failed == 0)
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, sqol_gd_cp, r2d_mip_fb))
+	testing.expect(t, oregl.read_pixels_slice(ctx, oregl.Read_Options{x = 2, y = 2, width = 1, height = 1, framebuffer = r2d_mip_fb, format = .RGBA8}, sqol_px[:]))
+	testing.expect(t, sqol_px[1] > 240 && sqol_px[0] < 15)
+	oregl.shader_clear_global_defines(ctx)
+	_, _ = oregl.shader_reload_all_programs(ctx)
+
+	Sqol_UBO_Match :: struct {
+		a: [4]f32,
+		b: [3]f32,
+		c: f32,
+		m: matrix[4, 4]f32,
+	}
+	Sqol_UBO_Shift :: struct {
+		a: [4]f32,
+		c: f32,
+		_p0: f32,
+		_p1: f32,
+		_p2: f32,
+		b: [3]f32,
+		_p3: f32,
+		m: matrix[4, 4]f32,
+	}
+	sqol_ubo_frag := "#version 300 es\nprecision highp float;\nlayout(std140) uniform SqolBlock {\n    vec4 a;\n    vec3 b;\n    float c;\n    mat4 m;\n};\nout vec4 o;\nvoid main() { o = (m * a) + vec4(b, c); }\n"
+	sqol_ubo_cp, sqol_ubo_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = sqol_ubo_frag,
+		label = "sqol_ubo_pass",
+	})
+	testing.expect(t, sqol_ubo_ok)
+	defer oregl.compute_pass_destroy(ctx, &sqol_ubo_cp)
+
+	ubo_ok_rep := oregl.compute_pass_verify_ubo_layout(ctx, sqol_ubo_cp, "SqolBlock", Sqol_UBO_Match)
+	defer oregl.ubo_layout_report_destroy(&ubo_ok_rep)
+	testing.expect(t, ubo_ok_rep.ok)
+	testing.expect_value(t, ubo_ok_rep.gpu_members_found, 4)
+	testing.expect_value(t, ubo_ok_rep.gpu_block_size, 96)
+
+	ubo_shift_rep := oregl.compute_pass_verify_ubo_layout(ctx, sqol_ubo_cp, "SqolBlock", Sqol_UBO_Shift)
+	defer oregl.ubo_layout_report_destroy(&ubo_shift_rep)
+	testing.expect(t, !ubo_shift_rep.ok)
+	has_sqol_shift := false
+	for iss in ubo_shift_rep.issues {
+		if iss.kind == .GPU_Member_Offset_Mismatch {
+			has_sqol_shift = true
+		}
+	}
+	testing.expect(t, has_sqol_shift)
 
 	oregl.pop_debug_group(ctx)
 	oregl.pop_debug_group(ctx)

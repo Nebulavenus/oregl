@@ -287,7 +287,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 
 	prog_idx := -1
 	if len(desc.vert) > 0 && len(desc.frag) > 0 {
-		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode, desc.defines, desc.attrib_locations)
+		idx, ok := program_acquire(ctx, desc.vert, desc.frag, desc.tf_varyings, desc.tf_mode, desc.defines, desc.attrib_locations, desc.label)
 		if !ok {
 			return {}, false
 		}
@@ -734,14 +734,15 @@ resolve_command_program :: proc(ctx: ^Context, cmd: ^Command_Resource) -> int {
 			if cur.alive && cur.gl_id != 0 &&
 			   cur.raw_vert_src == v_src && cur.raw_frag_src == f_src &&
 			   (!cur.uses_includes || cur.include_gen == ctx.include_gen) &&
+			   cur.global_define_gen == ctx.global_define_gen &&
 			   cur.tf_mode == eff_tf_mode &&
-			   defines_equal(cur.defines, eff_defs) &&
+			   effective_defines_equal(cur.defines, ctx.global_defines[:], eff_defs) &&
 			   attrib_locations_equal(cur.attrib_locations, eff_alocs) &&
 			   tf_varyings_equal(cur.tf_varyings, cmd.tf_varyings) {
 				return cmd.dynamic_prog_idx
 			}
 		}
-		idx, ok := program_acquire(ctx, v_src, f_src, cmd.tf_varyings, eff_tf_mode, eff_defs, eff_alocs)
+		idx, ok := program_acquire(ctx, v_src, f_src, cmd.tf_varyings, eff_tf_mode, eff_defs, eff_alocs, cmd.label)
 		if !ok {
 			return -1
 		}
@@ -2725,6 +2726,7 @@ command_reload_shader :: proc(
 		cmd.tf_mode,
 		eff_defs,
 		cmd.attrib_locations,
+		cmd.label,
 	)
 	if !pok {
 		return false
@@ -2860,5 +2862,28 @@ shader_reload_all_using_includes :: proc(ctx: ^Context) -> (reloaded: int, faile
 			failed += 1
 		}
 	}
+	return reloaded, failed
+}
+
+shader_reload_all_programs :: proc(ctx: ^Context) -> (reloaded: int, failed: int) {
+	if ctx == nil || ctx.context_lost {
+		return 0, 0
+	}
+	for i in 0 ..< len(ctx.commands.slots) {
+		slot := &ctx.commands.slots[i]
+		if !slot.alive {
+			continue
+		}
+		if len(slot.item.vert_src) == 0 && len(slot.item.frag_src) == 0 {
+			continue
+		}
+		h := Command_Handle{id = u32(i + 1), gen = slot.gen}
+		if command_reload_shader(ctx, h) {
+			reloaded += 1
+		} else {
+			failed += 1
+		}
+	}
+	invalidate_composed_dynamic_programs(ctx)
 	return reloaded, failed
 }

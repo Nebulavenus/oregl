@@ -15,6 +15,7 @@ Program_Entry :: struct {
 	raw_frag_src:            string,
 	uses_includes:           bool,
 	include_gen:             u64,
+	global_define_gen:       u64,
 	defines:                 []Shader_Define,
 	attrib_locations:        []Attrib_Location_Binding,
 	tf_varyings:             []string,
@@ -78,6 +79,299 @@ shader_clear_includes :: proc(ctx: ^Context) {
 		delete(v, ctx.allocator)
 	}
 	runtime.clear_map(&ctx.shader_includes)
+}
+
+shader_set_global_define :: proc(ctx: ^Context, name: string, value: string = "") -> bool {
+	if ctx == nil {
+		return false
+	}
+	if len(name) == 0 {
+		report_misuse(ctx, .Shader, "shader_set_global_define requires a non-empty name")
+		return false
+	}
+	check := [1]Shader_Define{{name = name, value = value}}
+	if !validate_shader_defines(ctx, check[:]) {
+		return false
+	}
+	for &d in ctx.global_defines {
+		if d.name == name {
+			if d.value == value {
+				return true
+			}
+			delete(d.value, ctx.allocator)
+			d.value = strings.clone(value, ctx.allocator)
+			ctx.global_define_gen += 1
+			invalidate_composed_dynamic_programs(ctx)
+			return true
+		}
+	}
+	append(&ctx.global_defines, Shader_Define{
+		name  = strings.clone(name, ctx.allocator),
+		value = strings.clone(value, ctx.allocator),
+	})
+	ctx.global_define_gen += 1
+	invalidate_composed_dynamic_programs(ctx)
+	return true
+}
+
+shader_unset_global_define :: proc(ctx: ^Context, name: string) -> bool {
+	if ctx == nil || len(name) == 0 {
+		return false
+	}
+	for d, i in ctx.global_defines {
+		if d.name == name {
+			delete(d.name, ctx.allocator)
+			delete(d.value, ctx.allocator)
+			ordered_remove(&ctx.global_defines, i)
+			ctx.global_define_gen += 1
+			invalidate_composed_dynamic_programs(ctx)
+			return true
+		}
+	}
+	return false
+}
+
+shader_clear_global_defines :: proc(ctx: ^Context) {
+	if ctx == nil || len(ctx.global_defines) == 0 {
+		return
+	}
+	for d in ctx.global_defines {
+		delete(d.name, ctx.allocator)
+		delete(d.value, ctx.allocator)
+	}
+	runtime.clear_dynamic_array(&ctx.global_defines)
+	ctx.global_define_gen += 1
+	invalidate_composed_dynamic_programs(ctx)
+}
+
+@(private="package")
+merge_shader_defines :: proc(ctx: ^Context, local_defines: []Shader_Define, allocator: runtime.Allocator) -> (merged: []Shader_Define, allocated: bool) {
+	if ctx == nil || len(ctx.global_defines) == 0 {
+		return local_defines, false
+	}
+	out := make([dynamic]Shader_Define, 0, len(ctx.global_defines) + len(local_defines), allocator)
+	for gd in ctx.global_defines {
+		if len(gd.name) == 0 {
+			continue
+		}
+		overridden := false
+		for ld in local_defines {
+			if ld.name == gd.name {
+				overridden = true
+				break
+			}
+		}
+		if !overridden {
+			append(&out, gd)
+		}
+	}
+	for ld in local_defines {
+		if len(ld.name) == 0 {
+			continue
+		}
+		append(&out, ld)
+	}
+	return out[:], true
+}
+
+@(private="package")
+effective_defines_equal :: proc(cached: []Shader_Define, global_defs: []Shader_Define, local_defs: []Shader_Define) -> bool {
+	if len(global_defs) == 0 {
+		return defines_equal(cached, local_defs)
+	}
+	ci := 0
+	for gd in global_defs {
+		if len(gd.name) == 0 {
+			continue
+		}
+		overridden := false
+		for ld in local_defs {
+			if ld.name == gd.name {
+				overridden = true
+				break
+			}
+		}
+		if overridden {
+			continue
+		}
+		if ci >= len(cached) || cached[ci].name != gd.name || cached[ci].value != gd.value {
+			return false
+		}
+		ci += 1
+	}
+	for ld in local_defs {
+		if len(ld.name) == 0 {
+			continue
+		}
+		if ci >= len(cached) || cached[ci].name != ld.name || cached[ci].value != ld.value {
+			return false
+		}
+		ci += 1
+	}
+	return ci == len(cached)
+}
+
+@(private="package")
+Shader_Source_File :: struct {
+	name:   string,
+	source: string,
+}
+
+@(private="package")
+Shader_Source_Map :: struct {
+	files: [dynamic]Shader_Source_File,
+}
+
+@(private="package")
+shader_source_map_init :: proc(main_name: string, main_src: string, allocator: runtime.Allocator) -> Shader_Source_Map {
+	m := Shader_Source_Map{
+		files = make([dynamic]Shader_Source_File, 0, 4, allocator),
+	}
+	append(&m.files, Shader_Source_File{name = main_name, source = main_src})
+	return m
+}
+
+@(private="package")
+shader_source_map_destroy :: proc(m: ^Shader_Source_Map) {
+	delete(m.files)
+}
+
+@(private="package")
+shader_source_map_intern :: proc(m: ^Shader_Source_Map, name: string, source: string) -> int {
+	for f, idx in m.files {
+		if idx > 0 && f.name == name {
+			return idx
+		}
+	}
+	append(&m.files, Shader_Source_File{name = name, source = source})
+	return len(m.files) - 1
+}
+
+@(private="package")
+shader_source_line :: proc(src: string, line_no: int) -> (string, bool) {
+	if line_no < 1 {
+		return "", false
+	}
+	cur := 1
+	it := src
+	for line in strings.split_lines_iterator(&it) {
+		if cur == line_no {
+			return strings.trim_right(line, "\r"), true
+		}
+		cur += 1
+	}
+	return "", false
+}
+
+@(private="package")
+is_ascii_digit :: proc(c: byte) -> bool {
+	return c >= '0' && c <= '9'
+}
+
+@(private="package")
+parse_uint_at :: proc(s: string, start: int) -> (val: int, end: int, ok: bool) {
+	i := start
+	if i >= len(s) || !is_ascii_digit(s[i]) {
+		return 0, start, false
+	}
+	v := 0
+	for i < len(s) && is_ascii_digit(s[i]) {
+		v = v * 10 + int(s[i] - '0')
+		i += 1
+	}
+	return v, i, true
+}
+
+@(private="package")
+parse_shader_log_location :: proc(line: string) -> (file_id: int, line_no: int, loc_start: int, loc_end: int, ok: bool) {
+	prefix_end := 0
+	if strings.has_prefix(line, "ERROR:") {
+		prefix_end = len("ERROR:")
+	} else if strings.has_prefix(line, "WARNING:") {
+		prefix_end = len("WARNING:")
+	}
+	if prefix_end > 0 {
+		i := prefix_end
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i += 1
+		}
+		f_id, e1, ok1 := parse_uint_at(line, i)
+		if ok1 && e1 < len(line) && line[e1] == ':' {
+			l_no, e2, ok2 := parse_uint_at(line, e1 + 1)
+			if ok2 && e2 < len(line) && line[e2] == ':' {
+				return f_id, l_no, i, e2, true
+			}
+		}
+	}
+
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i += 1
+	}
+	f_id, e1, ok1 := parse_uint_at(line, i)
+	if ok1 && e1 < len(line) {
+		if line[e1] == '(' {
+			l_no, e2, ok2 := parse_uint_at(line, e1 + 1)
+			if ok2 && e2 < len(line) && line[e2] == ')' {
+				return f_id, l_no, i, e2 + 1, true
+			}
+		} else if line[e1] == ':' {
+			l_no, e2, ok2 := parse_uint_at(line, e1 + 1)
+			if ok2 && e2 < len(line) && (line[e2] == '(' || line[e2] == ':') {
+				return f_id, l_no, i, e2, true
+			}
+		}
+	}
+	return 0, 0, 0, 0, false
+}
+
+@(private="package")
+format_shader_error_log :: proc(
+	stage: string,
+	label: string,
+	raw_log: string,
+	src_map: ^Shader_Source_Map,
+	allocator: runtime.Allocator,
+) -> string {
+	b := strings.builder_make(allocator)
+	if len(label) > 0 {
+		fmt.sbprintf(&b, "[%s] %s shader compile error: ", label, stage)
+	} else {
+		fmt.sbprintf(&b, "%s shader compile error: ", stage)
+	}
+	trimmed_log := strings.trim_space(raw_log)
+	if len(trimmed_log) == 0 {
+		strings.write_string(&b, "unknown compile error")
+		return strings.to_string(b)
+	}
+
+	snippets := 0
+	line_idx := 0
+	it := trimmed_log
+	for line in strings.split_lines_iterator(&it) {
+		if line_idx > 0 {
+			strings.write_byte(&b, '\n')
+		}
+		line_idx += 1
+		if src_map != nil {
+			f_id, l_no, l_start, l_end, ok := parse_shader_log_location(line)
+			if ok && f_id >= 0 && f_id < len(src_map.files) && l_no >= 1 {
+				f := src_map.files[f_id]
+				strings.write_string(&b, line[:l_start])
+				fmt.sbprintf(&b, "%s:%d", f.name, l_no)
+				strings.write_string(&b, line[l_end:])
+				if snippets < 4 {
+					if src_line, has_src := shader_source_line(f.source, l_no); has_src {
+						fmt.sbprintf(&b, "\n    %d | %s", l_no, src_line)
+						snippets += 1
+					}
+				}
+				continue
+			}
+		}
+		strings.write_string(&b, line)
+	}
+	return strings.to_string(b)
 }
 
 @(private="package")
@@ -146,10 +440,14 @@ expand_shader_includes_rec :: proc(
 	out: ^strings.Builder,
 	stack: ^[MAX_SHADER_INCLUDE_DEPTH]string,
 	depth: int,
+	file_id: int,
+	src_map: ^Shader_Source_Map,
 ) -> bool {
 	in_comment := false
+	line_no := 0
 	it := src
 	for line in strings.split_lines_iterator(&it) {
+		line_no += 1
 		if !in_comment {
 			inc_name, trailing, is_inc, valid := parse_include_directive(line)
 			if is_inc {
@@ -176,10 +474,16 @@ expand_shader_includes_rec :: proc(
 					report_misuse(ctx, .Shader, msg)
 					return false
 				}
+				inc_file_id := 0
+				if src_map != nil {
+					inc_file_id = shader_source_map_intern(src_map, inc_name, inc_src)
+				}
+				fmt.sbprintf(out, "#line 1 %d\n", inc_file_id)
 				stack[depth] = inc_name
-				if !expand_shader_includes_rec(ctx, inc_src, out, stack, depth + 1) {
+				if !expand_shader_includes_rec(ctx, inc_src, out, stack, depth + 1, inc_file_id, src_map) {
 					return false
 				}
+				fmt.sbprintf(out, "#line %d %d\n", line_no + 1, file_id)
 				if len(trailing) > 0 {
 					update_block_comment_state(trailing, &in_comment)
 				}
@@ -194,17 +498,31 @@ expand_shader_includes_rec :: proc(
 }
 
 @(private="package")
-resolve_shader_includes :: proc(ctx: ^Context, src: string, allocator: runtime.Allocator) -> (resolved: string, allocated: bool, ok: bool) {
+resolve_shader_includes_mapped :: proc(
+	ctx: ^Context,
+	src: string,
+	main_name: string,
+	allocator: runtime.Allocator,
+) -> (resolved: string, src_map: Shader_Source_Map, allocated: bool, ok: bool) {
+	src_map = shader_source_map_init(main_name, src, allocator)
 	if !strings.contains(src, "#include") {
-		return src, false, true
+		return src, src_map, false, true
 	}
 	b := strings.builder_make(allocator)
 	stack: [MAX_SHADER_INCLUDE_DEPTH]string
-	if !expand_shader_includes_rec(ctx, src, &b, &stack, 0) {
+	if !expand_shader_includes_rec(ctx, src, &b, &stack, 0, 0, &src_map) {
 		strings.builder_destroy(&b)
-		return "", false, false
+		shader_source_map_destroy(&src_map)
+		return "", {}, false, false
 	}
-	return strings.to_string(b), true, true
+	return strings.to_string(b), src_map, true, true
+}
+
+@(private="package")
+resolve_shader_includes :: proc(ctx: ^Context, src: string, allocator: runtime.Allocator) -> (resolved: string, allocated: bool, ok: bool) {
+	res, sm, alloced, ok_res := resolve_shader_includes_mapped(ctx, src, "shader", allocator)
+	shader_source_map_destroy(&sm)
+	return res, alloced, ok_res
 }
 
 @(private="package")
@@ -298,6 +616,17 @@ is_google_include_extension :: proc(line: string) -> bool {
 	return true
 }
 
+@(private="package")
+count_newlines :: proc(s: string) -> int {
+	n := 0
+	for i in 0 ..< len(s) {
+		if s[i] == '\n' {
+			n += 1
+		}
+	}
+	return n
+}
+
 prepare_shader_source :: proc(
 	src: string,
 	backend_kind: Backend_Kind,
@@ -307,6 +636,7 @@ prepare_shader_source :: proc(
 	first_tok := skip_ws_and_comments(src)
 	trimmed := src[first_tok:]
 	has_version := strings.has_prefix(trimmed, "#version")
+	leading_newlines := count_newlines(src[:first_tok])
 
 	if backend_kind == .WebGL2 {
 		has_google_ext := strings.contains(trimmed, "GL_GOOGLE_include_directive")
@@ -319,12 +649,16 @@ prepare_shader_source :: proc(
 			if nl >= 0 {
 				strings.write_string(&b, trimmed[:nl + 1])
 				write_shader_defines(&b, defines)
+				if len(defines) > 0 || leading_newlines > 0 {
+					fmt.sbprintf(&b, "#line %d 0\n", leading_newlines + 2)
+				}
 				if !has_google_ext {
 					strings.write_string(&b, trimmed[nl + 1:])
 				} else {
 					it := trimmed[nl + 1:]
 					for line in strings.split_lines_iterator(&it) {
 						if is_google_include_extension(line) {
+							strings.write_byte(&b, '\n')
 							continue
 						}
 						strings.write_string(&b, line)
@@ -343,12 +677,14 @@ prepare_shader_source :: proc(
 			it := src
 			for line in strings.split_lines_iterator(&it) {
 				if is_google_include_extension(line) {
+					strings.write_byte(&ext_body, '\n')
 					continue
 				}
 				lt := strings.trim_left_space(line)
 				if strings.has_prefix(lt, "#extension ") || strings.has_prefix(lt, "#extension\t") {
 					strings.write_string(&b, lt)
 					strings.write_byte(&b, '\n')
+					strings.write_byte(&ext_body, '\n')
 				} else {
 					strings.write_string(&ext_body, line)
 					strings.write_byte(&ext_body, '\n')
@@ -356,6 +692,7 @@ prepare_shader_source :: proc(
 			}
 			write_shader_defines(&b, defines)
 			strings.write_string(&b, "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp usampler2D;\nprecision highp isamplerCube;\nprecision highp usamplerCube;\nprecision highp isampler3D;\nprecision highp usampler3D;\nprecision highp isampler2DArray;\nprecision highp usampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\nprecision highp sampler2DArrayShadow;\n")
+			strings.write_string(&b, "#line 1 0\n")
 			strings.write_string(&b, strings.to_string(ext_body))
 		}
 		return strings.to_string(b)
@@ -366,7 +703,9 @@ prepare_shader_source :: proc(
 	write_shader_defines(&b, defines)
 
 	rest := src
+	body_start_line := 1
 	if has_version {
+		body_start_line = leading_newlines + 2
 		nl := strings.index_byte(trimmed, '\n')
 		if nl >= 0 {
 			rest = trimmed[nl + 1:]
@@ -374,11 +713,15 @@ prepare_shader_source :: proc(
 			rest = ""
 		}
 	}
+	if len(defines) > 0 || body_start_line != 2 {
+		fmt.sbprintf(&b, "#line %d 0\n", body_start_line)
+	}
 
 	in_precision := false
 	it := rest
 	for line in strings.split_lines_iterator(&it) {
 		if is_google_include_extension(line) {
+			strings.write_byte(&b, '\n')
 			continue
 		}
 		cur := line
@@ -386,6 +729,7 @@ prepare_shader_source :: proc(
 		if in_precision {
 			semi := strings.index_byte(cur, ';')
 			if semi < 0 {
+				strings.write_byte(&b, '\n')
 				continue
 			}
 			cur = cur[semi + 1:]
@@ -408,6 +752,7 @@ prepare_shader_source :: proc(
 			stripped_any = true
 		}
 		if stripped_any && len(strings.trim_space(cur)) == 0 {
+			strings.write_byte(&b, '\n')
 			continue
 		}
 		strings.write_string(&b, cur)
@@ -499,6 +844,9 @@ compile_and_link_program :: proc(
 	tf_varyings: []string,
 	tf_mode: Transform_Feedback_Mode,
 	attrib_locations: []Attrib_Location_Binding = nil,
+	vert_map: ^Shader_Source_Map = nil,
+	frag_map: ^Shader_Source_Map = nil,
+	label: string = "",
 ) -> (u32, bool) {
 	if ctx.context_lost {
 		set_error(ctx, "cannot compile shader program while context is lost")
@@ -521,7 +869,7 @@ compile_and_link_program :: proc(
 	b.shader_source(b, vs, vs_src)
 	vs_ok, vs_log := b.compile_shader(b, vs)
 	if !vs_ok {
-		msg := fmt.aprintf("vertex shader compile error: %s", vs_log, allocator = ctx.allocator)
+		msg := format_shader_error_log("vertex", label, vs_log, vert_map, ctx.allocator)
 		defer delete(msg, ctx.allocator)
 		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_shader(b, vs)
@@ -537,7 +885,7 @@ compile_and_link_program :: proc(
 	b.shader_source(b, fs, fs_src)
 	fs_ok, fs_log := b.compile_shader(b, fs)
 	if !fs_ok {
-		msg := fmt.aprintf("fragment shader compile error: %s", fs_log, allocator = ctx.allocator)
+		msg := format_shader_error_log("fragment", label, fs_log, frag_map, ctx.allocator)
 		defer delete(msg, ctx.allocator)
 		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_shader(b, vs)
@@ -574,7 +922,12 @@ compile_and_link_program :: proc(
 	b.delete_shader(b, fs)
 
 	if !link_ok {
-		msg := fmt.aprintf("program link error: %s", link_log, allocator = ctx.allocator)
+		msg: string
+		if len(label) > 0 {
+			msg = fmt.aprintf("[%s] program link error: %s", label, link_log, allocator = ctx.allocator)
+		} else {
+			msg = fmt.aprintf("program link error: %s", link_log, allocator = ctx.allocator)
+		}
 		defer delete(msg, ctx.allocator)
 		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_program(b, prog)
@@ -593,18 +946,29 @@ program_acquire :: proc(
 	tf_mode: Transform_Feedback_Mode = .Interleaved,
 	defines: []Shader_Define = nil,
 	attrib_locations: []Attrib_Location_Binding = nil,
+	label: string = "",
 ) -> (int, bool) {
-	eff_vert, v_alloc, v_ok := resolve_shader_includes(ctx, vert_src, ctx.allocator)
+	vert_name_buf: [256]byte
+	frag_name_buf: [256]byte
+	vert_name := len(label) > 0 ? fmt.bprintf(vert_name_buf[:], "%s.vert", label) : "vertex"
+	frag_name := len(label) > 0 ? fmt.bprintf(frag_name_buf[:], "%s.frag", label) : "fragment"
+
+	eff_vert, vert_map, v_alloc, v_ok := resolve_shader_includes_mapped(ctx, vert_src, vert_name, ctx.allocator)
 	if !v_ok {
 		return -1, false
 	}
+	defer shader_source_map_destroy(&vert_map)
 	defer if v_alloc { delete(eff_vert, ctx.allocator) }
 
-	eff_frag, f_alloc, f_ok := resolve_shader_includes(ctx, frag_src, ctx.allocator)
+	eff_frag, frag_map, f_alloc, f_ok := resolve_shader_includes_mapped(ctx, frag_src, frag_name, ctx.allocator)
 	if !f_ok {
 		return -1, false
 	}
+	defer shader_source_map_destroy(&frag_map)
 	defer if f_alloc { delete(eff_frag, ctx.allocator) }
+
+	eff_defs, defs_alloc := merge_shader_defines(ctx, defines, ctx.allocator)
+	defer if defs_alloc { delete(eff_defs, ctx.allocator) }
 
 	eff_tf_mode := len(tf_varyings) > 0 ? tf_mode : Transform_Feedback_Mode.Interleaved
 	for &entry, idx in ctx.programs {
@@ -613,7 +977,7 @@ program_acquire :: proc(
 		}
 		if entry.vert_src == eff_vert && entry.frag_src == eff_frag &&
 		   entry.tf_mode == eff_tf_mode &&
-		   defines_equal(entry.defines, defines) &&
+		   defines_equal(entry.defines, eff_defs) &&
 		   attrib_locations_equal(entry.attrib_locations, attrib_locations) &&
 		   tf_varyings_equal(entry.tf_varyings, tf_varyings) {
 			entry.ref_count += 1
@@ -621,15 +985,26 @@ program_acquire :: proc(
 		}
 	}
 
-	prog, ok := compile_and_link_program(ctx, eff_vert, eff_frag, defines, tf_varyings, eff_tf_mode, attrib_locations)
+	prog, ok := compile_and_link_program(
+		ctx,
+		eff_vert,
+		eff_frag,
+		eff_defs,
+		tf_varyings,
+		eff_tf_mode,
+		attrib_locations,
+		&vert_map,
+		&frag_map,
+		label,
+	)
 	if !ok {
 		return -1, false
 	}
 
 	cloned_defines: []Shader_Define
-	if len(defines) > 0 {
-		cloned_defines = make([]Shader_Define, len(defines), ctx.allocator)
-		for d, i in defines {
+	if len(eff_defs) > 0 {
+		cloned_defines = make([]Shader_Define, len(eff_defs), ctx.allocator)
+		for d, i in eff_defs {
 			cloned_defines[i] = Shader_Define{
 				name  = strings.clone(d.name, ctx.allocator),
 				value = strings.clone(d.value, ctx.allocator),
@@ -666,6 +1041,7 @@ program_acquire :: proc(
 		raw_frag_src            = strings.clone(frag_src, ctx.allocator),
 		uses_includes           = v_alloc || f_alloc,
 		include_gen             = ctx.include_gen,
+		global_define_gen       = ctx.global_define_gen,
 		defines                 = cloned_defines,
 		attrib_locations        = cloned_alocs,
 		tf_varyings             = cloned_varyings,

@@ -596,6 +596,57 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.GetActiveUniformBlockParameter(webgl.Program(prog), i32(block_index), webgl.Enum(GL_UNIFORM_BLOCK_DATA_SIZE), &sz)
 			return sz
 		},
+		get_active_ubo_members = proc(b: ^GL_Backend, prog: u32, block_index: u32, allocator: runtime.Allocator) -> ([]Active_UBO_Member, bool) {
+			if prog == 0 {
+				return nil, false
+			}
+			count: i32
+			webgl.GetActiveUniformBlockParameter(webgl.Program(prog), i32(block_index), webgl.Enum(GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS), &count)
+			if count <= 0 {
+				return nil, true
+			}
+			raw_indices := make([]i32, count, allocator)
+			defer delete(raw_indices, allocator)
+			webgl.GetActiveUniformBlockParameter(webgl.Program(prog), i32(block_index), webgl.Enum(GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES), raw_data(raw_indices))
+
+			indices := make([]u32, count, allocator)
+			defer delete(indices, allocator)
+			for i in 0 ..< int(count) {
+				indices[i] = u32(raw_indices[i])
+			}
+
+			offsets := make([]i32, count, allocator)
+			types := make([]i32, count, allocator)
+			sizes := make([]i32, count, allocator)
+			array_strides := make([]i32, count, allocator)
+			matrix_strides := make([]i32, count, allocator)
+			defer delete(offsets, allocator)
+			defer delete(types, allocator)
+			defer delete(sizes, allocator)
+			defer delete(array_strides, allocator)
+			defer delete(matrix_strides, allocator)
+
+			webgl.GetActiveUniforms(webgl.Program(prog), indices, webgl.Enum(GL_UNIFORM_OFFSET), raw_data(offsets))
+			webgl.GetActiveUniforms(webgl.Program(prog), indices, webgl.Enum(GL_UNIFORM_TYPE), raw_data(types))
+			webgl.GetActiveUniforms(webgl.Program(prog), indices, webgl.Enum(GL_UNIFORM_SIZE), raw_data(sizes))
+			webgl.GetActiveUniforms(webgl.Program(prog), indices, webgl.Enum(GL_UNIFORM_ARRAY_STRIDE), raw_data(array_strides))
+			webgl.GetActiveUniforms(webgl.Program(prog), indices, webgl.Enum(GL_UNIFORM_MATRIX_STRIDE), raw_data(matrix_strides))
+
+			out := make([]Active_UBO_Member, count, allocator)
+			name_buf: [512]byte
+			for i in 0 ..< int(count) {
+				info := webgl.GetActiveUniformBuf(webgl.Program(prog), indices[i], name_buf[:])
+				out[i] = Active_UBO_Member{
+					name          = strings.clone(info.name, allocator),
+					offset        = offsets[i],
+					gl_type       = GL_Enum(types[i]),
+					size          = sizes[i],
+					array_stride  = array_strides[i],
+					matrix_stride = matrix_strides[i],
+				}
+			}
+			return out, true
+		},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {
 			webgl.Uniform1f(loc, v0)

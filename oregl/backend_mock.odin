@@ -9,6 +9,12 @@ Mock_Active_Uniform :: struct {
 	size:    i32,
 }
 
+Mock_Shader_Stage :: enum {
+	Any,
+	Vertex,
+	Fragment,
+}
+
 Mock_Backend_State :: struct {
 	allocator:               runtime.Allocator,
 	width:                   i32,
@@ -31,6 +37,7 @@ Mock_Backend_State :: struct {
 	live_framebuffer_ids:    map[u32]bool,
 	live_vao_ids:            map[u32]bool,
 	live_shader_ids:         map[u32]bool,
+	shader_kinds:            map[u32]GL_Enum,
 	live_program_ids:        map[u32]bool,
 	live_sync_ids:           map[Sync_Id]bool,
 	live_query_ids:          map[u32]bool,
@@ -42,6 +49,7 @@ Mock_Backend_State :: struct {
 	uniform_name_map:        map[string]i32,
 	ubo_name_map:            map[string]i32,
 	ubo_block_sizes:         map[i32]i32,
+	ubo_block_members:       map[i32][dynamic]Active_UBO_Member,
 	last_ubo_bindings:       map[u32]u32,
 	mock_active_uniforms:    [dynamic]Mock_Active_Uniform,
 	enable_calls:            int,
@@ -96,6 +104,8 @@ Mock_Backend_State :: struct {
 	last_draw_count:         i32,
 	last_draw_instances:     i32,
 	fail_next_compile:       bool,
+	fail_next_compile_stage: Mock_Shader_Stage,
+	mock_compile_error_log:  string,
 	fail_next_link:          bool,
 	fail_fbo_status:         bool,
 	enabled_caps:            map[GL_Enum]bool,
@@ -127,6 +137,7 @@ mock_reset_live_objects :: proc(s: ^Mock_Backend_State) {
 	runtime.clear_map(&s.live_framebuffer_ids)
 	runtime.clear_map(&s.live_vao_ids)
 	runtime.clear_map(&s.live_shader_ids)
+	runtime.clear_map(&s.shader_kinds)
 	runtime.clear_map(&s.live_program_ids)
 	runtime.clear_map(&s.live_sync_ids)
 	runtime.clear_map(&s.live_query_ids)
@@ -180,6 +191,54 @@ mock_set_ubo_block_size :: proc(ctx: ^Context, block_name: string, data_size: i3
 	s.ubo_block_sizes[idx] = data_size
 }
 
+mock_register_ubo_member :: proc(
+	ctx: ^Context,
+	block_name: string,
+	member_name: string,
+	offset: i32,
+	gl_type: GL_Enum = GL_FLOAT,
+	size: i32 = 1,
+	array_stride: i32 = 0,
+	matrix_stride: i32 = 0,
+) {
+	s := mock_state(ctx)
+	if s == nil || len(block_name) == 0 || len(member_name) == 0 {
+		return
+	}
+	idx, found := s.ubo_name_map[block_name]
+	if !found {
+		idx = i32(len(s.ubo_name_map))
+		s.ubo_name_map[strings.clone(block_name, s.allocator)] = idx
+	}
+	list := s.ubo_block_members[idx]
+	if list == nil {
+		list = make([dynamic]Active_UBO_Member, s.allocator)
+	}
+	append(&list, Active_UBO_Member{
+		name          = strings.clone(member_name, s.allocator),
+		offset        = offset,
+		gl_type       = gl_type,
+		size          = max(size, i32(1)),
+		array_stride  = array_stride,
+		matrix_stride = matrix_stride,
+	})
+	s.ubo_block_members[idx] = list
+}
+
+mock_clear_ubo_members :: proc(ctx: ^Context) {
+	s := mock_state(ctx)
+	if s == nil {
+		return
+	}
+	for _, list in s.ubo_block_members {
+		for m in list {
+			delete(m.name, s.allocator)
+		}
+		delete(list)
+	}
+	runtime.clear_map(&s.ubo_block_members)
+}
+
 @(private="package")
 create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> GL_Backend {
 	state := new(Mock_Backend_State, allocator)
@@ -207,6 +266,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.live_framebuffer_ids = make(map[u32]bool, 8, allocator)
 	state.live_vao_ids = make(map[u32]bool, 16, allocator)
 	state.live_shader_ids = make(map[u32]bool, 8, allocator)
+	state.shader_kinds = make(map[u32]GL_Enum, 8, allocator)
 	state.live_program_ids = make(map[u32]bool, 8, allocator)
 	state.live_sync_ids = make(map[Sync_Id]bool, 8, allocator)
 	state.live_query_ids = make(map[u32]bool, 8, allocator)
@@ -216,6 +276,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.uniform_name_map = make(map[string]i32, 32, allocator)
 	state.ubo_name_map = make(map[string]i32, 8, allocator)
 	state.ubo_block_sizes = make(map[i32]i32, 8, allocator)
+	state.ubo_block_members = make(map[i32][dynamic]Active_UBO_Member, 8, allocator)
 	state.last_ubo_bindings = make(map[u32]u32, 8, allocator)
 	state.mock_active_uniforms = make([dynamic]Mock_Active_Uniform, allocator)
 	state.enabled_caps = make(map[GL_Enum]bool, 16, allocator)
@@ -234,6 +295,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				delete(s.live_framebuffer_ids)
 				delete(s.live_vao_ids)
 				delete(s.live_shader_ids)
+				delete(s.shader_kinds)
 				delete(s.live_program_ids)
 				delete(s.live_sync_ids)
 				delete(s.live_query_ids)
@@ -252,6 +314,13 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				}
 				delete(s.ubo_name_map)
 				delete(s.ubo_block_sizes)
+				for _, list in s.ubo_block_members {
+					for m in list {
+						delete(m.name, s.allocator)
+					}
+					delete(list)
+				}
+				delete(s.ubo_block_members)
 				delete(s.last_ubo_bindings)
 				for u in s.mock_active_uniforms {
 					delete(u.name, s.allocator)
@@ -762,6 +831,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			id := s.next_id
 			s.next_id += 1
 			s.live_shader_ids[id] = true
+			s.shader_kinds[id] = kind
 			s.live_shaders = len(s.live_shader_ids)
 			return id
 		},
@@ -770,6 +840,7 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			if id != 0 {
 				if _, ok := s.live_shader_ids[id]; ok {
 					delete_key(&s.live_shader_ids, id)
+					delete_key(&s.shader_kinds, id)
 					s.live_shaders = len(s.live_shader_ids)
 				} else {
 					s.double_delete_count += 1
@@ -781,8 +852,18 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		compile_shader = proc(b: ^GL_Backend, id: u32) -> (bool, string) {
 			s := cast(^Mock_Backend_State)b.data
 			if s.fail_next_compile {
-				s.fail_next_compile = false
-				return false, "mock shader compile error"
+				kind := s.shader_kinds[id]
+				stage_match := s.fail_next_compile_stage == .Any ||
+					(s.fail_next_compile_stage == .Vertex && kind == GL_VERTEX_SHADER) ||
+					(s.fail_next_compile_stage == .Fragment && kind == GL_FRAGMENT_SHADER)
+				if stage_match {
+					s.fail_next_compile = false
+					s.fail_next_compile_stage = .Any
+					if len(s.mock_compile_error_log) > 0 {
+						return false, s.mock_compile_error_log
+					}
+					return false, "mock shader compile error"
+				}
 			}
 			return true, ""
 		},
@@ -890,6 +971,25 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				return sz
 			}
 			return 0
+		},
+		get_active_ubo_members = proc(b: ^GL_Backend, prog: u32, block_index: u32, allocator: runtime.Allocator) -> ([]Active_UBO_Member, bool) {
+			s := cast(^Mock_Backend_State)b.data
+			list, found := s.ubo_block_members[i32(block_index)]
+			if !found || len(list) == 0 {
+				return nil, true
+			}
+			out := make([]Active_UBO_Member, len(list), allocator)
+			for m, i in list {
+				out[i] = Active_UBO_Member{
+					name          = strings.clone(m.name, allocator),
+					offset        = m.offset,
+					gl_type       = m.gl_type,
+					size          = m.size,
+					array_stride  = m.array_stride,
+					matrix_stride = m.matrix_stride,
+				}
+			}
+			return out, true
 		},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {

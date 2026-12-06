@@ -167,6 +167,8 @@ Context :: struct {
 	programs:          [dynamic]Program_Entry,
 	shader_includes:   map[string]string,
 	include_gen:       u64,
+	global_defines:    [dynamic]Shader_Define,
+	global_define_gen: u64,
 }
 
 Clear_Options :: struct {
@@ -458,6 +460,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	pool_init(&ctx.fences, allocator)
 	ctx.programs = make([dynamic]Program_Entry, allocator)
 	ctx.shader_includes = make(map[string]string, 8, allocator)
+	ctx.global_defines = make([dynamic]Shader_Define, allocator)
 	ctx.scoped_uniforms = make([dynamic]Uniform_Binding, allocator)
 	ctx.scoped_ubos = make([dynamic]UBO_Binding, allocator)
 	ctx.scoped_attribs = make([dynamic]Attribute_Desc, allocator)
@@ -773,6 +776,11 @@ destroy :: proc(ctx: ^Context) {
 		delete(v, ctx.allocator)
 	}
 	delete(ctx.shader_includes)
+	for d in ctx.global_defines {
+		delete(d.name, ctx.allocator)
+		delete(d.value, ctx.allocator)
+	}
+	delete(ctx.global_defines)
 	free_limit_strings(ctx)
 	clear_error(ctx)
 

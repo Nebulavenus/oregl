@@ -2723,3 +2723,291 @@ test_render2d_retrospective_additions_mock :: proc(t: ^testing.T) {
 	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(1))
 	testing.expect_value(t, ctx.stats.draw_calls, u64(3))
 }
+
+@(test)
+test_shader_qol_line_mapping_global_defines_watcher_and_ubo_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	src_defs := "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n"
+	defs := [1]oregl.Shader_Define{{name = "USE_TEST", value = "1"}}
+	gl_with_defs := oregl.prepare_shader_source(src_defs, .OpenGL, ctx.allocator, defs[:])
+	defer delete(gl_with_defs, ctx.allocator)
+	testing.expect(t, strings.contains(gl_with_defs, "#define USE_TEST 1\n#line 2 0\n"))
+	testing.expect(t, !strings.contains(gl_with_defs, "precision highp float;"))
+
+	wgl_with_defs := oregl.prepare_shader_source(src_defs, .WebGL2, ctx.allocator, defs[:])
+	defer delete(wgl_with_defs, ctx.allocator)
+	testing.expect(t, strings.contains(wgl_with_defs, "#define USE_TEST 1\n#line 2 0\n"))
+
+	wgl_vless := oregl.prepare_shader_source("out vec4 o;\nvoid main() { o = vec4(1.0); }\n", .WebGL2, ctx.allocator)
+	defer delete(wgl_vless, ctx.allocator)
+	testing.expect(t, strings.contains(wgl_vless, "#line 1 0\n"))
+
+	inc_err_src := "vec4 helper() {\n    return bad_sym;\n}\n"
+	frag_inc_src := "#version 300 es\nprecision highp float;\n#include \"inc_err.glsl\"\nout vec4 o;\nvoid main() { o = helper(); }\n"
+	testing.expect(t, oregl.shader_register_include(ctx, "inc_err.glsl", inc_err_src))
+	defer oregl.shader_unregister_include(ctx, "inc_err.glsl")
+
+	ms.fail_next_compile = true
+	ms.fail_next_compile_stage = .Fragment
+	ms.mock_compile_error_log = "ERROR: 1:2: 'bad_sym' : undeclared identifier"
+	_, angle_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = oregl.GPGPU_FULLSCREEN_VERT,
+		frag  = frag_inc_src,
+		count = 3,
+		label = "my_pass",
+	})
+	testing.expect(t, !angle_ok)
+	testing.expect(t, strings.contains(ctx.last_error, "[my_pass]"))
+	testing.expect(t, strings.contains(ctx.last_error, "inc_err.glsl:2"))
+	testing.expect(t, strings.contains(ctx.last_error, "2 |     return bad_sym;"))
+
+	ms.fail_next_compile = true
+	ms.fail_next_compile_stage = .Fragment
+	ms.mock_compile_error_log = "1(2) : error C1008: undefined variable \"bad_sym\""
+	_, nv_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = oregl.GPGPU_FULLSCREEN_VERT,
+		frag  = frag_inc_src,
+		count = 3,
+		label = "nv_pass",
+	})
+	testing.expect(t, !nv_ok)
+	testing.expect(t, strings.contains(ctx.last_error, "[nv_pass]"))
+	testing.expect(t, strings.contains(ctx.last_error, "inc_err.glsl:2"))
+	testing.expect(t, strings.contains(ctx.last_error, "2 |     return bad_sym;"))
+	ms.mock_compile_error_log = ""
+
+	testing.expect(t, !oregl.shader_set_global_define(ctx, "", "1"))
+	testing.expect(t, !oregl.shader_set_global_define(ctx, "BAD NAME", "1"))
+	testing.expect(t, oregl.shader_set_global_define(ctx, "QUALITY", "1"))
+	testing.expect(t, oregl.shader_set_global_define(ctx, "USE_BLOOM", "1"))
+
+	gd_cmd1, gd_ok1 := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		label = "gd_cmd1",
+	})
+	testing.expect(t, gd_ok1)
+	defer oregl.command_destroy(ctx, gd_cmd1)
+
+	gd_cmd2, gd_ok2 := oregl.command_create(ctx, oregl.Command_Desc{
+		vert    = MOCK_VERT,
+		frag    = MOCK_FRAG,
+		count   = 3,
+		defines = []oregl.Shader_Define{{name = "QUALITY", value = "2"}},
+		label   = "gd_cmd2",
+	})
+	testing.expect(t, gd_ok2)
+	defer oregl.command_destroy(ctx, gd_cmd2)
+	testing.expect_value(t, ctx.stats.program_count, 2)
+
+	testing.expect(t, oregl.shader_set_global_define(ctx, "QUALITY", "3"))
+	r_all, f_all := oregl.shader_reload_all_programs(ctx)
+	testing.expect_value(t, r_all, 2)
+	testing.expect_value(t, f_all, 0)
+
+	testing.expect(t, oregl.shader_set_global_define(ctx, "QUALITY", "4"))
+	ms.fail_next_compile = true
+	r_fail, f_fail := oregl.shader_reload_all_programs(ctx)
+	testing.expect_value(t, r_fail, 1)
+	testing.expect_value(t, f_fail, 1)
+
+	testing.expect(t, oregl.shader_unset_global_define(ctx, "USE_BLOOM"))
+	testing.expect(t, !oregl.shader_unset_global_define(ctx, "USE_BLOOM"))
+	oregl.shader_clear_global_defines(ctx)
+
+	Watch_Log :: struct {
+		events: [dynamic]oregl.Shader_Reload_Kind,
+		oks:    [dynamic]bool,
+		errors: int,
+		labels: int,
+	}
+	wlog := Watch_Log{
+		events = make([dynamic]oregl.Shader_Reload_Kind, ctx.allocator),
+		oks    = make([dynamic]bool, ctx.allocator),
+	}
+	defer delete(wlog.events)
+	defer delete(wlog.oks)
+
+	on_reload := proc(ev: oregl.Shader_Reload_Event, ud: rawptr) {
+		l := cast(^Watch_Log)ud
+		append(&l.events, ev.kind)
+		append(&l.oks, ev.ok)
+		if len(ev.error) > 0 {
+			l.errors += 1
+		}
+		if len(ev.label) > 0 {
+			l.labels += 1
+		}
+	}
+
+	tdir, td_err := os.temp_dir(ctx.allocator)
+	testing.expect(t, td_err == nil)
+	defer delete(tdir, ctx.allocator)
+	sub_dir := fmt.aprintf("%s/oregl_sqol_watch_%d", tdir, time.now()._nsec, allocator = ctx.allocator)
+	defer delete(sub_dir, ctx.allocator)
+	testing.expect(t, os.make_directory(sub_dir) == nil)
+	defer os.remove(sub_dir)
+
+	dir_inc_path := fmt.aprintf("%s/dir_common.glsl", sub_dir, allocator = ctx.allocator)
+	dir_frag_path := fmt.aprintf("%s/dir_pass.frag", sub_dir, allocator = ctx.allocator)
+	defer delete(dir_inc_path, ctx.allocator)
+	defer delete(dir_frag_path, ctx.allocator)
+	defer os.remove(dir_inc_path)
+	defer os.remove(dir_frag_path)
+
+	dir_inc_v1 := "vec4 dir_tint() { return vec4(1.0); }\n"
+	dir_frag_v1 := "#version 300 es\nprecision highp float;\n#include \"dir_common.glsl\"\nout vec4 o;\nvoid main() { o = dir_tint(); }\n"
+	testing.expect(t, os.write_entire_file_from_string(dir_inc_path, dir_inc_v1) == nil)
+	testing.expect(t, os.write_entire_file_from_string(dir_frag_path, dir_frag_v1) == nil)
+
+	w := oregl.shader_watcher_init(ctx, 0.1)
+	defer oregl.shader_watcher_destroy(&w)
+	oregl.shader_watcher_set_base_dir(&w, sub_dir)
+	oregl.shader_watcher_set_callback(&w, on_reload, &wlog)
+	inc_watched := oregl.shader_watcher_watch_includes_dir(&w, "", ".glsl", true)
+	testing.expect_value(t, inc_watched, 1)
+	defer oregl.shader_unregister_include(ctx, "dir_common.glsl")
+
+	wcp, wcp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = dir_frag_v1,
+		label = "dir_compute",
+	})
+	testing.expect(t, wcp_ok)
+	defer oregl.compute_pass_destroy(ctx, &wcp)
+
+	batch_watched := oregl.shader_watcher_watch_batch(&w, {
+		{compute_pass = wcp, frag_path = "dir_pass.frag"},
+	})
+	testing.expect_value(t, batch_watched, 1)
+
+	dir_inc_v2 := "vec4 dir_tint() { return vec4(0.5); }\n"
+	testing.expect(t, os.write_entire_file_from_string(dir_inc_path, dir_inc_v2) == nil)
+	mt1 := time.time_add(time.now(), 2 * time.Second)
+	testing.expect(t, os.chtimes(dir_inc_path, mt1, mt1) == nil)
+	wr1, wf1 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, wr1, 1)
+	testing.expect_value(t, wf1, 0)
+	testing.expect(t, len(wlog.events) >= 2)
+	testing.expect_value(t, wlog.events[0], oregl.Shader_Reload_Kind.Include)
+	testing.expect_value(t, wlog.events[1], oregl.Shader_Reload_Kind.Compute_Pass)
+	testing.expect(t, wlog.labels >= 1)
+
+	dir_frag_v2 := "#version 300 es\nprecision highp float;\n#include \"dir_common.glsl\"\nout vec4 o;\nvoid main() { o = dir_tint() * 0.2; }\n"
+	testing.expect(t, os.write_entire_file_from_string(dir_frag_path, dir_frag_v2) == nil)
+	mt2 := time.time_add(time.now(), 4 * time.Second)
+	testing.expect(t, os.chtimes(dir_frag_path, mt2, mt2) == nil)
+	ms.fail_next_compile = true
+	wr2, wf2 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, wr2, 0)
+	testing.expect_value(t, wf2, 1)
+	testing.expect_value(t, wlog.errors, 1)
+
+	Good_Nested :: struct {
+		color: [4]f32,
+	}
+	Good_UBO :: struct {
+		pos:    [3]f32,
+		radius: f32,
+		proj:   matrix[4, 4]f32,
+		items:  [2][4]f32,
+		nested: Good_Nested,
+		raw:    u32,
+		_pad:   [3]u32 `oregl:"pad"`,
+	}
+	rep_good := oregl.ubo_verify_std140_struct(Good_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_good)
+	testing.expect(t, rep_good.ok)
+	testing.expect_value(t, rep_good.odin_size, size_of(Good_UBO))
+	testing.expect_value(t, rep_good.std140_size, size_of(Good_UBO))
+
+	Bad_Vec3_UBO :: struct {
+		scalar: f32,
+		v:      [3]f32,
+	}
+	rep_vec3 := oregl.ubo_verify_std140_struct(Bad_Vec3_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_vec3)
+	testing.expect(t, !rep_vec3.ok)
+	testing.expect(t, len(rep_vec3.issues) >= 1)
+	testing.expect_value(t, rep_vec3.issues[0].kind, oregl.UBO_Layout_Issue_Kind.Field_Offset_Mismatch)
+	testing.expect_value(t, rep_vec3.issues[0].expected_offset, 16)
+	testing.expect_value(t, rep_vec3.issues[0].actual_offset, 4)
+
+	Bad_Arr_UBO :: struct {
+		weights: [8]f32,
+	}
+	rep_arr := oregl.ubo_verify_std140_struct(Bad_Arr_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_arr)
+	testing.expect(t, !rep_arr.ok)
+	has_arr_issue := false
+	for iss in rep_arr.issues {
+		if iss.kind == .Array_Element_Stride_Mismatch {
+			has_arr_issue = true
+		}
+	}
+	testing.expect(t, has_arr_issue)
+
+	Bad_Type_UBO :: struct {
+		flag:  bool,
+		other: [3]f32 `oregl:"pad"`,
+	}
+	rep_type := oregl.ubo_verify_std140_struct(Bad_Type_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_type)
+	testing.expect(t, !rep_type.ok)
+	testing.expect_value(t, rep_type.issues[0].kind, oregl.UBO_Layout_Issue_Kind.Unsupported_Field_Type)
+
+	Bad_Mat2_UBO :: struct {
+		m: matrix[2, 2]f32,
+	}
+	rep_mat := oregl.ubo_verify_std140_struct(Bad_Mat2_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_mat)
+	testing.expect(t, !rep_mat.ok)
+	has_mat_issue := false
+	for iss in rep_mat.issues {
+		if iss.kind == .Matrix_Column_Stride_Mismatch {
+			has_mat_issue = true
+		}
+	}
+	testing.expect(t, has_mat_issue)
+
+	Simple_UBO :: struct {
+		a: [4]f32,
+		b: [4]f32,
+	}
+	oregl.mock_set_ubo_block_size(ctx, "TestBlock", 32)
+	oregl.mock_register_ubo_member(ctx, "TestBlock", "a", 0)
+	oregl.mock_register_ubo_member(ctx, "TestBlock", "b", 16)
+	rep_gpu_ok := oregl.command_verify_ubo_layout(ctx, gd_cmd1, "TestBlock", Simple_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_gpu_ok)
+	testing.expect(t, rep_gpu_ok.ok)
+	testing.expect_value(t, rep_gpu_ok.gpu_members_found, 2)
+
+	oregl.mock_clear_ubo_members(ctx)
+	oregl.mock_register_ubo_member(ctx, "TestBlock", "a", 0)
+	oregl.mock_register_ubo_member(ctx, "TestBlock", "b", 32)
+	rep_gpu_bad := oregl.command_verify_ubo_layout(ctx, gd_cmd1, "TestBlock", Simple_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_gpu_bad)
+	testing.expect(t, !rep_gpu_bad.ok)
+	has_gpu_off := false
+	for iss in rep_gpu_bad.issues {
+		if iss.kind == .GPU_Member_Offset_Mismatch && iss.expected_offset == 32 && iss.actual_offset == 16 {
+			has_gpu_off = true
+		}
+	}
+	testing.expect(t, has_gpu_off)
+
+	rep_missing := oregl.command_verify_ubo_layout(ctx, gd_cmd1, "missing_block", Simple_UBO, ctx.allocator)
+	defer oregl.ubo_layout_report_destroy(&rep_missing)
+	testing.expect(t, !rep_missing.ok)
+	testing.expect_value(t, rep_missing.issues[0].kind, oregl.UBO_Layout_Issue_Kind.Block_Not_Found)
+}

@@ -225,6 +225,36 @@ Shader_Define :: struct {
 	value: string,
 }
 
+Shader_Reload_Kind :: enum {
+	Include,
+	Command,
+	Compute_Pass,
+	Scatter_Pass,
+	Transform_Feedback,
+}
+
+Shader_Reload_Event :: struct {
+	kind:  Shader_Reload_Kind,
+	name:  string,
+	path:  string,
+	label: string,
+	ok:    bool,
+	error: string,
+}
+
+Shader_Reload_Callback :: #type proc(event: Shader_Reload_Event, user_data: rawptr)
+
+Shader_Watch_Entry :: struct {
+	include_name: string,
+	path:         string,
+	command:      Command_Handle,
+	compute_pass: Compute_Pass,
+	scatter_pass: Scatter_Pass,
+	tf:           ^TF_Ping_Pong,
+	vert_path:    string,
+	frag_path:    string,
+}
+
 Attrib_Location_Binding :: struct {
 	name:     string,
 	location: u32,

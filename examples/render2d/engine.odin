@@ -1,5 +1,6 @@
 package render2d
 
+import "core:fmt"
 import "core:math"
 import oregl "../../oregl"
 
@@ -89,6 +90,13 @@ create_fbo_rt :: proc(
 		color_mipmap = mipmap,
 		label        = label,
 	})
+}
+
+@(private="file")
+render2d_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) {
+	if !ev.ok {
+		fmt.eprintfln("[render2d] shader reload failed (%v %s %s): %s", ev.kind, ev.label, ev.path, ev.error)
+	}
 }
 
 engine_clear_state_textures :: proc(eng: ^Engine) {
@@ -510,27 +518,33 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 
 	eng.watcher = oregl.shader_watcher_init(ctx, 0.25)
 	oregl.shader_watcher_set_base_dir(&eng.watcher, "examples/render2d/shaders")
-	_ = oregl.shader_watcher_watch_include(&eng.watcher, "render2d_common.glsl", "render2d_common.glsl")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.fluid_vel_pass, "fluid_velocity.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.fluid_project_pass, "fluid_project.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.fluid_den_pass, "fluid_density.frag")
-	_ = oregl.shader_watcher_watch_command(&eng.watcher, eng.sprite_mrt_cmd, "sprite_mrt.vert", "sprite_mrt.frag")
-	_ = oregl.shader_watcher_watch_command(&eng.watcher, eng.water_mask_cmd, "water_mask.vert", "water_mask.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.shadow_prep_pass, "shadow_prep.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.jfa_seed_pass, "jfa_seed.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.jfa_step_pass, "jfa_step.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.jfa_sdf_pass, "jfa_sdf.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.rc_scene_pass, "rc_scene.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.rc_cascade_pass, "rc_cascade.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.rc_resolve_pass, "rc_resolve.frag")
-	_ = oregl.shader_watcher_watch_command(&eng.watcher, eng.light_quad_cmd, "light_quad.vert", "light_quad.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.lighting_resolve_pass, "lighting_resolve.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.composite_pass, "composite.frag")
-	_ = oregl.shader_watcher_watch_command(&eng.watcher, eng.water_pool_cmd, "water_pool.vert", "water_pool.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.bloom_extract_pass, "bloom_extract.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.bloom_blur_pass, "bloom_blur.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.bloom_combine_pass, "bloom_combine.frag")
-	_ = oregl.shader_watcher_watch_compute_pass(&eng.watcher, eng.present_crt_pass, "present_crt.frag")
+	oregl.shader_watcher_set_callback(&eng.watcher, render2d_on_shader_reload)
+	_ = oregl.shader_watcher_watch_includes_dir(&eng.watcher)
+	_ = oregl.shader_watcher_watch_batch(&eng.watcher, {
+		{compute_pass = eng.fluid_vel_pass, frag_path = "fluid_velocity.frag"},
+		{compute_pass = eng.fluid_project_pass, frag_path = "fluid_project.frag"},
+		{compute_pass = eng.fluid_den_pass, frag_path = "fluid_density.frag"},
+		{command = eng.sprite_mrt_cmd, vert_path = "sprite_mrt.vert", frag_path = "sprite_mrt.frag"},
+		{command = eng.water_mask_cmd, vert_path = "water_mask.vert", frag_path = "water_mask.frag"},
+		{compute_pass = eng.shadow_prep_pass, frag_path = "shadow_prep.frag"},
+		{compute_pass = eng.jfa_seed_pass, frag_path = "jfa_seed.frag"},
+		{compute_pass = eng.jfa_step_pass, frag_path = "jfa_step.frag"},
+		{compute_pass = eng.jfa_sdf_pass, frag_path = "jfa_sdf.frag"},
+		{compute_pass = eng.rc_scene_pass, frag_path = "rc_scene.frag"},
+		{compute_pass = eng.rc_cascade_pass, frag_path = "rc_cascade.frag"},
+		{compute_pass = eng.rc_resolve_pass, frag_path = "rc_resolve.frag"},
+		{command = eng.light_quad_cmd, vert_path = "light_quad.vert", frag_path = "light_quad.frag"},
+		{compute_pass = eng.lighting_resolve_pass, frag_path = "lighting_resolve.frag"},
+		{compute_pass = eng.composite_pass, frag_path = "composite.frag"},
+		{command = eng.water_pool_cmd, vert_path = "water_pool.vert", frag_path = "water_pool.frag"},
+		{compute_pass = eng.bloom_extract_pass, frag_path = "bloom_extract.frag"},
+		{compute_pass = eng.bloom_blur_pass, frag_path = "bloom_blur.frag"},
+		{compute_pass = eng.bloom_combine_pass, frag_path = "bloom_combine.frag"},
+		{compute_pass = eng.present_crt_pass, frag_path = "present_crt.frag"},
+	})
+
+	ubo_rep := oregl.compute_pass_verify_ubo_layout(ctx, eng.fluid_vel_pass, "FluidImpulsesBlock", Fluid_Impulses_UBO)
+	oregl.ubo_layout_report_destroy(&ubo_rep)
 
 	engine_clear_state_textures(eng)
 	return eng, true

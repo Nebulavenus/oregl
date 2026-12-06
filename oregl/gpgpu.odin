@@ -873,7 +873,7 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 	}
 
 	buf_count := is_separate ? len(desc.separate_strides) : 1
-	prog_idx, pok := program_acquire(ctx, desc.vert, GPGPU_DUMMY_FRAG, desc.varyings, desc.mode)
+	prog_idx, pok := program_acquire(ctx, desc.vert, GPGPU_DUMMY_FRAG, desc.varyings, desc.mode, nil, nil, desc.label)
 	if !pok {
 		return {}, false
 	}
@@ -1177,7 +1177,7 @@ tf_ping_pong_reload_shader :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: strin
 		delete(varyings, ctx.allocator)
 	}
 
-	new_prog_idx, pok := program_acquire(ctx, eff_vert, GPGPU_DUMMY_FRAG, varyings, tf.mode)
+	new_prog_idx, pok := program_acquire(ctx, eff_vert, GPGPU_DUMMY_FRAG, varyings, tf.mode, nil, nil, tf.label)
 	if !pok {
 		return false
 	}
