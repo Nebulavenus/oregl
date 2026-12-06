@@ -88,6 +88,7 @@ Ping_Pong_Desc :: struct {
 	formats:     []Texture_Format,
 	filter:      Filter_Mode,
 	wrap:        Wrap_Mode,
+	label:       string,
 }
 
 Ping_Pong :: struct {
@@ -139,6 +140,7 @@ TF_Ping_Pong_Desc :: struct {
 	mode:                  Transform_Feedback_Mode,
 	separate_strides:      []int,
 	separate_initial_data: [][]byte,
+	label:                 string,
 }
 
 TF_Ping_Pong :: struct {
@@ -154,6 +156,7 @@ TF_Ping_Pong :: struct {
 	mode:             Transform_Feedback_Mode,
 	vert_src:         string,
 	attributes:       []Attribute_Desc,
+	label:            string,
 }
 
 Ping_Pong_3D_Desc :: struct {
@@ -164,6 +167,7 @@ Ping_Pong_3D_Desc :: struct {
 	format: Texture_Format,
 	filter: Filter_Mode,
 	wrap:   Wrap_Mode,
+	label:  string,
 }
 
 Ping_Pong_3D :: struct {
@@ -254,6 +258,7 @@ ping_pong_create :: proc(ctx: ^Context, desc: Ping_Pong_Desc) -> (Ping_Pong, boo
 		color_wrap    = desc.wrap,
 		depth         = false,
 		stencil       = false,
+		label         = desc.label,
 	}
 
 	fb0, ok0 := framebuffer_create(ctx, fb_desc)
@@ -443,6 +448,14 @@ compute_pass_destroy :: proc(ctx: ^Context, pass: ^Compute_Pass) {
 	}
 	command_destroy(ctx, pass.cmd)
 	pass.cmd = {}
+}
+
+compute_pass_is_valid :: proc(ctx: ^Context, pass: Compute_Pass) -> bool {
+	return command_is_valid(ctx, pass.cmd)
+}
+
+compute_pass_stats :: proc(ctx: ^Context, pass: Compute_Pass) -> Command_Stats {
+	return command_stats(ctx, pass.cmd)
 }
 
 compute_pass_reload_shader :: proc(
@@ -876,6 +889,8 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 		vert_src       = strings.clone(desc.vert, ctx.allocator),
 		attributes     = clone_attributes(ctx, desc.attributes),
 	}
+	replace_label(ctx, &tf.label, desc.label)
+	apply_object_label(ctx, GL_PROGRAM, ctx.programs[prog_idx].gl_id, tf.label)
 
 	failed := false
 	for side in 0 ..< 2 {
@@ -897,6 +912,7 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 				usage  = .Dynamic_Copy,
 				size   = total_bytes,
 				data   = init_bytes,
+				label  = desc.label,
 			})
 			if !bok {
 				failed = true
@@ -937,6 +953,7 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 				attributes = attrs,
 				primitive  = .Points,
 				count      = desc.element_count,
+				label      = desc.label,
 			})
 			if !vok {
 				failed = true
@@ -1082,6 +1099,30 @@ tf_ping_pong_read_vao :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle {
 	return tf.vaos[tf.current]
 }
 
+tf_ping_pong_upload :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, data: []byte, byte_offset: uintptr = 0) -> bool {
+	if tf == nil || tf.buffer_count <= 0 {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_upload called with invalid TF_Ping_Pong")
+		return false
+	}
+	return buffer_subdata(ctx, tf.buffers[tf.current], data, byte_offset)
+}
+
+tf_ping_pong_upload_slice :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, data: []$T, byte_offset: uintptr = 0) -> bool {
+	return tf_ping_pong_upload(ctx, tf, slice.to_bytes(data), byte_offset)
+}
+
+tf_ping_pong_upload_at :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, data: []byte, byte_offset: uintptr = 0) -> bool {
+	if tf == nil || slot < 0 || slot >= tf.buffer_count {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_upload_at invalid TF_Ping_Pong or slot out of range")
+		return false
+	}
+	return buffer_subdata(ctx, tf.separate_buffers[tf.current][slot], data, byte_offset)
+}
+
+tf_ping_pong_upload_at_slice :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, data: []$T, byte_offset: uintptr = 0) -> bool {
+	return tf_ping_pong_upload_at(ctx, tf, slot, slice.to_bytes(data), byte_offset)
+}
+
 tf_ping_pong_readback :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool {
 	if tf == nil {
 		report_misuse(ctx, .GPGPU, "tf_ping_pong_readback called with nil TF_Ping_Pong")
@@ -1202,6 +1243,7 @@ tf_ping_pong_reload_shader :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: strin
 	}
 
 	tf.program_idx = new_prog_idx
+	apply_object_label(ctx, GL_PROGRAM, ctx.programs[new_prog_idx].gl_id, tf.label)
 	program_release(ctx, old_prog_idx)
 	if len(vert) > 0 {
 		new_vert := strings.clone(vert, ctx.allocator)
@@ -1234,6 +1276,7 @@ tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 		delete(tf.vert_src, ctx.allocator)
 	}
 	free_attributes(ctx, tf.attributes)
+	replace_label(ctx, &tf.label, "")
 	tf^ = {}
 }
 
@@ -1279,6 +1322,7 @@ ping_pong_3d_create :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pon
 			wrap_s     = desc.wrap,
 			wrap_t     = desc.wrap,
 			wrap_r     = desc.wrap,
+			label      = desc.label,
 		})
 		if !tok {
 			failed = true
@@ -1295,6 +1339,7 @@ ping_pong_3d_create :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pon
 				width  = w,
 				height = h,
 				colors = atts[:],
+				label  = desc.label,
 			})
 			if !fok {
 				failed = true
@@ -2004,6 +2049,14 @@ scatter_pass_destroy :: proc(ctx: ^Context, pass: ^Scatter_Pass) {
 		command_destroy(ctx, pass.cmd)
 	}
 	pass^ = {}
+}
+
+scatter_pass_is_valid :: proc(ctx: ^Context, pass: Scatter_Pass) -> bool {
+	return command_is_valid(ctx, pass.cmd)
+}
+
+scatter_pass_stats :: proc(ctx: ^Context, pass: Scatter_Pass) -> Command_Stats {
+	return command_stats(ctx, pass.cmd)
 }
 
 prefix_scan_create :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Prefix_Scan, bool) {

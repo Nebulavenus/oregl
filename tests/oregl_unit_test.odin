@@ -2476,6 +2476,7 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = mrt_fb, clear_colors = cc_too_many[:]}))
 	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = mrt_fb, resolve_fbo = res_fb, resolve_attachment = 2}))
 	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = mrt_fb, resolve_fbo = res_fb, resolve_attachment = -1}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = mrt_fb, state = oregl.State_Overrides{framebuffer = res_fb}}))
 
 	blits_before := ms.blit_calls
 	clears_before := ms.clear_calls
@@ -2507,23 +2508,30 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, cpok)
 	defer oregl.compute_pass_destroy(ctx, &cp)
+	testing.expect(t, oregl.compute_pass_is_valid(ctx, cp))
+	testing.expect(t, !oregl.compute_pass_is_valid(ctx, {}))
 	testing.expect(t, oregl.compute_pass_present(ctx, cp))
+	testing.expect_value(t, oregl.compute_pass_stats(ctx, cp).draw_count, u64(1))
 	testing.expect(t, oregl.compute_pass_reload_shader(ctx, cp, MOCK_FRAG))
 
-	pp, ppok := oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{width = 4, height = 4, formats = []oregl.Texture_Format{.RGBA32F, .RGBA32F}})
+	pp, ppok := oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{width = 4, height = 4, formats = []oregl.Texture_Format{.RGBA32F, .RGBA32F}, label = "w2_pp"})
 	testing.expect(t, ppok)
 	defer oregl.ping_pong_destroy(ctx, &pp)
 	testing.expect(t, oregl.compute_pass_step_mrt(ctx, cp, &pp, []string{"u_a", "u_b"}, sampler = smp_h))
 	pp_out: [16][4]f32
 	testing.expect(t, oregl.ping_pong_readback_slice(ctx, &pp, pp_out[:], 0))
 
-	pp3, pp3ok := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{width = 2, height = 2, depth = 2, format = .RGBA32F})
+	pp3, pp3ok := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{width = 2, height = 2, depth = 2, format = .RGBA32F, label = "w2_pp3"})
 	testing.expect(t, pp3ok)
 	defer oregl.ping_pong_3d_destroy(ctx, &pp3)
 	vol_in: [8][4]f32
 	vol_layer: [4][4]f32
 	testing.expect(t, oregl.ping_pong_3d_upload_slice(ctx, &pp3, vol_in[:]))
 	testing.expect(t, oregl.ping_pong_3d_readback_layer_slice(ctx, &pp3, 0, vol_layer[:]))
+
+	cube_fb, cube_ok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{radius = 8, color_format = .RGBA8, depth = true, label = "w2_cube"})
+	testing.expect(t, cube_ok)
+	defer oregl.framebuffer_cube_destroy(ctx, cube_fb)
 
 	arb, arbok := oregl.async_readback_create(ctx, 1, 1, .RGBA32F)
 	testing.expect(t, arbok)
@@ -2536,15 +2544,19 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 	testing.expect(t, oregl.async_readback_read_slice(ctx, &arb, arb_px[:]))
 
 	tf_s, tfsok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
-		vert            = "#version 300 es\nin float a_v; out float v_o; void main() { v_o = a_v; }\n",
-		varyings        = []string{"v_o"},
-		mode            = .Separate,
-		element_count   = 4,
+		vert             = "#version 300 es\nin float a_v; out float v_o; void main() { v_o = a_v; }\n",
+		varyings         = []string{"v_o"},
+		mode             = .Separate,
+		element_count    = 4,
 		separate_strides = []int{4},
-		attributes      = []oregl.Attribute_Desc{{name = "a_v", size = 1, stride = 4}},
+		attributes       = []oregl.Attribute_Desc{{name = "a_v", size = 1, stride = 4}},
+		label            = "w2_tf_s",
 	})
 	testing.expect(t, tfsok)
 	defer oregl.tf_ping_pong_destroy(ctx, &tf_s)
+	tf_seed := [4]f32{1, 2, 3, 4}
+	testing.expect(t, oregl.tf_ping_pong_upload_slice(ctx, &tf_s, tf_seed[:]))
+	testing.expect(t, oregl.tf_ping_pong_upload_at_slice(ctx, &tf_s, 0, tf_seed[:]))
 	tf_buf_out: [4]f32
 	testing.expect(t, oregl.tf_ping_pong_readback_at_slice(ctx, &tf_s, 0, tf_buf_out[:]))
 
@@ -2556,6 +2568,9 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, spok)
 	defer oregl.scatter_pass_destroy(ctx, &sp)
+	testing.expect(t, oregl.scatter_pass_is_valid(ctx, sp))
+	testing.expect(t, !oregl.scatter_pass_is_valid(ctx, {}))
+	testing.expect_value(t, oregl.scatter_pass_stats(ctx, sp).draw_count, u64(0))
 	testing.expect(t, oregl.scatter_pass_reload_shader(ctx, sp, MOCK_VERT))
 
 	tdir, td_err := os.temp_dir(ctx.allocator)
@@ -2577,6 +2592,11 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 	rw, fw := oregl.shader_watcher_poll(&w, 0.2)
 	testing.expect_value(t, rw, 1)
 	testing.expect_value(t, fw, 0)
+
+	restore_labels_before := ms.label_calls
+	oregl.notify_context_lost(ctx)
+	oregl.notify_context_restored(ctx)
+	testing.expect(t, ms.label_calls >= restore_labels_before + 9)
 
 	testing.expect_value(t, ms.double_delete_count, 0)
 }

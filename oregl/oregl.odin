@@ -1687,10 +1687,21 @@ clear_color_attachment_u32 :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle),
 
 @(private="package")
 apply_object_label :: proc(ctx: ^Context, identifier: GL_Enum, id: u32, label: string) {
-	if ctx == nil || id == 0 || len(label) == 0 || ctx.backend.object_label == nil {
+	if ctx == nil || ctx.context_lost || id == 0 || len(label) == 0 || ctx.backend.object_label == nil {
 		return
 	}
 	ctx.backend.object_label(&ctx.backend, identifier, id, label)
+}
+
+@(private="package")
+replace_label :: proc(ctx: ^Context, dst: ^string, new_label: string) {
+	if len(dst^) > 0 {
+		delete(dst^, ctx.allocator)
+		dst^ = ""
+	}
+	if len(new_label) > 0 {
+		dst^ = strings.clone(new_label, ctx.allocator)
+	}
 }
 
 @(private="package")

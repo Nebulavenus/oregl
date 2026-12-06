@@ -2,7 +2,6 @@ package showcase
 
 import "core:math"
 import "core:math/linalg"
-import "core:slice"
 import "../../oregl"
 
 S5_GRID :: 256
@@ -156,7 +155,7 @@ scene5_apply_preset :: proc(sc: ^Showcase, preset: i32) {
 
 scene5_reset :: proc(sc: ^Showcase) {
 	ctx := sc.ctx
-	if sc.s5.pass_seed.cmd.id == 0 {
+	if !oregl.compute_pass_is_valid(ctx, sc.s5.pass_seed) {
 		return
 	}
 	u := [1]oregl.Uniform_Binding{
@@ -422,7 +421,7 @@ void main() {
 `
 
 scene6_reset :: proc(sc: ^Showcase) {
-	if sc.s6.pass_step.cmd.id == 0 {
+	if !oregl.compute_pass_is_valid(sc.ctx, sc.s6.pass_step) {
 		return
 	}
 	eu := [5]oregl.Uniform_Binding{
@@ -644,24 +643,25 @@ scene7_init :: proc(sc: ^Showcase) -> bool {
 	}
 
 	sep_strides := [2]int{size_of([4]f32), size_of([4]f32)}
-	sep_init := [2][]byte{slice.to_bytes(init_pos), slice.to_bytes(init_vel)}
 
 	ok: bool
 	sc.s7.tf, ok = oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
-		vert                  = S7_TF_VERT,
-		varyings              = {"v_pos_life", "v_vel_seed"},
-		attributes            = {
+		vert             = S7_TF_VERT,
+		varyings         = {"v_pos_life", "v_vel_seed"},
+		attributes       = {
 			{location = 0, size = 4, stride = size_of([4]f32), offset = 0},
 			{location = 1, size = 4, stride = size_of([4]f32), offset = 0},
 		},
-		element_count         = S7_MAX_PARTICLES,
-		mode                  = .Separate,
-		separate_strides      = sep_strides[:],
-		separate_initial_data = sep_init[:],
+		element_count    = S7_MAX_PARTICLES,
+		mode             = .Separate,
+		separate_strides = sep_strides[:],
+		label            = "s7_particles_tf",
 	})
 	if !ok {
 		return false
 	}
+	_ = oregl.tf_ping_pong_upload_at_slice(ctx, &sc.s7.tf, 0, init_pos)
+	_ = oregl.tf_ping_pong_upload_at_slice(ctx, &sc.s7.tf, 1, init_vel)
 
 	sc.s7.cmd_draw, ok = oregl.command_create(ctx, oregl.Command_Desc{
 		vert      = S7_DRAW_VERT,
@@ -966,12 +966,13 @@ scene8_init :: proc(sc: ^Showcase) -> bool {
 		attributes     = {{location = 0, size = 4, stride = size_of([4]f32), offset = 0}},
 		element_count  = S8_AGENTS,
 		element_stride = size_of([4]f32),
-		initial_data   = slice.to_bytes(init_agents),
 		mode           = .Interleaved,
+		label          = "s8_agents_tf",
 	})
 	if !ok {
 		return false
 	}
+	_ = oregl.tf_ping_pong_upload_slice(ctx, &sc.s8.agents_tf, init_agents)
 
 	sc.s8.deposit_fb, ok = oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
 		width        = S8_GRID,

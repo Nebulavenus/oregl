@@ -28,6 +28,7 @@ Texture_Resource :: struct {
 	ref_count:      int,
 	user_destroyed: bool,
 	bytes:          int,
+	label:          string,
 }
 
 Texture_Desc :: struct {
@@ -67,6 +68,7 @@ Sampler_Resource :: struct {
 	compare_func: Compare_Func,
 	min_lod:      Maybe(f32),
 	max_lod:      Maybe(f32),
+	label:        string,
 }
 
 Sampler_Desc :: struct {
@@ -803,7 +805,8 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 	}
 
 	b.bind_texture(b, gl_target, 0)
-	apply_object_label(ctx, GL_TEXTURE, gl_id, desc.label)
+	replace_label(ctx, &res.label, desc.label)
+	apply_object_label(ctx, GL_TEXTURE, gl_id, res.label)
 
 	h_tex := Texture_Handle(pool_alloc(&ctx.textures, res))
 	ctx.stats.texture_count += 1
@@ -1356,6 +1359,10 @@ texture_update :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc
 	}
 
 	b.bind_texture(b, gl_target, 0)
+	if len(desc.label) > 0 {
+		replace_label(ctx, &res.label, desc.label)
+		apply_object_label(ctx, GL_TEXTURE, res.gl_id, res.label)
+	}
 	comp_bytes := len(desc.data)
 	if info.is_compressed && res.target == .Tex_Cube {
 		comp_bytes = 0
@@ -1504,6 +1511,7 @@ texture_destroy_immediate :: proc(ctx: ^Context, handle: Texture_Handle) {
 		ctx.backend.delete_texture(&ctx.backend, res.gl_id)
 	}
 	free_texture_cpu_data(ctx, &res)
+	replace_label(ctx, &res.label, "")
 	ctx.stats.texture_count -= 1
 	ctx.stats.texture_bytes -= res.bytes
 }
@@ -1581,7 +1589,8 @@ sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bo
 		max_lod      = desc.max_lod,
 	}
 	apply_sampler_params(ctx, gl_id, &res)
-	apply_object_label(ctx, GL_SAMPLER, gl_id, desc.label)
+	replace_label(ctx, &res.label, desc.label)
+	apply_object_label(ctx, GL_SAMPLER, gl_id, res.label)
 	h := Sampler_Handle(pool_alloc(&ctx.samplers, res))
 	ctx.stats.sampler_count += 1
 	return h, true
@@ -1608,6 +1617,12 @@ sampler_update :: proc(ctx: ^Context, handle: Sampler_Handle, desc: Sampler_Desc
 	res.max_lod = desc.max_lod
 	if !ctx.context_lost && res.gl_id != 0 {
 		apply_sampler_params(ctx, res.gl_id, res)
+		if len(desc.label) > 0 {
+			replace_label(ctx, &res.label, desc.label)
+			apply_object_label(ctx, GL_SAMPLER, res.gl_id, res.label)
+		}
+	} else if len(desc.label) > 0 {
+		replace_label(ctx, &res.label, desc.label)
 	}
 	return true
 }
@@ -1628,6 +1643,7 @@ sampler_destroy :: proc(ctx: ^Context, handle: Sampler_Handle) {
 		}
 		ctx.backend.delete_sampler(&ctx.backend, res.gl_id)
 	}
+	replace_label(ctx, &res.label, "")
 	ctx.stats.sampler_count -= 1
 }
 
@@ -1759,6 +1775,7 @@ restore_textures_and_samplers :: proc(ctx: ^Context) {
 		}
 		apply_texture_params(ctx, gl_target, t.target, t)
 		b.bind_texture(b, gl_target, 0)
+		apply_object_label(ctx, GL_TEXTURE, gl_id, t.label)
 	}
 
 	for &slot in ctx.samplers.slots {
@@ -1772,5 +1789,6 @@ restore_textures_and_samplers :: proc(ctx: ^Context) {
 			continue
 		}
 		apply_sampler_params(ctx, gl_id, s)
+		apply_object_label(ctx, GL_SAMPLER, gl_id, s.label)
 	}
 }

@@ -7,7 +7,8 @@
 ```
 oregl/
 ├── oregl/                     # Core library (`package oregl`)
-│   ├── types.odin             # Generational handles, enums, formats, descriptors
+│   ├── types.odin             # Public generational handles, enums, formats, descriptors
+│   ├── gl_internal.odin       # Package-private GL constants and enum/format mappers
 │   ├── pool.odin              # Generational slot pool for O(1) safe handle storage
 │   ├── backend.odin           # GL_Backend vtable interface and backend selection
 │   ├── backend_webgl2.odin    # #+build js — WebGL2 backend (vendor:wasm/WebGL)

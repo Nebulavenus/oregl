@@ -2370,6 +2370,10 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 		report_misuse(ctx, .Lifecycle, "pass_begin stack overflow")
 		return false
 	}
+	if desc.state.framebuffer != nil {
+		report_misuse(ctx, .Framebuffer, "pass_begin state.framebuffer cannot be set; use Pass_Desc.framebuffer")
+		return false
+	}
 	fb_res: ^Framebuffer_Resource
 	if desc.framebuffer.id != 0 {
 		ok: bool

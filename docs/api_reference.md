@@ -254,6 +254,8 @@ ping_pong_destroy        :: proc(ctx: ^Context, pp: ^Ping_Pong)
 
 // Compute Pass
 compute_pass_create        :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_Pass, bool)
+compute_pass_is_valid      :: proc(ctx: ^Context, pass: Compute_Pass) -> bool
+compute_pass_stats         :: proc(ctx: ^Context, pass: Compute_Pass) -> Command_Stats
 compute_pass_reload_shader :: proc(ctx: ^Context, pass: Compute_Pass, frag: string = "", defines: []Shader_Define = nil, replace_defines: bool = false) -> bool
 compute_pass_dispatch      :: proc(ctx: ^Context, pass: Compute_Pass, dst_fbo: Framebuffer_Handle, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
 compute_pass_present       :: proc(ctx: ^Context, pass: Compute_Pass, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, viewport: Maybe(Viewport_State) = nil) -> bool
@@ -286,7 +288,11 @@ tf_ping_pong_create         :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (
 tf_ping_pong_step           :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, count: i32 = -1) -> bool
 tf_ping_pong_read_buffer    :: proc(tf: ^TF_Ping_Pong) -> Buffer_Handle
 tf_ping_pong_read_buffer_at :: proc(tf: ^TF_Ping_Pong, slot: int) -> Buffer_Handle
-tf_ping_pong_read_vao       :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle
+tf_ping_pong_read_vao          :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle
+tf_ping_pong_upload            :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, data: []byte, byte_offset: uintptr = 0) -> bool
+tf_ping_pong_upload_slice      :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, data: []$T, byte_offset: uintptr = 0) -> bool
+tf_ping_pong_upload_at         :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, data: []byte, byte_offset: uintptr = 0) -> bool
+tf_ping_pong_upload_at_slice   :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, data: []$T, byte_offset: uintptr = 0) -> bool
 tf_ping_pong_readback          :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool
 tf_ping_pong_readback_slice    :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []$T) -> bool
 tf_ping_pong_readback_at       :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool
@@ -308,6 +314,8 @@ async_readback_destroy     :: proc(ctx: ^Context, rb: ^Async_Readback)
 
 // Scatter Pass & Parallel Prefix Scan (oregl/gpgpu.odin)
 scatter_pass_create        :: proc(ctx: ^Context, desc: Scatter_Pass_Desc) -> (Scatter_Pass, bool)
+scatter_pass_is_valid      :: proc(ctx: ^Context, pass: Scatter_Pass) -> bool
+scatter_pass_stats         :: proc(ctx: ^Context, pass: Scatter_Pass) -> Command_Stats
 scatter_pass_reload_shader :: proc(ctx: ^Context, pass: Scatter_Pass, vert: string = "", frag: string = "", defines: []Shader_Define = nil, replace_defines: bool = false) -> bool
 scatter_pass_dispatch      :: proc(ctx: ^Context, pass: Scatter_Pass, dst_fbo: Framebuffer_Handle, point_count: i32, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, vao: Maybe(VAO_Handle) = nil, clear_first: bool = true, clear_color: Maybe([4]f32) = nil) -> bool
 scatter_pass_destroy       :: proc(ctx: ^Context, pass: ^Scatter_Pass)

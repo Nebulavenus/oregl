@@ -1,7 +1,6 @@
 package demo_shared
 
 import "core:math"
-import "core:slice"
 import "../../oregl"
 
 GRID_SIZE      :: 128
@@ -138,13 +137,14 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 		attributes     = tf_attrs[:],
 		element_count  = PARTICLE_COUNT,
 		element_stride = size_of(Particle),
-		initial_data   = slice.to_bytes(init_particles),
 		mode           = .Interleaved,
+		label          = "demo_particles_tf",
 	})
 	if !ok {
 		demo_destroy(&d)
 		return {}, false
 	}
+	_ = oregl.tf_ping_pong_upload_slice(ctx, &d.particles, init_particles)
 
 	quad_verts := [6][2]f32{
 		{-1, -1}, {1, -1}, {1, 1},

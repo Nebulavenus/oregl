@@ -9,6 +9,7 @@ Buffer_Resource :: struct {
 	size:       int,
 	persistent: bool,
 	cpu_data:   []byte,
+	label:      string,
 }
 
 Buffer_Desc :: struct {
@@ -29,6 +30,7 @@ Elements_Resource :: struct {
 	size:       int,
 	persistent: bool,
 	cpu_data:   []byte,
+	label:      string,
 }
 
 Elements_Desc :: struct {
@@ -111,6 +113,7 @@ buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool)
 		persistent = desc.persistent,
 		cpu_data   = cpu_copy,
 	}
+	replace_label(ctx, &res.label, desc.label)
 	h := Buffer_Handle(pool_alloc(&ctx.buffers, res))
 	ctx.stats.buffer_count += 1
 	ctx.stats.buffer_bytes += byte_size
@@ -358,6 +361,7 @@ buffer_destroy :: proc(ctx: ^Context, handle: Buffer_Handle) {
 	if len(res.cpu_data) > 0 {
 		delete(res.cpu_data, ctx.allocator)
 	}
+	replace_label(ctx, &res.label, "")
 	ctx.stats.buffer_count -= 1
 	ctx.stats.buffer_bytes -= res.size
 }
@@ -425,6 +429,7 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 		persistent = desc.persistent,
 		cpu_data   = cpu_copy,
 	}
+	replace_label(ctx, &res.label, desc.label)
 	h := Elements_Handle(pool_alloc(&ctx.elements, res))
 	ctx.stats.elements_count += 1
 	ctx.stats.buffer_bytes += byte_size
@@ -642,6 +647,7 @@ elements_destroy :: proc(ctx: ^Context, handle: Elements_Handle) {
 	if len(res.cpu_data) > 0 {
 		delete(res.cpu_data, ctx.allocator)
 	}
+	replace_label(ctx, &res.label, "")
 	ctx.stats.elements_count -= 1
 	ctx.stats.buffer_bytes -= res.size
 }
@@ -816,6 +822,7 @@ restore_buffers_and_elements :: proc(ctx: ^Context) {
 		data_ptr := (buf.persistent && len(buf.cpu_data) > 0) ? raw_data(buf.cpu_data) : nil
 		b.buffer_data(b, gl_target, buf.size, data_ptr, gl_usage)
 		b.bind_buffer(b, gl_target, 0)
+		apply_object_label(ctx, GL_BUFFER, gl_id, buf.label)
 	}
 
 	for &slot in ctx.elements.slots {
@@ -833,5 +840,6 @@ restore_buffers_and_elements :: proc(ctx: ^Context) {
 		data_ptr := (el.persistent && len(el.cpu_data) > 0) ? raw_data(el.cpu_data) : nil
 		b.buffer_data(b, GL_ELEMENT_ARRAY_BUFFER, el.size, data_ptr, buffer_usage_to_gl(el.usage))
 		b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+		apply_object_label(ctx, GL_BUFFER, gl_id, el.label)
 	}
 }

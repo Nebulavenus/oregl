@@ -9,6 +9,7 @@ Renderbuffer_Resource :: struct {
 	ref_count:      int,
 	user_destroyed: bool,
 	bytes:          int,
+	label:          string,
 }
 
 Renderbuffer_Desc :: struct {
@@ -67,6 +68,7 @@ Framebuffer_Resource :: struct {
 	has_depth:       bool,
 	has_stencil:     bool,
 	samples:         i32,
+	label:           string,
 }
 
 @(private="package")
@@ -194,6 +196,7 @@ renderbuffer_create :: proc(ctx: ^Context, desc: Renderbuffer_Desc) -> (Renderbu
 		ref_count = 1,
 		bytes     = int(desc.width) * int(desc.height) * int(info.bytes_per_pixel) * int(max(desc.samples, 1)),
 	}
+	replace_label(ctx, &res.label, desc.label)
 	handle := Renderbuffer_Handle(pool_alloc(&ctx.renderbuffers, res))
 	ctx.stats.renderbuffer_count += 1
 	ctx.stats.renderbuffer_bytes += res.bytes
@@ -243,6 +246,10 @@ renderbuffer_update :: proc(ctx: ^Context, handle: Renderbuffer_Handle, desc: Re
 	res.height = h
 	res.samples = desc.samples
 	res.bytes = new_bytes
+	if len(desc.label) > 0 {
+		replace_label(ctx, &res.label, desc.label)
+		apply_object_label(ctx, GL_RENDERBUFFER, res.gl_id, res.label)
+	}
 	return true
 }
 
@@ -305,6 +312,7 @@ renderbuffer_destroy_immediate :: proc(ctx: ^Context, handle: Renderbuffer_Handl
 	if !ctx.context_lost && res.gl_id != 0 {
 		ctx.backend.delete_renderbuffer(&ctx.backend, res.gl_id)
 	}
+	replace_label(ctx, &res.label, "")
 	ctx.stats.renderbuffer_count -= 1
 	ctx.stats.renderbuffer_bytes -= res.bytes
 }
@@ -803,7 +811,8 @@ build_framebuffer_resource :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Fr
 	}
 
 	res.samples = expected_samples > 0 ? expected_samples : 0
-	apply_object_label(ctx, GL_FRAMEBUFFER, gl_id, desc.label)
+	replace_label(ctx, &res.label, desc.label)
+	apply_object_label(ctx, GL_FRAMEBUFFER, gl_id, res.label)
 	return res, true
 }
 
@@ -833,6 +842,13 @@ framebuffer_update :: proc(ctx: ^Context, fb: Framebuffer_Handle, desc: Framebuf
 	}
 
 	old := res^
+	if len(new_res.label) == 0 && len(old.label) > 0 {
+		new_res.label = old.label
+		old.label = ""
+		apply_object_label(ctx, GL_FRAMEBUFFER, new_res.gl_id, new_res.label)
+	} else {
+		replace_label(ctx, &old.label, "")
+	}
 	res^ = new_res
 
 	for i in 0 ..< old.color_count {
@@ -1065,6 +1081,7 @@ framebuffer_destroy :: proc(ctx: ^Context, fb: Framebuffer_Handle) {
 	if !ctx.context_lost && res.gl_id != 0 {
 		ctx.backend.delete_framebuffer(&ctx.backend, res.gl_id)
 	}
+	replace_label(ctx, &res.label, "")
 	ctx.stats.framebuffer_count -= 1
 }
 
@@ -1077,6 +1094,7 @@ Framebuffer_Cube_Desc :: struct {
 	depth:         bool,
 	stencil:       bool,
 	depth_format:  Texture_Format,
+	label:         string,
 }
 
 Framebuffer_Cube_Resource :: struct {
@@ -1134,6 +1152,7 @@ framebuffer_cube_create :: proc(ctx: ^Context, desc: Framebuffer_Cube_Desc) -> (
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
 			wrap_r     = .Clamp_To_Edge,
+			label      = desc.label,
 		})
 		if !tok {
 			failed = true
@@ -1151,6 +1170,7 @@ framebuffer_cube_create :: proc(ctx: ^Context, desc: Framebuffer_Cube_Desc) -> (
 				format = dfmt,
 				width  = radius,
 				height = radius,
+				label  = desc.label,
 			})
 			if !rok {
 				failed = true
@@ -1174,6 +1194,7 @@ framebuffer_cube_create :: proc(ctx: ^Context, desc: Framebuffer_Cube_Desc) -> (
 				height  = radius,
 				colors  = atts[:count],
 				stencil = desc.stencil,
+				label   = desc.label,
 			}
 			if res.depth_rb.id != 0 {
 				fb_desc.depth_attachment = Framebuffer_Attachment{renderbuffer = res.depth_rb}
@@ -1331,6 +1352,7 @@ framebuffer_cube_update :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, de
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
 			wrap_r     = .Clamp_To_Edge,
+			label      = desc.label,
 		})
 		if !tok {
 			failed = true
@@ -1348,6 +1370,7 @@ framebuffer_cube_update :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, de
 				format = dfmt,
 				width  = radius,
 				height = radius,
+				label  = desc.label,
 			})
 			if !rok {
 				failed = true
@@ -1371,6 +1394,7 @@ framebuffer_cube_update :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, de
 				height  = radius,
 				colors  = atts[:count],
 				stencil = desc.stencil,
+				label   = desc.label,
 			}
 			if new_depth_rb.id != 0 {
 				fb_desc.depth_attachment = Framebuffer_Attachment{renderbuffer = new_depth_rb}
@@ -1522,6 +1546,7 @@ restore_renderbuffers :: proc(ctx: ^Context) {
 				b.renderbuffer_storage(b, info.internal_format, rb.width, rb.height)
 			}
 			b.bind_renderbuffer(b, 0)
+			apply_object_label(ctx, GL_RENDERBUFFER, gl_id, rb.label)
 		}
 	}
 }
@@ -1570,6 +1595,7 @@ restore_framebuffers :: proc(ctx: ^Context) {
 			none := [1]GL_Enum{GL_NONE}
 			b.draw_buffers(b, none[:], false)
 		}
+		apply_object_label(ctx, GL_FRAMEBUFFER, gl_id, fb.label)
 	}
 	b.bind_framebuffer(b, GL_FRAMEBUFFER, 0)
 }

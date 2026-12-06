@@ -20,6 +20,7 @@ VAO_Resource :: struct {
 	offset:             Maybe(i32),
 	instances:          Maybe(i32),
 	is_internal:        bool,
+	label:              string,
 }
 
 VAO_Desc :: struct {
@@ -470,7 +471,8 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	}
 
 	res.attributes = clone_attributes(ctx, desc.attributes)
-	apply_object_label(ctx, GL_VERTEX_ARRAY, gl_id, desc.label)
+	replace_label(ctx, &res.label, desc.label)
+	apply_object_label(ctx, GL_VERTEX_ARRAY, gl_id, res.label)
 	handle := VAO_Handle(pool_alloc(&ctx.vaos, res))
 	ctx.stats.vao_count += 1
 	return handle, true
@@ -513,6 +515,12 @@ vao_update :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool {
 	res.count = desc.count
 	res.offset = desc.offset
 	res.instances = desc.instances
+	if len(desc.label) > 0 {
+		replace_label(ctx, &res.label, desc.label)
+		if !ctx.context_lost && res.gl_id != 0 {
+			apply_object_label(ctx, GL_VERTEX_ARRAY, res.gl_id, res.label)
+		}
+	}
 	return true
 }
 
@@ -528,6 +536,7 @@ restore_vaos :: proc(ctx: ^Context) {
 		slot.item.bound_ebo_gl = 0
 		slot.item.const_attrib_count = 0
 		if gl_id != 0 {
+			apply_object_label(ctx, GL_VERTEX_ARRAY, gl_id, slot.item.label)
 			if !configure_vao_attributes(
 				ctx,
 				gl_id,
@@ -559,5 +568,6 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle) {
 		ctx.backend.delete_vao(&ctx.backend, res.gl_id)
 	}
 	free_attributes(ctx, res.attributes)
+	replace_label(ctx, &res.label, "")
 	ctx.stats.vao_count -= 1
 }
