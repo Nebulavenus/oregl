@@ -338,11 +338,10 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		}
 	}
 
-	single_stage := (len(desc.vert) > 0) != (len(desc.frag) > 0)
-	saved_vert := single_stage && len(desc.vert) > 0 ? strings.clone(desc.vert, ctx.allocator) : ""
-	saved_frag := single_stage && len(desc.frag) > 0 ? strings.clone(desc.frag, ctx.allocator) : ""
+	saved_vert := len(desc.vert) > 0 ? strings.clone(desc.vert, ctx.allocator) : ""
+	saved_frag := len(desc.frag) > 0 ? strings.clone(desc.frag, ctx.allocator) : ""
 	saved_defs: []Shader_Define
-	if (single_stage || prog_idx < 0) && len(desc.defines) > 0 {
+	if len(desc.defines) > 0 {
 		saved_defs = make([]Shader_Define, len(desc.defines), ctx.allocator)
 		for d, i in desc.defines {
 			saved_defs[i] = Shader_Define{
@@ -352,7 +351,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		}
 	}
 	saved_alocs: []Attrib_Location_Binding
-	if (single_stage || prog_idx < 0) && len(desc.attrib_locations) > 0 {
+	if len(desc.attrib_locations) > 0 {
 		saved_alocs = make([]Attrib_Location_Binding, len(desc.attrib_locations), ctx.allocator)
 		for al, i in desc.attrib_locations {
 			saved_alocs[i] = Attrib_Location_Binding{
@@ -362,7 +361,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		}
 	}
 	saved_varyings: []string
-	if single_stage && len(desc.tf_varyings) > 0 {
+	if len(desc.tf_varyings) > 0 {
 		saved_varyings = make([]string, len(desc.tf_varyings), ctx.allocator)
 		for v, i in desc.tf_varyings {
 			saved_varyings[i] = strings.clone(v, ctx.allocator)
@@ -716,7 +715,9 @@ resolve_command_program :: proc(ctx: ^Context, cmd: ^Command_Resource) -> int {
 		eff_tf_mode := len(cmd.tf_varyings) > 0 ? cmd.tf_mode : Transform_Feedback_Mode.Interleaved
 		if cmd.dynamic_prog_idx >= 0 && cmd.dynamic_prog_idx < len(ctx.programs) {
 			cur := &ctx.programs[cmd.dynamic_prog_idx]
-			if cur.alive && cur.gl_id != 0 && cur.vert_src == v_src && cur.frag_src == f_src &&
+			if cur.alive && cur.gl_id != 0 &&
+			   cur.raw_vert_src == v_src && cur.raw_frag_src == f_src &&
+			   (!cur.uses_includes || cur.include_gen == ctx.include_gen) &&
 			   cur.tf_mode == eff_tf_mode &&
 			   defines_equal(cur.defines, eff_defs) &&
 			   attrib_locations_equal(cur.attrib_locations, eff_alocs) &&
@@ -2146,8 +2147,8 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 		pe.ref_count += 1
 		frame.held_prog_idx = cmd.program_idx
 		ctx.scoped_program = cmd.program_idx
-		ctx.scoped_vert_src = pe.vert_src
-		ctx.scoped_frag_src = pe.frag_src
+		ctx.scoped_vert_src = len(cmd.vert_src) > 0 ? cmd.vert_src : pe.raw_vert_src
+		ctx.scoped_frag_src = len(cmd.frag_src) > 0 ? cmd.frag_src : pe.raw_frag_src
 		ctx.scoped_defines = pe.defines
 		ctx.scoped_attrib_locations = pe.attrib_locations
 	} else {
@@ -2341,4 +2342,412 @@ scope_call :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user
 		body(ctx, user_data)
 	}
 	return true
+}
+
+pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
+	if ctx == nil || ctx.context_lost {
+		return false
+	}
+	if ctx.pass_depth >= MAX_PASS_DEPTH {
+		report_misuse(ctx, .Lifecycle, "pass_begin stack overflow")
+		return false
+	}
+	fb_res: ^Framebuffer_Resource
+	if desc.framebuffer.id != 0 {
+		ok: bool
+		fb_res, ok = pool_get(&ctx.framebuffers, Handle(desc.framebuffer))
+		if !ok {
+			report_misuse(ctx, .Framebuffer, "pass_begin called with invalid framebuffer handle")
+			return false
+		}
+	}
+	if desc.resolve_fbo.id != 0 {
+		if _, ok := pool_get(&ctx.framebuffers, Handle(desc.resolve_fbo)); !ok {
+			report_misuse(ctx, .Framebuffer, "pass_begin called with invalid resolve_fbo handle")
+			return false
+		}
+		if desc.resolve_fbo == desc.framebuffer {
+			report_misuse(ctx, .Framebuffer, "pass_begin resolve_fbo must differ from framebuffer")
+			return false
+		}
+	}
+	if (desc.clear_color_i32 != nil || desc.clear_color_u32 != nil) && desc.framebuffer.id == 0 {
+		report_misuse(ctx, .Framebuffer, "pass_begin clear_color_i32/u32 cannot target the default framebuffer")
+		return false
+	}
+	if fb_res != nil {
+		has_signed_int := false
+		has_unsigned_int := false
+		for i in 0 ..< fb_res.color_count {
+			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
+			if has_fmt && texture_format_info(att_fmt).is_integer {
+				if is_signed_int_texture_format(att_fmt) {
+					has_signed_int = true
+				} else {
+					has_unsigned_int = true
+				}
+			}
+		}
+		if desc.clear_color != nil && desc.clear_color_i32 == nil && desc.clear_color_u32 == nil && (has_signed_int || has_unsigned_int) {
+			report_misuse(ctx, .Framebuffer, "pass_begin clear_color (float) cannot clear integer attachments; use clear_color_i32 or clear_color_u32")
+			return false
+		}
+		if desc.clear_color_i32 != nil && !has_signed_int {
+			report_misuse(ctx, .Framebuffer, "pass_begin clear_color_i32 requires at least one signed integer color attachment")
+			return false
+		}
+		if desc.clear_color_u32 != nil && !has_unsigned_int {
+			report_misuse(ctx, .Framebuffer, "pass_begin clear_color_u32 requires at least one unsigned integer color attachment")
+			return false
+		}
+	}
+
+	has_dbg := len(desc.debug_label) > 0
+	if has_dbg {
+		push_debug_group(ctx, desc.debug_label)
+	}
+
+	frame := &ctx.pass_stack[ctx.pass_depth]
+	frame^ = Pass_Frame{
+		prev_state         = ctx.next_state,
+		framebuffer        = desc.framebuffer,
+		resolve_fbo        = desc.resolve_fbo,
+		resolve_filter     = desc.resolve_filter,
+		invalidate_color   = desc.invalidate_color,
+		invalidate_depth   = desc.invalidate_depth,
+		invalidate_stencil = desc.invalidate_stencil,
+		has_debug_group    = has_dbg,
+		entry_scope_depth  = ctx.scope_depth,
+	}
+	ctx.pass_depth += 1
+
+	ov := State_Overrides{
+		framebuffer = desc.framebuffer,
+		viewport    = desc.viewport != nil ? desc.viewport : viewport_full_fb(),
+		scissor     = Scissor_State{enable = false},
+	}
+	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, ov)
+	ctx.state_dirty = true
+
+	if desc.clear_color_i32 != nil || desc.clear_color_u32 != nil {
+		for i in 0 ..< fb_res.color_count {
+			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
+			if !has_fmt {
+				continue
+			}
+			info := texture_format_info(att_fmt)
+			if info.is_integer {
+				if is_signed_int_texture_format(att_fmt) {
+					if ci, has_ci := desc.clear_color_i32.?; has_ci {
+						clear_color_attachment_i32(ctx, desc.framebuffer, i32(i), ci)
+					}
+				} else {
+					if cu, has_cu := desc.clear_color_u32.?; has_cu {
+						clear_color_attachment_u32(ctx, desc.framebuffer, i32(i), cu)
+					}
+				}
+			} else if cf, has_cf := desc.clear_color.?; has_cf {
+				clear_color_attachment_f32(ctx, desc.framebuffer, i32(i), cf)
+			}
+		}
+		if desc.clear_depth != nil || desc.clear_stencil != nil {
+			clear(ctx, Clear_Options{
+				framebuffer = desc.framebuffer,
+				depth       = desc.clear_depth,
+				stencil     = desc.clear_stencil,
+			})
+		}
+	} else if desc.clear_color != nil || desc.clear_depth != nil || desc.clear_stencil != nil {
+		clear(ctx, Clear_Options{
+			framebuffer = desc.framebuffer,
+			color       = desc.clear_color,
+			depth       = desc.clear_depth,
+			stencil     = desc.clear_stencil,
+		})
+	}
+	return true
+}
+
+pass_end :: proc(ctx: ^Context) {
+	if ctx == nil || ctx.pass_depth <= 0 {
+		if ctx != nil {
+			report_misuse(ctx, .Lifecycle, "pass_end called without matching pass_begin")
+		}
+		return
+	}
+	ctx.pass_depth -= 1
+	frame := ctx.pass_stack[ctx.pass_depth]
+
+	if ctx.scope_depth != frame.entry_scope_depth {
+		report_misuse(ctx, .Lifecycle, "pass_end called with unclosed scope_begin frames opened inside pass")
+		for ctx.scope_depth > frame.entry_scope_depth {
+			scope_end(ctx)
+		}
+	}
+
+	if !ctx.context_lost {
+		src_ok := frame.framebuffer.id == 0 || framebuffer_is_valid(ctx, frame.framebuffer)
+		if frame.resolve_fbo.id != 0 && src_ok && framebuffer_is_valid(ctx, frame.resolve_fbo) {
+			sw, sh: i32
+			if frame.framebuffer.id != 0 {
+				sw, sh = framebuffer_dimensions(ctx, frame.framebuffer)
+			} else {
+				sw, sh = ctx.width, ctx.height
+			}
+			dw, dh := framebuffer_dimensions(ctx, frame.resolve_fbo)
+			if sw > 0 && sh > 0 && dw > 0 && dh > 0 {
+				_ = blit_framebuffer(ctx, Blit_Options{
+					src_fbo  = frame.framebuffer,
+					dst_fbo  = frame.resolve_fbo,
+					src_rect = {0, 0, sw, sh},
+					dst_rect = {0, 0, dw, dh},
+					color    = true,
+					filter   = frame.resolve_filter,
+				})
+			}
+		}
+		if frame.framebuffer.id != 0 && src_ok && (frame.invalidate_color || frame.invalidate_depth || frame.invalidate_stencil) {
+			framebuffer_invalidate(ctx, frame.framebuffer, frame.invalidate_color, frame.invalidate_depth, frame.invalidate_stencil)
+		}
+	}
+
+	ctx.next_state = frame.prev_state
+	ctx.state_dirty = true
+
+	if frame.has_debug_group {
+		pop_debug_group(ctx)
+	}
+}
+
+@(private="package")
+invalidate_composed_dynamic_programs :: proc(ctx: ^Context) {
+	for &slot in ctx.commands.slots {
+		if !slot.alive || slot.item.dynamic_prog_idx < 0 {
+			continue
+		}
+		program_release(ctx, slot.item.dynamic_prog_idx)
+		slot.item.dynamic_prog_idx = -1
+	}
+}
+
+command_reload_shader :: proc(
+	ctx: ^Context,
+	handle: Command_Handle,
+	vert: string = "",
+	frag: string = "",
+	defines: []Shader_Define = nil,
+	replace_defines: bool = false,
+) -> bool {
+	if ctx == nil || ctx.context_lost {
+		if ctx != nil {
+			set_error(ctx, "cannot reload shader while context is lost")
+		}
+		return false
+	}
+	cmd, ok := pool_get(&ctx.commands, Handle(handle))
+	if !ok {
+		report_misuse(ctx, .Shader, "command_reload_shader called with invalid Command_Handle")
+		return false
+	}
+
+	eff_vert := len(vert) > 0 ? vert : cmd.vert_src
+	eff_frag := len(frag) > 0 ? frag : cmd.frag_src
+	eff_defs := replace_defines ? defines : cmd.defines
+
+	if len(eff_vert) == 0 && len(eff_frag) == 0 {
+		report_misuse(ctx, .Shader, "command_reload_shader requires at least one vertex or fragment shader source")
+		return false
+	}
+	if !validate_shader_defines(ctx, eff_defs) {
+		return false
+	}
+
+	if len(eff_vert) == 0 || len(eff_frag) == 0 {
+		active_src := len(eff_vert) > 0 ? eff_vert : eff_frag
+		resolved, alloced, inc_ok := resolve_shader_includes(ctx, active_src, ctx.allocator)
+		if !inc_ok {
+			return false
+		}
+		if alloced {
+			delete(resolved, ctx.allocator)
+		}
+		if len(vert) > 0 {
+			new_vert := strings.clone(vert, ctx.allocator)
+			if len(cmd.vert_src) > 0 {
+				delete(cmd.vert_src, ctx.allocator)
+			}
+			cmd.vert_src = new_vert
+		}
+		if len(frag) > 0 {
+			new_frag := strings.clone(frag, ctx.allocator)
+			if len(cmd.frag_src) > 0 {
+				delete(cmd.frag_src, ctx.allocator)
+			}
+			cmd.frag_src = new_frag
+		}
+		if replace_defines {
+			new_defs: []Shader_Define
+			if len(defines) > 0 {
+				new_defs = make([]Shader_Define, len(defines), ctx.allocator)
+				for d, i in defines {
+					new_defs[i] = Shader_Define{
+						name  = strings.clone(d.name, ctx.allocator),
+						value = strings.clone(d.value, ctx.allocator),
+					}
+				}
+			}
+			for d in cmd.defines {
+				delete(d.name, ctx.allocator)
+				delete(d.value, ctx.allocator)
+			}
+			if len(cmd.defines) > 0 {
+				delete(cmd.defines, ctx.allocator)
+			}
+			cmd.defines = new_defs
+		}
+		invalidate_composed_dynamic_programs(ctx)
+		return true
+	}
+
+	new_prog_idx, pok := program_acquire(
+		ctx,
+		eff_vert,
+		eff_frag,
+		cmd.tf_varyings,
+		cmd.tf_mode,
+		eff_defs,
+		cmd.attrib_locations,
+	)
+	if !pok {
+		return false
+	}
+
+	if cmd.internal_vao.id != 0 {
+		if vres, vok := pool_get(&ctx.vaos, Handle(cmd.internal_vao)); vok {
+			old_prog := vres.program_idx
+			if !configure_vao_attributes(
+				ctx,
+				vres.gl_id,
+				new_prog_idx,
+				cmd.attributes,
+				cmd.elements,
+				&vres.bound_ebo_gl,
+				&vres.const_attribs,
+				&vres.const_attrib_count,
+			) {
+				if old_prog >= 0 {
+					_ = configure_vao_attributes(
+						ctx,
+						vres.gl_id,
+						old_prog,
+						cmd.attributes,
+						cmd.elements,
+						&vres.bound_ebo_gl,
+						&vres.const_attribs,
+						&vres.const_attrib_count,
+					)
+				}
+				program_release(ctx, new_prog_idx)
+				return false
+			}
+			vres.program_idx = new_prog_idx
+		}
+	}
+
+	old_prog_idx := cmd.program_idx
+	old_dyn_idx := cmd.dynamic_prog_idx
+	cmd.program_idx = new_prog_idx
+	cmd.dynamic_prog_idx = -1
+
+	if old_prog_idx >= 0 {
+		program_release(ctx, old_prog_idx)
+	}
+	if old_dyn_idx >= 0 {
+		program_release(ctx, old_dyn_idx)
+	}
+
+	if len(vert) > 0 {
+		new_vert := strings.clone(vert, ctx.allocator)
+		if len(cmd.vert_src) > 0 {
+			delete(cmd.vert_src, ctx.allocator)
+		}
+		cmd.vert_src = new_vert
+	}
+	if len(frag) > 0 {
+		new_frag := strings.clone(frag, ctx.allocator)
+		if len(cmd.frag_src) > 0 {
+			delete(cmd.frag_src, ctx.allocator)
+		}
+		cmd.frag_src = new_frag
+	}
+	if replace_defines {
+		new_defs: []Shader_Define
+		if len(defines) > 0 {
+			new_defs = make([]Shader_Define, len(defines), ctx.allocator)
+			for d, i in defines {
+				new_defs[i] = Shader_Define{
+					name  = strings.clone(d.name, ctx.allocator),
+					value = strings.clone(d.value, ctx.allocator),
+				}
+			}
+		}
+		for d in cmd.defines {
+			delete(d.name, ctx.allocator)
+			delete(d.value, ctx.allocator)
+		}
+		if len(cmd.defines) > 0 {
+			delete(cmd.defines, ctx.allocator)
+		}
+		cmd.defines = new_defs
+	}
+
+	if len(cmd.uniforms) > 0 {
+		if len(cmd.uniform_locs) != len(cmd.uniforms) {
+			if len(cmd.uniform_locs) > 0 {
+				delete(cmd.uniform_locs, ctx.allocator)
+			}
+			cmd.uniform_locs = make([]i32, len(cmd.uniforms), ctx.allocator)
+		}
+		for u, i in cmd.uniforms {
+			cmd.uniform_locs[i] = program_uniform_location(ctx, new_prog_idx, u.name)
+		}
+	}
+	if len(cmd.ubos) > 0 {
+		if len(cmd.ubo_indices) != len(cmd.ubos) {
+			if len(cmd.ubo_indices) > 0 {
+				delete(cmd.ubo_indices, ctx.allocator)
+			}
+			cmd.ubo_indices = make([]i32, len(cmd.ubos), ctx.allocator)
+		}
+		for u, i in cmd.ubos {
+			cmd.ubo_indices[i] = program_ubo_index(ctx, new_prog_idx, u.block_name)
+		}
+	}
+
+	return true
+}
+
+shader_reload_all_using_includes :: proc(ctx: ^Context) -> (reloaded: int, failed: int) {
+	if ctx == nil || ctx.context_lost {
+		return 0, 0
+	}
+	for i in 0 ..< len(ctx.commands.slots) {
+		slot := &ctx.commands.slots[i]
+		if !slot.alive {
+			continue
+		}
+		if len(slot.item.vert_src) == 0 && len(slot.item.frag_src) == 0 {
+			continue
+		}
+		if !strings.contains(slot.item.vert_src, "#include") && !strings.contains(slot.item.frag_src, "#include") {
+			continue
+		}
+		h := Command_Handle{id = u32(i + 1), gen = slot.gen}
+		if command_reload_shader(ctx, h) {
+			reloaded += 1
+		} else {
+			failed += 1
+		}
+	}
+	return reloaded, failed
 }

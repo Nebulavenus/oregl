@@ -73,6 +73,18 @@ Scope_Frame :: struct {
 	profile_start_tick:    time.Tick,
 }
 
+Pass_Frame :: struct {
+	prev_state:         Pipeline_State,
+	framebuffer:        Framebuffer_Handle,
+	resolve_fbo:        Framebuffer_Handle,
+	resolve_filter:     Filter_Mode,
+	invalidate_color:   bool,
+	invalidate_depth:   bool,
+	invalidate_stencil: bool,
+	has_debug_group:    bool,
+	entry_scope_depth:  int,
+}
+
 Context :: struct {
 	allocator:       runtime.Allocator,
 	backend:         GL_Backend,
@@ -116,6 +128,8 @@ Context :: struct {
 
 	scope_stack:             [MAX_SCOPE_DEPTH]Scope_Frame,
 	scope_depth:             int,
+	pass_stack:              [MAX_PASS_DEPTH]Pass_Frame,
+	pass_depth:              int,
 	scoped_program:          int,
 	scoped_vert_src:         string,
 	scoped_frag_src:         string,
@@ -146,6 +160,8 @@ Context :: struct {
 	queries:           Pool(Query_Resource),
 	fences:            Pool(Fence_Resource),
 	programs:          [dynamic]Program_Entry,
+	shader_includes:   map[string]string,
+	include_gen:       u64,
 }
 
 Clear_Options :: struct {
@@ -436,6 +452,7 @@ init :: proc(opts: Init_Options = {}, allocator := context.allocator) -> (^Conte
 	pool_init(&ctx.queries, allocator)
 	pool_init(&ctx.fences, allocator)
 	ctx.programs = make([dynamic]Program_Entry, allocator)
+	ctx.shader_includes = make(map[string]string, 8, allocator)
 	ctx.scoped_uniforms = make([dynamic]Uniform_Binding, allocator)
 	ctx.scoped_ubos = make([dynamic]UBO_Binding, allocator)
 	ctx.scoped_attribs = make([dynamic]Attribute_Desc, allocator)
@@ -581,6 +598,13 @@ query_limits :: proc(ctx: ^Context) {
 destroy :: proc(ctx: ^Context) {
 	if ctx == nil {
 		return
+	}
+
+	if ctx.pass_depth > 0 {
+		report_warning(ctx, .Lifecycle, "oregl.destroy called with unclosed pass_begin frames")
+		for ctx.pass_depth > 0 {
+			pass_end(ctx)
+		}
 	}
 
 	if ctx.scope_depth > 0 {
@@ -739,6 +763,11 @@ destroy :: proc(ctx: ^Context) {
 	delete(ctx.scoped_uniforms)
 	delete(ctx.scoped_ubos)
 	delete(ctx.scoped_attribs)
+	for k, v in ctx.shader_includes {
+		delete(k, ctx.allocator)
+		delete(v, ctx.allocator)
+	}
+	delete(ctx.shader_includes)
 	free_limit_strings(ctx)
 	clear_error(ctx)
 

@@ -163,6 +163,7 @@ Showcase :: struct {
 	camera_ubo:    oregl.Buffer_Handle,
 	cam_scope:     oregl.Command_Handle,
 	transient:     oregl.Transient_Buffer,
+	ubo_ring:      oregl.Transient_Buffer,
 	float_fmt:     oregl.Texture_Format,
 	blend_flt_fmt: oregl.Texture_Format,
 
@@ -450,6 +451,15 @@ update_camera_ubo :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [
 	oregl.buffer_subdata(sc.ctx, sc.camera_ubo, slice.bytes_from_ptr(&data, size_of(Camera_UBO_Data)), 0)
 }
 
+CAMERA_UBO_GLSL :: `layout(std140) uniform CameraUBO {
+	mat4 u_view;
+	mat4 u_proj;
+	mat4 u_view_proj;
+	vec4 u_cam_pos;
+	vec4 u_time_res;
+};
+`
+
 showcase_init :: proc(ctx: ^oregl.Context, width, height: i32) -> (^Showcase, bool) {
 	sc := new(Showcase)
 	sc.ctx = ctx
@@ -459,6 +469,11 @@ showcase_init :: proc(ctx: ^oregl.Context, width, height: i32) -> (^Showcase, bo
 	sc.params = default_params()
 	sc.cam = default_camera_for_scene(sc.scene)
 	sc.params.s2_anisotropy = min(f32(8.0), max(f32(1.0), ctx.limits.max_anisotropy))
+
+	if !oregl.shader_register_include(ctx, "camera_ubo.glsl", CAMERA_UBO_GLSL) {
+		free(sc)
+		return nil, false
+	}
 
 	if ctx.limits.color_buffer_float {
 		sc.float_fmt = .RGBA32F
@@ -524,6 +539,12 @@ showcase_init :: proc(ctx: ^oregl.Context, width, height: i32) -> (^Showcase, bo
 		return nil, false
 	}
 
+	sc.ubo_ring, ok = oregl.transient_buffer_create(ctx, 16 * 1024, .Uniform)
+	if !ok {
+		showcase_destroy(sc)
+		return nil, false
+	}
+
 	if !scene0_init(sc) || !scene1_init(sc) || !scene2_init(sc) || !scene3_init(sc) || !scene4_init(sc) {
 		showcase_destroy(sc)
 		return nil, false
@@ -553,6 +574,7 @@ showcase_destroy :: proc(sc: ^Showcase) {
 	scene1_destroy(sc)
 	scene0_destroy(sc)
 
+	oregl.transient_destroy(ctx, &sc.ubo_ring)
 	oregl.transient_destroy(ctx, &sc.transient)
 	if sc.cam_scope.id != 0 {
 		oregl.command_destroy(ctx, sc.cam_scope)
@@ -634,6 +656,8 @@ showcase_trigger_action :: proc(sc: ^Showcase, action_id: i32) {
 		scene7_reset(sc)
 	case 4:
 		scene8_reset(sc)
+	case 5:
+		scene0_toggle_hot_reload(sc)
 	}
 }
 
@@ -660,6 +684,7 @@ showcase_step_and_render :: proc(sc: ^Showcase, raw_dt: f32) {
 
 	oregl.begin_frame(sc.ctx, f64(dt))
 	oregl.transient_reset(sc.ctx, &sc.transient)
+	oregl.transient_reset(sc.ctx, &sc.ubo_ring)
 	draws_start := sc.ctx.stats.draw_calls
 	changes_start := sc.ctx.stats.state_changes
 

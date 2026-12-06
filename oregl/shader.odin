@@ -11,6 +11,10 @@ Program_Entry :: struct {
 	gl_id:                   u32,
 	vert_src:                string,
 	frag_src:                string,
+	raw_vert_src:            string,
+	raw_frag_src:            string,
+	uses_includes:           bool,
+	include_gen:             u64,
 	defines:                 []Shader_Define,
 	attrib_locations:        []Attrib_Location_Binding,
 	tf_varyings:             []string,
@@ -23,6 +27,184 @@ Program_Entry :: struct {
 	warned_missing_ubos:     map[string]bool,
 	attrib_locs:             map[string]i32,
 	ubo_indices:             map[string]i32,
+}
+
+shader_register_include :: proc(ctx: ^Context, name: string, source: string) -> bool {
+	if ctx == nil {
+		return false
+	}
+	if len(name) == 0 {
+		report_misuse(ctx, .Shader, "shader_register_include requires a non-empty name")
+		return false
+	}
+	for i in 0 ..< len(name) {
+		ch := name[i]
+		if ch == '\n' || ch == '\r' || ch == '"' || ch == '<' || ch == '>' {
+			report_misuse(ctx, .Shader, "shader_register_include name contains invalid characters")
+			return false
+		}
+	}
+	if old_val, exists := ctx.shader_includes[name]; exists {
+		delete(old_val, ctx.allocator)
+		ctx.shader_includes[name] = strings.clone(source, ctx.allocator)
+	} else {
+		ctx.shader_includes[strings.clone(name, ctx.allocator)] = strings.clone(source, ctx.allocator)
+	}
+	ctx.include_gen += 1
+	return true
+}
+
+shader_unregister_include :: proc(ctx: ^Context, name: string) {
+	if ctx == nil || len(name) == 0 {
+		return
+	}
+	if name in ctx.shader_includes {
+		key, val := delete_key(&ctx.shader_includes, name)
+		delete(key, ctx.allocator)
+		delete(val, ctx.allocator)
+		ctx.include_gen += 1
+	}
+}
+
+shader_clear_includes :: proc(ctx: ^Context) {
+	if ctx == nil {
+		return
+	}
+	if len(ctx.shader_includes) > 0 {
+		ctx.include_gen += 1
+	}
+	for k, v in ctx.shader_includes {
+		delete(k, ctx.allocator)
+		delete(v, ctx.allocator)
+	}
+	runtime.clear_map(&ctx.shader_includes)
+}
+
+@(private="package")
+update_block_comment_state :: proc(line: string, in_comment: ^bool) {
+	i := 0
+	for i < len(line) {
+		if in_comment^ {
+			if i + 1 < len(line) && line[i] == '*' && line[i + 1] == '/' {
+				in_comment^ = false
+				i += 2
+				continue
+			}
+			i += 1
+		} else {
+			if i + 1 < len(line) && line[i] == '/' && line[i + 1] == '/' {
+				return
+			}
+			if i + 1 < len(line) && line[i] == '/' && line[i + 1] == '*' {
+				in_comment^ = true
+				i += 2
+				continue
+			}
+			i += 1
+		}
+	}
+}
+
+@(private="package")
+parse_include_directive :: proc(line: string) -> (name: string, trailing_out: string, is_include: bool, valid: bool) {
+	lt := strings.trim_left_space(line)
+	if !strings.has_prefix(lt, "#include") {
+		return "", "", false, true
+	}
+	rest := lt[len("#include"):]
+	if len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '"' && rest[0] != '<' {
+		return "", "", false, true
+	}
+	rest = strings.trim_left_space(rest)
+	if len(rest) < 3 {
+		return "", "", true, false
+	}
+	close_ch: byte = 0
+	if rest[0] == '"' {
+		close_ch = '"'
+	} else if rest[0] == '<' {
+		close_ch = '>'
+	} else {
+		return "", "", true, false
+	}
+	end_idx := strings.index_byte(rest[1:], close_ch)
+	if end_idx <= 0 {
+		return "", "", true, false
+	}
+	inc_name := rest[1 : 1 + end_idx]
+	trailing := strings.trim_space(rest[2 + end_idx:])
+	if len(trailing) > 0 && !strings.has_prefix(trailing, "//") && !strings.has_prefix(trailing, "/*") {
+		return "", "", true, false
+	}
+	return inc_name, trailing, true, true
+}
+
+@(private="package")
+expand_shader_includes_rec :: proc(
+	ctx: ^Context,
+	src: string,
+	out: ^strings.Builder,
+	stack: ^[MAX_SHADER_INCLUDE_DEPTH]string,
+	depth: int,
+) -> bool {
+	in_comment := false
+	it := src
+	for line in strings.split_lines_iterator(&it) {
+		if !in_comment {
+			inc_name, trailing, is_inc, valid := parse_include_directive(line)
+			if is_inc {
+				if !valid {
+					report_misuse(ctx, .Shader, "malformed #include directive in shader source")
+					return false
+				}
+				if depth >= MAX_SHADER_INCLUDE_DEPTH {
+					report_misuse(ctx, .Shader, "shader #include nesting exceeded MAX_SHADER_INCLUDE_DEPTH")
+					return false
+				}
+				for s_i in 0 ..< depth {
+					if stack[s_i] == inc_name {
+						buf: [256]byte
+						msg := fmt.bprintf(buf[:], "circular shader #include detected: \"%s\"", inc_name)
+						report_misuse(ctx, .Shader, msg)
+						return false
+					}
+				}
+				inc_src, found := ctx.shader_includes[inc_name]
+				if !found {
+					buf: [256]byte
+					msg := fmt.bprintf(buf[:], "unregistered shader #include: \"%s\"", inc_name)
+					report_misuse(ctx, .Shader, msg)
+					return false
+				}
+				stack[depth] = inc_name
+				if !expand_shader_includes_rec(ctx, inc_src, out, stack, depth + 1) {
+					return false
+				}
+				if len(trailing) > 0 {
+					update_block_comment_state(trailing, &in_comment)
+				}
+				continue
+			}
+		}
+		strings.write_string(out, line)
+		strings.write_byte(out, '\n')
+		update_block_comment_state(line, &in_comment)
+	}
+	return true
+}
+
+@(private="package")
+resolve_shader_includes :: proc(ctx: ^Context, src: string, allocator: runtime.Allocator) -> (resolved: string, allocated: bool, ok: bool) {
+	if !strings.contains(src, "#include") {
+		return src, false, true
+	}
+	b := strings.builder_make(allocator)
+	stack: [MAX_SHADER_INCLUDE_DEPTH]string
+	if !expand_shader_includes_rec(ctx, src, &b, &stack, 0) {
+		strings.builder_destroy(&b)
+		return "", false, false
+	}
+	return strings.to_string(b), true, true
 }
 
 @(private="package")
@@ -371,12 +553,24 @@ program_acquire :: proc(
 	defines: []Shader_Define = nil,
 	attrib_locations: []Attrib_Location_Binding = nil,
 ) -> (int, bool) {
+	eff_vert, v_alloc, v_ok := resolve_shader_includes(ctx, vert_src, ctx.allocator)
+	if !v_ok {
+		return -1, false
+	}
+	defer if v_alloc { delete(eff_vert, ctx.allocator) }
+
+	eff_frag, f_alloc, f_ok := resolve_shader_includes(ctx, frag_src, ctx.allocator)
+	if !f_ok {
+		return -1, false
+	}
+	defer if f_alloc { delete(eff_frag, ctx.allocator) }
+
 	eff_tf_mode := len(tf_varyings) > 0 ? tf_mode : Transform_Feedback_Mode.Interleaved
 	for &entry, idx in ctx.programs {
 		if !entry.alive || entry.gl_id == 0 {
 			continue
 		}
-		if entry.vert_src == vert_src && entry.frag_src == frag_src &&
+		if entry.vert_src == eff_vert && entry.frag_src == eff_frag &&
 		   entry.tf_mode == eff_tf_mode &&
 		   defines_equal(entry.defines, defines) &&
 		   attrib_locations_equal(entry.attrib_locations, attrib_locations) &&
@@ -386,7 +580,7 @@ program_acquire :: proc(
 		}
 	}
 
-	prog, ok := compile_and_link_program(ctx, vert_src, frag_src, defines, tf_varyings, eff_tf_mode, attrib_locations)
+	prog, ok := compile_and_link_program(ctx, eff_vert, eff_frag, defines, tf_varyings, eff_tf_mode, attrib_locations)
 	if !ok {
 		return -1, false
 	}
@@ -425,8 +619,12 @@ program_acquire :: proc(
 		alive                   = true,
 		ref_count               = 1,
 		gl_id                   = prog,
-		vert_src                = strings.clone(vert_src, ctx.allocator),
-		frag_src                = strings.clone(frag_src, ctx.allocator),
+		vert_src                = strings.clone(eff_vert, ctx.allocator),
+		frag_src                = strings.clone(eff_frag, ctx.allocator),
+		raw_vert_src            = strings.clone(vert_src, ctx.allocator),
+		raw_frag_src            = strings.clone(frag_src, ctx.allocator),
+		uses_includes           = v_alloc || f_alloc,
+		include_gen             = ctx.include_gen,
 		defines                 = cloned_defines,
 		attrib_locations        = cloned_alocs,
 		tf_varyings             = cloned_varyings,
@@ -518,6 +716,8 @@ destroy_program_entry :: proc(ctx: ^Context, entry: ^Program_Entry) {
 	}
 	delete(entry.vert_src, ctx.allocator)
 	delete(entry.frag_src, ctx.allocator)
+	delete(entry.raw_vert_src, ctx.allocator)
+	delete(entry.raw_frag_src, ctx.allocator)
 	for d in entry.defines {
 		delete(d.name, ctx.allocator)
 		delete(d.value, ctx.allocator)

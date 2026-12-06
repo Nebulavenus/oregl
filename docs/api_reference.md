@@ -95,11 +95,13 @@ elements_destroy       :: proc(ctx: ^Context, handle: Elements_Handle)
 
 ### Streaming Ring (`Transient_Buffer`)
 ```odin
-transient_buffer_create :: proc(ctx: ^Context, capacity_bytes: int, target: Buffer_Target = .Array) -> (Transient_Buffer, bool)
-transient_alloc         :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []byte, align: int = 16) -> (Buffer_Handle, uintptr, bool)
-transient_alloc_slice   :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []$T, align: int = 16) -> (Buffer_Handle, uintptr, bool)
-transient_reset         :: proc(ctx: ^Context, tb: ^Transient_Buffer)
-transient_destroy       :: proc(ctx: ^Context, tb: ^Transient_Buffer)
+transient_buffer_create   :: proc(ctx: ^Context, capacity_bytes: int, target: Buffer_Target = .Array) -> (Transient_Buffer, bool)
+transient_alloc           :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []byte, align: int = 16) -> (Buffer_Handle, uintptr, bool)
+transient_alloc_slice     :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []$T, align: int = 16) -> (Buffer_Handle, uintptr, bool)
+transient_alloc_ubo       :: proc(ctx: ^Context, tb: ^Transient_Buffer, block_name: string, data: ^$T) -> (UBO_Binding, bool)
+transient_alloc_ubo_bytes :: proc(ctx: ^Context, tb: ^Transient_Buffer, block_name: string, data: []byte) -> (UBO_Binding, bool)
+transient_reset           :: proc(ctx: ^Context, tb: ^Transient_Buffer)
+transient_destroy         :: proc(ctx: ^Context, tb: ^Transient_Buffer)
 ```
 
 ---
@@ -175,22 +177,31 @@ framebuffer_cube_destroy        :: proc(ctx: ^Context, cube: Framebuffer_Cube_Ha
 
 ---
 
-## 6. Commands, Scopes & State (`oregl/command.odin`, `oregl/state.odin`)
+## 6. Commands, Render Passes, Shader Includes & State (`oregl/command.odin`, `oregl/shader.odin`, `oregl/state.odin`)
 
 ```odin
-command_create      :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bool)
-command_destroy     :: proc(ctx: ^Context, handle: Command_Handle)
-command_stats       :: proc(ctx: ^Context, handle: Command_Handle) -> Command_Stats
-command_reset_stats :: proc(ctx: ^Context, handle: Command_Handle)
+command_create                   :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bool)
+command_reload_shader            :: proc(ctx: ^Context, handle: Command_Handle, vert: string = "", frag: string = "", defines: []Shader_Define = nil, replace_defines: bool = false) -> bool
+command_destroy                  :: proc(ctx: ^Context, handle: Command_Handle)
+command_stats                    :: proc(ctx: ^Context, handle: Command_Handle) -> Command_Stats
+command_reset_stats              :: proc(ctx: ^Context, handle: Command_Handle)
 
-draw                :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
-draw_scoped         :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool
-draw_batch          :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool
-draw_batch_count    :: proc(ctx: ^Context, handle: Command_Handle, count: int) -> bool
+shader_register_include          :: proc(ctx: ^Context, name: string, source: string) -> bool
+shader_unregister_include        :: proc(ctx: ^Context, name: string)
+shader_clear_includes            :: proc(ctx: ^Context)
+shader_reload_all_using_includes :: proc(ctx: ^Context) -> (reloaded: int, failed: int)
 
-scope_begin         :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
-scope_end           :: proc(ctx: ^Context)
-scope_call          :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool
+draw                             :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
+draw_scoped                      :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool
+draw_batch                       :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool
+draw_batch_count                 :: proc(ctx: ^Context, handle: Command_Handle, count: int) -> bool
+
+scope_begin                      :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
+scope_end                        :: proc(ctx: ^Context)
+scope_call                       :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool
+
+pass_begin                       :: proc(ctx: ^Context, desc: Pass_Desc) -> bool
+pass_end                         :: proc(ctx: ^Context)
 ```
 
 State builders: `depth_state`, `blend_disabled`, `blend_alpha`, `blend_additive`, `blend_premultiplied`, `cull_state`, `scissor_state`, `viewport_state`, `viewport_full_fb`, `polygon_offset_state`, `sample_state`, `stencil_state`.
@@ -248,6 +259,7 @@ tf_ping_pong_read_buffer_at :: proc(tf: ^TF_Ping_Pong, slot: int) -> Buffer_Hand
 tf_ping_pong_read_vao       :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle
 tf_ping_pong_readback       :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool
 tf_ping_pong_readback_at    :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool
+tf_ping_pong_reload_shader  :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: string = "") -> bool
 tf_ping_pong_destroy        :: proc(ctx: ^Context, tf: ^TF_Ping_Pong)
 
 // Async PBO Readback
@@ -460,6 +472,22 @@ Draw_Args :: struct {
     state:      State_Overrides,
     primitive:  Maybe(Primitive),
     count, offset, instances: Maybe(i32),
+}
+
+Pass_Desc :: struct {
+    framebuffer:        Framebuffer_Handle,
+    viewport:           Maybe(Rect),
+    clear_color:        Maybe([4]f32),
+    clear_color_i32:    Maybe([4]i32),
+    clear_color_u32:    Maybe([4]u32),
+    clear_depth:        Maybe(f32),
+    clear_stencil:      Maybe(i32),
+    resolve_fbo:        Framebuffer_Handle,
+    resolve_filter:     Filter_Mode,
+    invalidate_color:   bool,
+    invalidate_depth:   bool,
+    invalidate_stencil: bool,
+    debug_label:        string,
 }
 ```
 

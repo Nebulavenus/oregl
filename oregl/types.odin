@@ -24,7 +24,9 @@ MAX_TEXTURE_UNITS     :: 32
 MAX_UBO_BINDINGS      :: 16
 MAX_TF_BUFFERS        :: 8
 MAX_VERTEX_ATTRIBS    :: 16
-MAX_SCOPE_DEPTH       :: 32
+MAX_SCOPE_DEPTH          :: 32
+MAX_PASS_DEPTH           :: 16
+MAX_SHADER_INCLUDE_DEPTH :: 16
 
 GL_NO_ERROR                      :: GL_Enum(0)
 GL_INVALID_ENUM                  :: GL_Enum(0x0500)
@@ -1103,6 +1105,22 @@ Active_Uniform_Info :: struct {
 }
 
 Context_Callback :: proc(ctx: ^Context, user_data: rawptr)
+
+Pass_Desc :: struct {
+	framebuffer:        Framebuffer_Handle,
+	viewport:           Maybe(Viewport_State),
+	clear_color:        Maybe([4]f32),
+	clear_color_i32:    Maybe([4]i32),
+	clear_color_u32:    Maybe([4]u32),
+	clear_depth:        Maybe(f32),
+	clear_stencil:      Maybe(i32),
+	resolve_fbo:        Framebuffer_Handle,
+	resolve_filter:     Filter_Mode,
+	invalidate_color:   bool,
+	invalidate_depth:   bool,
+	invalidate_stencil: bool,
+	debug_label:        string,
+}
 
 Init_Options :: struct {
 	backend:               Backend_Kind,

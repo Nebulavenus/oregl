@@ -1877,3 +1877,298 @@ test_reduction_gpu_and_async_readback_context_loss_mock :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, ms.double_delete_count, 0)
 }
+
+@(test)
+test_qol_includes_ubo_pass_and_reload_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	testing.expect(t, !oregl.shader_register_include(ctx, "", "x"))
+	testing.expect(t, !oregl.shader_register_include(ctx, "bad\"name", "x"))
+	testing.expect(t, oregl.shader_register_include(ctx, "leaf.glsl", "vec4 leaf_col() { return vec4(1.0, 0.0, 0.0, 1.0); }"))
+	testing.expect(t, oregl.shader_register_include(ctx, "mid.glsl", "#include \"leaf.glsl\"\nvec4 mid_col() { return leaf_col(); }"))
+
+	frag_with_inc := "#version 300 es\nprecision highp float;\n/*\n#include \"commented_out.glsl\"\n*/\n#include \"mid.glsl\"\nout vec4 o_col;\nvoid main() { o_col = mid_col(); }\n"
+	cmd_inc, ci_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = frag_with_inc,
+		count = 3,
+	})
+	testing.expect(t, ci_ok)
+	defer oregl.command_destroy(ctx, cmd_inc)
+
+	_, miss_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = "#version 300 es\n#include \"does_not_exist.glsl\"\nvoid main() {}\n",
+		count = 3,
+	})
+	testing.expect(t, !miss_ok)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "cyc_a.glsl", "#include \"cyc_b.glsl\""))
+	testing.expect(t, oregl.shader_register_include(ctx, "cyc_b.glsl", "#include \"cyc_a.glsl\""))
+	_, cyc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = "#version 300 es\n#include \"cyc_a.glsl\"\nvoid main() {}\n",
+		count = 3,
+	})
+	testing.expect(t, !cyc_ok)
+	oregl.shader_unregister_include(ctx, "cyc_a.glsl")
+	oregl.shader_unregister_include(ctx, "cyc_b.glsl")
+
+	testing.expect(t, oregl.shader_register_include(ctx, "leaf.glsl", "vec4 leaf_col() { return vec4(0.0, 1.0, 0.0, 1.0); }"))
+	reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
+	testing.expect_value(t, reloaded, 1)
+	testing.expect_value(t, failed, 0)
+
+	progs_before := ctx.stats.program_count
+	ms.fail_next_compile = true
+	testing.expect(t, !oregl.command_reload_shader(ctx, cmd_inc, frag = "#version 300 es\nbroken"))
+	testing.expect_value(t, ctx.stats.program_count, progs_before)
+	testing.expect(t, oregl.draw(ctx, cmd_inc))
+
+	testing.expect(t, oregl.command_reload_shader(ctx, cmd_inc, frag = MOCK_FRAG))
+	testing.expect(t, oregl.draw(ctx, cmd_inc))
+
+	oregl.shader_clear_includes(ctx)
+	oregl.notify_context_lost(ctx)
+	oregl.notify_context_restored(ctx)
+	testing.expect(t, oregl.draw(ctx, cmd_inc))
+
+	ubo_tb, utb_ok := oregl.transient_buffer_create(ctx, 4096, .Uniform)
+	arr_tb, atb_ok := oregl.transient_buffer_create(ctx, 4096, .Array)
+	testing.expect(t, utb_ok && atb_ok)
+	defer oregl.transient_destroy(ctx, &ubo_tb)
+	defer oregl.transient_destroy(ctx, &arr_tb)
+
+	Test_UBO :: struct {
+		a: [4]f32,
+		b: [4]f32,
+	}
+	u_data := Test_UBO{a = {1, 2, 3, 4}, b = {5, 6, 7, 8}}
+	_, bad_target := oregl.transient_alloc_ubo(ctx, &arr_tb, "TestUBO", &u_data)
+	testing.expect(t, !bad_target)
+
+	u1, u1_ok := oregl.transient_alloc_ubo(ctx, &ubo_tb, "TestUBO", &u_data)
+	u2, u2_ok := oregl.transient_alloc_ubo(ctx, &ubo_tb, "TestUBO", &u_data)
+	testing.expect(t, u1_ok && u2_ok)
+	testing.expect_value(t, u1.offset, 0)
+	testing.expect_value(t, u1.size, size_of(Test_UBO))
+	align := max(16, int(ctx.limits.uniform_buffer_offset_alignment))
+	testing.expect(t, u2.offset >= size_of(Test_UBO) && (u2.offset % align) == 0)
+
+	msaa_fb, mfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 32, height = 32, color_format = .RGBA8, samples = 4, depth = true})
+	res_fb, rfb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 32, height = 32, color_format = .RGBA8})
+	testing.expect(t, mfb_ok && rfb_ok)
+	defer oregl.framebuffer_destroy(ctx, res_fb)
+	defer oregl.framebuffer_destroy(ctx, msaa_fb)
+
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = msaa_fb, resolve_fbo = msaa_fb}))
+
+	clears0 := ms.clear_calls
+	blits0 := ms.blit_calls
+	inv0 := ms.invalidate_calls
+	dbg0 := ms.debug_group_pushes
+
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer      = msaa_fb,
+		clear_color      = [4]f32{0.1, 0.2, 0.3, 1.0},
+		clear_depth      = 1.0,
+		resolve_fbo      = res_fb,
+		invalidate_depth = true,
+		debug_label      = "msaa_pass",
+	}))
+	testing.expect(t, oregl.draw(ctx, cmd_inc))
+	oregl.pass_end(ctx)
+
+	testing.expect_value(t, ms.clear_calls, clears0 + 1)
+	testing.expect_value(t, ms.blit_calls, blits0 + 1)
+	testing.expect_value(t, ms.invalidate_calls, inv0 + 1)
+	testing.expect_value(t, ms.debug_group_pushes, dbg0 + 1)
+	testing.expect_value(t, ms.debug_group_depth, 0)
+	testing.expect_value(t, ctx.pass_depth, 0)
+	testing.expect_value(t, ms.double_delete_count, 0)
+}
+
+@(test)
+test_qol_audit_edge_cases_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+	ms := oregl.mock_state(ctx)
+
+	u32_fb, u32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .R32UI,
+		depth        = true,
+	})
+	i32_fb, i32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .R32I,
+	})
+	mrt_fb, mrt_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width         = 16,
+		height        = 16,
+		color_formats = []oregl.Texture_Format{.RGBA8, .R32UI},
+	})
+	testing.expect(t, u32_ok && i32_ok && mrt_ok)
+	defer oregl.framebuffer_destroy(ctx, u32_fb)
+	defer oregl.framebuffer_destroy(ctx, i32_fb)
+	defer oregl.framebuffer_destroy(ctx, mrt_fb)
+
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{clear_color_u32 = [4]u32{1, 0, 0, 0}}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{clear_color_i32 = [4]i32{-1, 0, 0, 0}}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = u32_fb, clear_color = [4]f32{0, 0, 0, 1}}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = u32_fb, clear_color_i32 = [4]i32{1, 0, 0, 0}}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = i32_fb, clear_color_u32 = [4]u32{1, 0, 0, 0}}))
+	testing.expect(t, !oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = mrt_fb, clear_color = [4]f32{0, 0, 0, 1}}))
+	testing.expect_value(t, ctx.pass_depth, 0)
+
+	clears_before := ms.clear_calls
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer     = u32_fb,
+		clear_color_u32 = [4]u32{42, 0, 0, 0},
+		clear_depth     = 1.0,
+	}))
+	oregl.pass_end(ctx)
+	testing.expect(t, ms.clear_calls >= clears_before + 2)
+
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer     = i32_fb,
+		clear_color_i32 = [4]i32{-7, 0, 0, 0},
+	}))
+	oregl.pass_end(ctx)
+
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer     = mrt_fb,
+		clear_color     = [4]f32{0.2, 0.3, 0.4, 1.0},
+		clear_color_u32 = [4]u32{99, 0, 0, 0},
+	}))
+	oregl.pass_end(ctx)
+
+	temp_msaa, tm_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+		samples      = 4,
+		depth        = true,
+	})
+	temp_res, tr_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+	})
+	testing.expect(t, tm_ok && tr_ok)
+	blits_before := ms.blit_calls
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer      = temp_msaa,
+		clear_color      = [4]f32{0, 0, 0, 1},
+		resolve_fbo      = temp_res,
+		invalidate_depth = true,
+	}))
+	oregl.framebuffer_destroy(ctx, temp_res)
+	oregl.pass_end(ctx)
+	testing.expect_value(t, ms.blit_calls, blits_before)
+	testing.expect_value(t, ctx.pass_depth, 0)
+	oregl.framebuffer_destroy(ctx, temp_msaa)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "scope_leaf.glsl", "vec4 leaf_color() { return vec4(1.0, 0.0, 0.0, 1.0); }\n"))
+	defer oregl.shader_clear_includes(ctx)
+
+	trailing_comment_vert := "#version 300 es\n#include \"scope_leaf.glsl\" /* start comment\n#include \"missing_in_trailing_comment.glsl\"\nend comment */\nvoid main() { gl_Position = vec4(0.0); }\n"
+	tc_cmd, tc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = trailing_comment_vert,
+		frag  = "#version 300 es\nprecision mediump float;\nout vec4 o; void main() { o = vec4(1.0); }\n",
+		count = 3,
+	})
+	testing.expect(t, tc_ok)
+	oregl.command_destroy(ctx, tc_cmd)
+
+	scope_vert, sv_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
+	})
+	child_frag, cf_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		frag  = "#version 300 es\nprecision mediump float;\n#include \"scope_leaf.glsl\"\nout vec4 o; void main() { o = leaf_color(); }\n",
+		count = 3,
+	})
+	testing.expect(t, sv_ok && cf_ok)
+	defer oregl.command_destroy(ctx, child_frag)
+	defer oregl.command_destroy(ctx, scope_vert)
+
+	testing.expect(t, oregl.scope_begin(ctx, scope_vert))
+	testing.expect(t, oregl.draw(ctx, child_frag))
+	ids_after_first := ms.next_id
+	live_after_first := ms.live_programs
+	testing.expect(t, oregl.draw(ctx, child_frag))
+	testing.expect_value(t, ms.next_id, ids_after_first)
+	testing.expect_value(t, ms.live_programs, live_after_first)
+	oregl.scope_end(ctx)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "scope_leaf.glsl", "vec4 leaf_color() { return vec4(0.0, 1.0, 0.0, 1.0); }\n"))
+	reloaded_inc, failed_inc := oregl.shader_reload_all_using_includes(ctx)
+	testing.expect_value(t, reloaded_inc, 1)
+	testing.expect_value(t, failed_inc, 0)
+
+	testing.expect(t, oregl.scope_begin(ctx, scope_vert))
+	testing.expect(t, oregl.draw(ctx, child_frag))
+	testing.expect(t, ms.next_id > ids_after_first)
+	ids_after_inc_reload := ms.next_id
+	testing.expect(t, oregl.draw(ctx, child_frag))
+	testing.expect_value(t, ms.next_id, ids_after_inc_reload)
+	oregl.scope_end(ctx)
+
+	testing.expect(t, !oregl.command_reload_shader(ctx, child_frag, frag = "#version 300 es\n#include \"does_not_exist.glsl\"\nvoid main() {}\n"))
+	testing.expect(t, oregl.command_reload_shader(ctx, scope_vert, vert = "#version 300 es\nvoid main() { gl_Position = vec4(0.5); }\n"))
+	testing.expect(t, oregl.scope_begin(ctx, scope_vert))
+	testing.expect(t, oregl.draw(ctx, child_frag))
+	testing.expect(t, ms.next_id > ids_after_inc_reload)
+	oregl.scope_end(ctx)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "tf_inc.glsl", "float tf_delta() { return 1.0; }\n"))
+	tf_vert := "#version 300 es\n#include \"tf_inc.glsl\"\nin float a_val;\nout float v_out;\nvoid main() { v_out = a_val + tf_delta(); }\n"
+	tf, tf_ok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+		vert           = tf_vert,
+		varyings       = []string{"v_out"},
+		mode           = .Interleaved,
+		element_count  = 4,
+		element_stride = 4,
+		attributes     = []oregl.Attribute_Desc{{name = "a_val", size = 1, stride = 4}},
+	})
+	testing.expect(t, tf_ok)
+	defer oregl.tf_ping_pong_destroy(ctx, &tf)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+	old_tf_prog := tf.program_idx
+
+	testing.expect(t, oregl.shader_register_include(ctx, "tf_inc.glsl", "float tf_delta() { return 2.0; }\n"))
+	testing.expect(t, oregl.tf_ping_pong_reload_shader(ctx, &tf))
+	testing.expect(t, tf.program_idx != old_tf_prog)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+
+	prog_before_fail := tf.program_idx
+	ms.fail_next_compile = true
+	testing.expect(t, !oregl.tf_ping_pong_reload_shader(ctx, &tf, "#version 300 es\nbroken"))
+	testing.expect_value(t, tf.program_idx, prog_before_fail)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+
+	ms.attrib_name_map["a_val"] = -1
+	testing.expect(t, !oregl.tf_ping_pong_reload_shader(ctx, &tf, "#version 300 es\nin float a_other; out float v_out; void main() { v_out = a_other; }\n"))
+	testing.expect_value(t, tf.program_idx, prog_before_fail)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+
+	testing.expect_value(t, ms.double_delete_count, 0)
+}

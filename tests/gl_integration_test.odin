@@ -1664,7 +1664,143 @@ void main() {
 	testing.expect(t, oregl.async_readback_read(ctx, &rgpu_rb, slice.to_bytes(rgpu_sum[:])))
 	testing.expect(t, math.abs(rgpu_sum[0] - 360.0) < 0.01)
 
+	oregl.push_debug_group(ctx, "qol_features")
+	testing.expect(t, oregl.shader_register_include(ctx, "qol_tint.glsl", "precision highp float;\nvec4 qol_tint() { return vec4(1.0, 0.0, 0.0, 1.0); }\n"))
+	qol_frag := `#version 300 es
+precision highp float;
+layout(std140) uniform QolUBO {
+	vec4 u_mul;
+};
+#include "qol_tint.glsl"
+out vec4 o_color;
+void main() {
+	o_color = qol_tint() * u_mul;
+}
+`
+	qol_cmd, qol_cok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = oregl.GPGPU_FULLSCREEN_VERT,
+		frag  = qol_frag,
+		count = 3,
+		state = oregl.State_Overrides{
+			depth = oregl.depth_state(false, false, .Always),
+			cull  = oregl.cull_state(false),
+		},
+	})
+	qol_ubo_tb, qol_utb_ok := oregl.transient_buffer_create(ctx, 4096, .Uniform)
+	qol_msaa, qol_mok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+		samples      = min(i32(4), max(i32(0), ctx.limits.max_samples)),
+		depth        = true,
+	})
+	qol_res, qol_rok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+	})
+	testing.expect(t, qol_cok && qol_utb_ok && qol_mok && qol_rok)
+	defer oregl.command_destroy(ctx, qol_cmd)
+	defer oregl.transient_destroy(ctx, &qol_ubo_tb)
+	defer oregl.framebuffer_destroy(ctx, qol_res)
+	defer oregl.framebuffer_destroy(ctx, qol_msaa)
+	defer oregl.shader_unregister_include(ctx, "qol_tint.glsl")
+
+	qol_mul := [4]f32{1.0, 1.0, 1.0, 1.0}
+	qol_ubo, qol_uok := oregl.transient_alloc_ubo(ctx, &qol_ubo_tb, "QolUBO", &qol_mul)
+	testing.expect(t, qol_uok)
+	qol_ubos := [1]oregl.UBO_Binding{qol_ubo}
+	qol_args := oregl.Draw_Args{ubos = qol_ubos[:]}
+
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer      = qol_msaa,
+		clear_color      = [4]f32{0, 0, 0, 1},
+		clear_depth      = 1.0,
+		resolve_fbo      = qol_res,
+		invalidate_depth = true,
+		debug_label      = "qol_msaa_pass",
+	}))
+	testing.expect(t, oregl.draw(ctx, qol_cmd, &qol_args))
+	oregl.pass_end(ctx)
+
+	qol_px: [4]u8
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{x = 8, y = 8, width = 1, height = 1, framebuffer = qol_res, format = .RGBA8}, qol_px[:]))
+	testing.expect(t, qol_px[0] > 240 && qol_px[1] < 15 && qol_px[2] < 15)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "qol_tint.glsl", "precision highp float;\nvec4 qol_tint() { return vec4(0.0, 1.0, 0.0, 1.0); }\n"))
+	qol_reloaded, qol_failed := oregl.shader_reload_all_using_includes(ctx)
+	testing.expect_value(t, qol_reloaded, 1)
+	testing.expect_value(t, qol_failed, 0)
+
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer = qol_msaa,
+		clear_color = [4]f32{0, 0, 0, 1},
+		resolve_fbo = qol_res,
+	}))
+	testing.expect(t, oregl.draw(ctx, qol_cmd, &qol_args))
+	oregl.pass_end(ctx)
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{x = 8, y = 8, width = 1, height = 1, framebuffer = qol_res, format = .RGBA8}, qol_px[:]))
+	testing.expect(t, qol_px[0] < 15 && qol_px[1] > 240 && qol_px[2] < 15)
+
+	testing.expect(t, !oregl.command_reload_shader(ctx, qol_cmd, frag = "#version 300 es\nthis is invalid glsl"))
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer = qol_msaa,
+		clear_color = [4]f32{0, 0, 0, 1},
+		resolve_fbo = qol_res,
+	}))
+	testing.expect(t, oregl.draw(ctx, qol_cmd, &qol_args))
+	oregl.pass_end(ctx)
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{x = 8, y = 8, width = 1, height = 1, framebuffer = qol_res, format = .RGBA8}, qol_px[:]))
+	testing.expect(t, qol_px[0] < 15 && qol_px[1] > 240 && qol_px[2] < 15)
+
+	qol_u32_fb, qol_u32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 8,
+		height       = 8,
+		color_format = .R32UI,
+		depth        = true,
+	})
+	testing.expect(t, qol_u32_ok)
+	defer oregl.framebuffer_destroy(ctx, qol_u32_fb)
+	testing.expect(t, oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer     = qol_u32_fb,
+		clear_color_u32 = [4]u32{77, 0, 0, 0},
+		clear_depth     = 1.0,
+		debug_label     = "qol_r32ui_pass",
+	}))
+	oregl.pass_end(ctx)
+	qol_u32_px: [4]u32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{x = 4, y = 4, width = 1, height = 1, framebuffer = qol_u32_fb, format = .R32UI}, slice.to_bytes(qol_u32_px[:])))
+	testing.expect_value(t, qol_u32_px[0], u32(77))
+
+	tf_init := [4]f32{1, 2, 3, 4}
+	qol_tf, qol_tf_ok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+		vert           = "#version 300 es\nlayout(location = 0) in float a_in;\nout float v_out;\nvoid main() { v_out = a_in + 1.0; }\n",
+		varyings       = []string{"v_out"},
+		mode           = .Interleaved,
+		element_count  = 4,
+		element_stride = size_of(f32),
+		attributes     = []oregl.Attribute_Desc{{location = 0, size = 1, stride = size_of(f32)}},
+		initial_data   = slice.to_bytes(tf_init[:]),
+	})
+	testing.expect(t, qol_tf_ok)
+	defer oregl.tf_ping_pong_destroy(ctx, &qol_tf)
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &qol_tf))
+	tf_out: [4]f32
+	testing.expect(t, oregl.tf_ping_pong_readback(ctx, &qol_tf, slice.to_bytes(tf_out[:])))
+	testing.expect(t, math.abs(tf_out[0] - 2.0) < 0.001 && math.abs(tf_out[3] - 5.0) < 0.001)
+
+	testing.expect(t, oregl.tf_ping_pong_reload_shader(ctx, &qol_tf, "#version 300 es\nlayout(location = 0) in float a_in;\nout float v_out;\nvoid main() { v_out = a_in + 10.0; }\n"))
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &qol_tf))
+	testing.expect(t, oregl.tf_ping_pong_readback(ctx, &qol_tf, slice.to_bytes(tf_out[:])))
+	testing.expect(t, math.abs(tf_out[0] - 12.0) < 0.001 && math.abs(tf_out[3] - 15.0) < 0.001)
+
+	testing.expect(t, !oregl.tf_ping_pong_reload_shader(ctx, &qol_tf, "#version 300 es\nthis is invalid tf glsl"))
+	testing.expect(t, oregl.tf_ping_pong_step(ctx, &qol_tf))
+	testing.expect(t, oregl.tf_ping_pong_readback(ctx, &qol_tf, slice.to_bytes(tf_out[:])))
+	testing.expect(t, math.abs(tf_out[0] - 22.0) < 0.001 && math.abs(tf_out[3] - 25.0) < 0.001)
+
 	oregl.pop_debug_group(ctx)
-	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan"), oregl.GL_NO_ERROR)
+	oregl.pop_debug_group(ctx)
+	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan_qol"), oregl.GL_NO_ERROR)
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

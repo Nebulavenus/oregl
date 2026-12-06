@@ -578,3 +578,48 @@ if st.gpu_samples > 0 {
 }
 oregl.command_reset_stats(ctx, cmd)
 ```
+
+---
+
+## 23. Shader `#include`, `transient_alloc_ubo`, `pass_begin`/`pass_end` & Live Hot-Reload
+
+```odin
+// Register shared GLSL snippets once at startup
+oregl.shader_register_include(ctx, "camera_ubo.glsl", `
+layout(std140) uniform CameraUBO {
+    mat4 u_view_proj;
+    vec4 u_cam_pos;
+};
+`)
+
+// Stream per-pass UBO structs automatically aligned to uniform_buffer_offset_alignment
+ubo_ring, _ := oregl.transient_buffer_create(ctx, 16 * 1024, .Uniform)
+defer oregl.transient_destroy(ctx, &ubo_ring)
+
+oregl.transient_reset(ctx, &ubo_ring)
+mat_ubo, _ := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data)
+
+// Scoped Render Pass with automatic clear, MSAA resolve, and tile-GPU depth invalidate
+if oregl.pass_begin(ctx, oregl.Pass_Desc{
+    framebuffer      = msaa_fb,
+    clear_color      = [4]f32{0.04, 0.05, 0.09, 1.0},
+    clear_depth      = 1.0,
+    resolve_fbo      = resolve_fb,
+    invalidate_depth = true,
+    debug_label      = "MainSceneMSAA",
+}) {
+    ubos := [1]oregl.UBO_Binding{mat_ubo}
+    args := oregl.Draw_Args{ubos = ubos[:]}
+    oregl.draw(ctx, mesh_cmd, &args)
+    oregl.pass_end(ctx)
+}
+
+// Atomic live shader hot-reload (leaves previous shader intact if compilation fails)
+if !oregl.command_reload_shader(ctx, mesh_cmd, frag = updated_frag_src) {
+    fmt.eprintln("Shader reload failed (kept previous shader):", ctx.last_error)
+}
+
+// Or update a shared #include and reload every command using #include
+oregl.shader_register_include(ctx, "camera_ubo.glsl", updated_camera_glsl)
+reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
+```

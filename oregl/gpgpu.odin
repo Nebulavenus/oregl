@@ -1,6 +1,7 @@
 package oregl
 
 import "core:slice"
+import "core:strings"
 
 GPGPU_FULLSCREEN_VERT :: `#version 300 es
 out vec2 v_uv;
@@ -149,6 +150,8 @@ TF_Ping_Pong :: struct {
 	element_count:    i32,
 	element_stride:   int,
 	mode:             Transform_Feedback_Mode,
+	vert_src:         string,
+	attributes:       []Attribute_Desc,
 }
 
 Ping_Pong_3D_Desc :: struct {
@@ -829,6 +832,8 @@ tf_ping_pong_create :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_
 		element_count  = desc.element_count,
 		element_stride = desc.element_stride,
 		mode           = desc.mode,
+		vert_src       = strings.clone(desc.vert, ctx.allocator),
+		attributes     = clone_attributes(ctx, desc.attributes),
 	}
 
 	failed := false
@@ -1052,6 +1057,113 @@ tf_ping_pong_readback_at :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, ds
 	return buffer_read(ctx, tf.separate_buffers[tf.current][slot], dst, 0)
 }
 
+tf_ping_pong_reload_shader :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: string = "") -> bool {
+	if ctx == nil || ctx.context_lost {
+		if ctx != nil {
+			set_error(ctx, "cannot reload transform feedback shader while context is lost")
+		}
+		return false
+	}
+	if tf == nil || !tf.has_program || tf.program_idx < 0 || tf.program_idx >= len(ctx.programs) || !ctx.programs[tf.program_idx].alive {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_reload_shader called with invalid TF_Ping_Pong")
+		return false
+	}
+	eff_vert := len(vert) > 0 ? vert : tf.vert_src
+	if len(eff_vert) == 0 {
+		report_misuse(ctx, .GPGPU, "tf_ping_pong_reload_shader requires a non-empty vertex shader")
+		return false
+	}
+
+	old_prog_idx := tf.program_idx
+	old_entry := &ctx.programs[old_prog_idx]
+	varyings := make([]string, len(old_entry.tf_varyings), ctx.allocator)
+	for v, i in old_entry.tf_varyings {
+		varyings[i] = strings.clone(v, ctx.allocator)
+	}
+	defer {
+		for v in varyings {
+			delete(v, ctx.allocator)
+		}
+		delete(varyings, ctx.allocator)
+	}
+
+	new_prog_idx, pok := program_acquire(ctx, eff_vert, GPGPU_DUMMY_FRAG, varyings, tf.mode)
+	if !pok {
+		return false
+	}
+
+	is_separate := tf.mode == .Separate
+	has_named := false
+	for a in tf.attributes {
+		if len(a.name) > 0 {
+			has_named = true
+			break
+		}
+	}
+	if has_named {
+		resolved_locs := make([]i32, len(tf.attributes), ctx.allocator)
+		defer delete(resolved_locs, ctx.allocator)
+		for a, ai in tf.attributes {
+			if len(a.name) > 0 {
+				loc := program_attrib_location(ctx, new_prog_idx, a.name)
+				if loc < 0 {
+					report_misuse(ctx, .Shader, "transform feedback attribute name not found in reloaded vertex shader")
+					program_release(ctx, new_prog_idx)
+					return false
+				}
+				resolved_locs[ai] = loc
+			} else {
+				resolved_locs[ai] = a.location
+			}
+		}
+
+		attrs := make([]Attribute_Desc, len(tf.attributes), ctx.allocator)
+		defer delete(attrs, ctx.allocator)
+		for side in 0 ..< 2 {
+			for a, ai in tf.attributes {
+				attrs[ai] = a
+				buf_slot := is_separate ? ai : 0
+				attrs[ai].buffer = tf.separate_buffers[side][buf_slot]
+				attrs[ai].location = resolved_locs[ai]
+				attrs[ai].name = ""
+			}
+			if !vao_update(ctx, tf.vaos[side], VAO_Desc{attributes = attrs, primitive = .Points, count = tf.element_count}) {
+				if side > 0 {
+					for a0, ai0 in tf.attributes {
+						attrs[ai0] = a0
+						bs0 := is_separate ? ai0 : 0
+						attrs[ai0].buffer = tf.separate_buffers[0][bs0]
+						if len(a0.name) > 0 {
+							attrs[ai0].location = program_attrib_location(ctx, old_prog_idx, a0.name)
+							attrs[ai0].name = ""
+						}
+					}
+					_ = vao_update(ctx, tf.vaos[0], VAO_Desc{attributes = attrs, primitive = .Points, count = tf.element_count})
+				}
+				program_release(ctx, new_prog_idx)
+				return false
+			}
+		}
+	}
+
+	for side in 0 ..< 2 {
+		if vres, vr_ok := pool_get(&ctx.vaos, Handle(tf.vaos[side])); vr_ok {
+			vres.program_idx = new_prog_idx
+		}
+	}
+
+	tf.program_idx = new_prog_idx
+	program_release(ctx, old_prog_idx)
+	if len(vert) > 0 {
+		new_vert := strings.clone(vert, ctx.allocator)
+		if len(tf.vert_src) > 0 {
+			delete(tf.vert_src, ctx.allocator)
+		}
+		tf.vert_src = new_vert
+	}
+	return true
+}
+
 tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 	if tf == nil {
 		return
@@ -1069,6 +1181,10 @@ tf_ping_pong_destroy :: proc(ctx: ^Context, tf: ^TF_Ping_Pong) {
 	if tf.has_program && tf.program_idx >= 0 {
 		program_release(ctx, tf.program_idx)
 	}
+	if len(tf.vert_src) > 0 {
+		delete(tf.vert_src, ctx.allocator)
+	}
+	free_attributes(ctx, tf.attributes)
 	tf^ = {}
 }
 

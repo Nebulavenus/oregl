@@ -292,7 +292,7 @@
                 "Sharing camera/frame UBOs across passes cleanly via scope_begin / scope_end.",
                 "Depth-sorted translucent VFX (glass, smoke, holograms) using a lightweight frame-local render queue."
             ],
-            apis: ["command_create", "Shader_Define", "scope_begin/end", "draw_scoped", "UBO_Binding", "Transient_Buffer", "draw_batch", "Attribute_Desc.matrix_cols"],
+            apis: ["command_create", "shader_register_include", "command_reload_shader", "scope_begin/end", "draw_scoped", "Transient_Buffer", "draw_batch", "Attribute_Desc.matrix_cols"],
             pipeline: "1. Update CameraUBO once per frame.\n2. Stream N instances into Transient_Buffer (optional back-to-front sort).\n3. scope_begin binds CameraUBO + shared depth/blend defaults.\n4. Draw grid floor + draw_batch(4 corner beacons) + 1 instanced draw call.",
             tryIt: [
                 "Enable Transparent, then toggle Sort Back-to-Front off/on to see classic alpha-sorting artifacts vanish.",
@@ -313,7 +313,7 @@
                 "Screen-space effects (SSAO, SSR, decals, fog) that need normals and depth.",
                 "Tile-based mobile GPUs using framebuffer_invalidate to avoid writing transient depth back to RAM."
             ],
-            apis: ["Framebuffer_Desc.color_formats", "framebuffer_color_texture", "framebuffer_depth_texture", "framebuffer_resize", "framebuffer_invalidate", "Compute_Pass", "draw_batch"],
+            apis: ["pass_begin/end", "transient_alloc_ubo", "Framebuffer_Desc.color_formats", "framebuffer_color_texture", "framebuffer_depth_texture", "framebuffer_resize", "Compute_Pass"],
             pipeline: "1. Geometry Pass -> 3 color attachments (RT0..RT2) + Depth24 texture.\n2. Deferred Lighting Pass -> fullscreen triangle reads RT0..RT2 + Depth.\n3. ACES filmic tonemapping + gamma output.\n4. framebuffer_invalidate(depth) hints tile GPUs to discard depth.",
             tryIt: [
                 "Switch View Mode to G-Buffer 2x2 Split to inspect Albedo, Normals, Depth, and Final Lit simultaneously.",
@@ -502,7 +502,7 @@
                 "4x-8x VRAM savings with hardware-decoded BC1/BC3 (S3TC), ETC2, and ASTC block compression.",
                 "Bulletproof WebGL2 browser recovery after GPU driver resets or tab background eviction."
             ],
-            apis: ["Framebuffer_Desc.samples", "blit_framebuffer", "texture_copy_from_framebuffer", "buffer_copy", "texture_subimage_from_buffer", "BC1_RGBA/ETC2/ASTC_4x4", "notify_context_lost/restored"],
+            apis: ["pass_begin/end", "Framebuffer_Desc.samples", "texture_copy_from_framebuffer", "buffer_copy", "texture_subimage_from_buffer", "BC1_RGBA/ETC2/ASTC_4x4", "notify_context_lost/restored"],
             pipeline: "1. Render rotating spokes into 1x alias_fb AND 4x msaa_fb -> blit_framebuffer resolves msaa_fb -> resolve_fb.\n2. texture_copy_from_framebuffer copies resolve_fb center into green inset.\n3. buffer_copy stages CPU plasma into Pixel_Unpack PBO -> texture_subimage_from_buffer (cyan inset).\n4. Hardware BC1/ETC2/ASTC block-compressed persistent texture (magenta inset).",
             tryIt: [
                 "Slide Split X left/right and Zoom up to 4x to inspect jagged 1x edges vs smooth 4x MSAA resolve!",
@@ -646,6 +646,7 @@
                 s0_transparent: false,
                 s0_sort_alpha: true,
                 s0_cull_mode: 0,
+                s0_hot_reload: () => ex.trigger_action(5),
 
                 s1_view_mode: 0,
                 s1_light_count: 6,
@@ -776,6 +777,7 @@
                     sceneFolder.add(state, "s0_transparent").name("Transparent").onChange((v) => ex.set_param_i32(104, v ? 1 : 0));
                     sceneFolder.add(state, "s0_sort_alpha").name("Sort Back-to-Front").onChange((v) => ex.set_param_i32(105, v ? 1 : 0));
                     sceneFolder.add(state, "s0_cull_mode", { "Back": 0, "Front": 1, "None": 2 }).name("Face Cull").onChange((v) => ex.set_param_i32(106, v));
+                    sceneFolder.add(state, "s0_hot_reload").name("Hot-Reload Shader (Live)");
                 } else if (idx === 1) {
                     sceneFolder.add(state, "s1_view_mode", {
                         "Final Deferred": 0,

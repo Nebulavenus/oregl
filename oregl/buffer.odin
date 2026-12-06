@@ -656,6 +656,54 @@ transient_alloc_slice :: proc(ctx: ^Context, tb: ^Transient_Buffer, data: []$T, 
 	return transient_alloc(ctx, tb, slice.to_bytes(data), align)
 }
 
+transient_alloc_ubo_bytes :: proc(
+	ctx: ^Context,
+	tb: ^Transient_Buffer,
+	block_name: string,
+	data: []byte,
+) -> (UBO_Binding, bool) {
+	if tb == nil || tb.buffer.id == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc_ubo called on uninitialized Transient_Buffer")
+		return {}, false
+	}
+	if tb.target != .Uniform {
+		report_misuse(ctx, .Resource, "transient_alloc_ubo requires a Transient_Buffer created with target = .Uniform")
+		return {}, false
+	}
+	if len(block_name) == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc_ubo requires a non-empty block_name")
+		return {}, false
+	}
+	if len(data) == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc_ubo requires non-empty data")
+		return {}, false
+	}
+	align := max(16, int(ctx.limits.uniform_buffer_offset_alignment))
+	buf, off, ok := transient_alloc(ctx, tb, data, align)
+	if !ok {
+		return {}, false
+	}
+	return UBO_Binding{
+		block_name = block_name,
+		buffer     = buf,
+		offset     = int(off),
+		size       = len(data),
+	}, true
+}
+
+transient_alloc_ubo :: proc(
+	ctx: ^Context,
+	tb: ^Transient_Buffer,
+	block_name: string,
+	data: ^$T,
+) -> (UBO_Binding, bool) {
+	if data == nil || size_of(T) == 0 {
+		report_misuse(ctx, .Resource, "transient_alloc_ubo requires a non-nil pointer to a non-zero-sized struct")
+		return {}, false
+	}
+	return transient_alloc_ubo_bytes(ctx, tb, block_name, slice.bytes_from_ptr(data, size_of(T)))
+}
+
 transient_reset :: proc(ctx: ^Context, tb: ^Transient_Buffer) {
 	if tb == nil || tb.buffer.id == 0 {
 		return

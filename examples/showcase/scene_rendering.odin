@@ -18,6 +18,7 @@ Scene0_State :: struct {
 	cmd_wire:      oregl.Command_Handle,
 	cmd_floor:     oregl.Command_Handle,
 	cmd_beacon:    oregl.Command_Handle,
+	hot_alt:       bool,
 	instances_cpu: [S0_MAX_INSTANCES]S0_Instance,
 }
 
@@ -28,13 +29,7 @@ layout(location = 2) in vec2 a_uv;
 layout(location = 3) in mat4 a_inst_model;
 layout(location = 7) in vec4 a_inst_color;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 out vec3 v_world_pos;
 out vec3 v_normal;
@@ -54,13 +49,7 @@ void main() {
 S0_INST_FRAG :: `#version 300 es
 precision highp float;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform float u_alpha;
 
@@ -103,18 +92,36 @@ void main() {
 }
 `
 
+S0_INST_HOT_FRAG :: `#version 300 es
+precision highp float;
+
+#include "camera_ubo.glsl"
+
+uniform float u_alpha;
+
+in vec3 v_world_pos;
+in vec3 v_normal;
+in vec3 v_color;
+in vec2 v_uv;
+
+out vec4 o_color;
+
+void main() {
+	vec3 N = normalize(v_normal);
+	vec3 V = normalize(u_cam_pos.xyz - v_world_pos);
+	float rim = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+	float scan = 0.55 + 0.45 * sin(v_world_pos.y * 14.0 - u_time_res.x * 5.0);
+	vec3 holo = mix(vec3(0.08, 0.92, 1.0), vec3(1.0, 0.28, 0.85), rim) * (0.45 + 0.95 * scan);
+	o_color = vec4(holo + v_color * 0.25, u_alpha);
+}
+`
+
 S0_FLOOR_VERT :: `#version 300 es
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
 layout(location = 2) in vec2 a_uv;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform mat4 u_model;
 
@@ -198,6 +205,15 @@ scene0_init :: proc(sc: ^Showcase) -> bool {
 		count = sc.cube_mesh.index_count,
 	})
 	return ok
+}
+
+scene0_toggle_hot_reload :: proc(sc: ^Showcase) {
+	if sc == nil || sc.s0.cmd_pbr.id == 0 {
+		return
+	}
+	sc.s0.hot_alt = !sc.s0.hot_alt
+	frag := sc.s0.hot_alt ? S0_INST_HOT_FRAG : S0_INST_FRAG
+	_ = oregl.command_reload_shader(sc.ctx, sc.s0.cmd_pbr, frag = frag)
 }
 
 scene0_destroy :: proc(sc: ^Showcase) {
@@ -353,18 +369,18 @@ Scene1_State :: struct {
 	gbuf_h:       i32,
 }
 
+S1_Light_UBO :: struct {
+	cam_time:    [4]f32,
+	params_f:    [4]f32,
+	view_lights: [4]i32,
+}
+
 S1_GBUF_VERT :: `#version 300 es
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
 layout(location = 2) in vec2 a_uv;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform mat4 u_model;
 
@@ -414,17 +430,16 @@ precision highp float;
 
 in vec2 v_uv;
 
+layout(std140) uniform S1LightUBO {
+	vec4 u_cam_time;
+	vec4 u_params_f;
+	ivec4 u_view_lights;
+};
+
 uniform sampler2D u_rt0;
 uniform sampler2D u_rt1;
 uniform sampler2D u_rt2;
 uniform sampler2D u_depth;
-uniform vec3 u_cam_pos;
-uniform float u_time;
-uniform int u_view_mode;
-uniform int u_light_count;
-uniform float u_exposure;
-uniform float u_specular;
-uniform float u_emissive_gain;
 
 out vec4 o_color;
 
@@ -447,6 +462,13 @@ vec3 shade_deferred(vec2 uv) {
 	float rough = clamp(rt1.a, 0.08, 0.95);
 	vec3 wp = rt2.rgb;
 	float emissive = rt2.a;
+
+	vec3 u_cam_pos = u_cam_time.xyz;
+	float u_time = u_cam_time.w;
+	float u_exposure = u_params_f.x;
+	float u_specular = u_params_f.y;
+	float u_emissive_gain = u_params_f.z;
+	int u_light_count = u_view_lights.y;
 
 	vec3 V = normalize(u_cam_pos - wp);
 	vec3 F0 = mix(vec3(0.04), albedo, metal);
@@ -486,6 +508,7 @@ vec3 shade_deferred(vec2 uv) {
 }
 
 void main() {
+	int u_view_mode = u_view_lights.x;
 	if (u_view_mode == 0) {
 		o_color = vec4(shade_deferred(v_uv), 1.0);
 		return;
@@ -605,75 +628,75 @@ scene1_destroy :: proc(sc: ^Showcase) {
 
 scene1_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f32) {
 	ctx := sc.ctx
-	oregl.clear(ctx, oregl.Clear_Options{
+	if oregl.pass_begin(ctx, oregl.Pass_Desc{
 		framebuffer = sc.s1.gbuf_fb,
-		color       = [4]f32{0, 0, 0, 0},
-		depth       = 1.0,
-	})
+		clear_color = [4]f32{0, 0, 0, 0},
+		clear_depth = 1.0,
+		debug_label = "mrt_gbuffer",
+	}) {
+		if oregl.scope_begin(ctx, sc.cam_scope) {
+			floor_m := mat4_trs({0, -0.25, 0}, 0, 0, 0, {16, 0.5, 16})
+			floor_u := [4]oregl.Uniform_Binding{
+				{name = "u_model", value = floor_m},
+				{name = "u_albedo_metal", value = [4]f32{0.58, 0.62, 0.72, 0.25}},
+				{name = "u_emissive_rough", value = [4]f32{0.0, 0, 0, 0.42}},
+				{name = "u_checker", value = f32(1.0)},
+			}
+			floor_args := oregl.Draw_Args{uniforms = floor_u[:]}
+			oregl.draw(ctx, sc.s1.cmd_gbuf, &floor_args)
 
-	scope_args := oregl.Draw_Args{
-		state = oregl.State_Overrides{
-			framebuffer = sc.s1.gbuf_fb,
-			viewport    = oregl.viewport_state(0, 0, sc.s1.gbuf_w, sc.s1.gbuf_h),
-		},
-	}
-	if oregl.scope_begin(ctx, sc.cam_scope, &scope_args) {
-		floor_m := mat4_trs({0, -0.25, 0}, 0, 0, 0, {16, 0.5, 16})
-		floor_u := [4]oregl.Uniform_Binding{
-			{name = "u_model", value = floor_m},
-			{name = "u_albedo_metal", value = [4]f32{0.58, 0.62, 0.72, 0.25}},
-			{name = "u_emissive_rough", value = [4]f32{0.0, 0, 0, 0.42}},
-			{name = "u_checker", value = f32(1.0)},
-		}
-		floor_args := oregl.Draw_Args{uniforms = floor_u[:]}
-		oregl.draw(ctx, sc.s1.cmd_gbuf, &floor_args)
+			models: [8]matrix[4, 4]f32
+			u_arr: [8][4]oregl.Uniform_Binding
+			batch: [8]oregl.Draw_Args
+			for i in 0 ..< 8 {
+				ang := f32(i) * (math.TAU / 8.0) + sc.time * 0.15
+				rad: f32 = 3.6
+				models[i] = mat4_trs({math.cos(ang) * rad, 1.35, math.sin(ang) * rad}, 0, -ang, 0, {0.75, 2.7, 0.75})
+				em: f32 = (i % 2 == 0) ? 0.55 : 0.0
+				col := (i % 2 == 0) ? [4]f32{0.25, 0.85, 0.95, 0.65} : [4]f32{0.82, 0.74, 0.62, 0.35}
+				u_arr[i] = {
+					{name = "u_model", value = models[i]},
+					{name = "u_albedo_metal", value = col},
+					{name = "u_emissive_rough", value = [4]f32{em, 0, 0, 0.25}},
+					{name = "u_checker", value = f32(0.0)},
+				}
+				batch[i] = oregl.Draw_Args{uniforms = u_arr[i][:]}
+			}
+			oregl.draw_batch(ctx, sc.s1.cmd_gbuf, batch[:])
 
-		models: [8]matrix[4, 4]f32
-		u_arr: [8][4]oregl.Uniform_Binding
-		batch: [8]oregl.Draw_Args
-		for i in 0 ..< 8 {
-			ang := f32(i) * (math.TAU / 8.0) + sc.time * 0.15
-			rad: f32 = 3.6
-			models[i] = mat4_trs({math.cos(ang) * rad, 1.35, math.sin(ang) * rad}, 0, -ang, 0, {0.75, 2.7, 0.75})
-			em: f32 = (i % 2 == 0) ? 0.55 : 0.0
-			col := (i % 2 == 0) ? [4]f32{0.25, 0.85, 0.95, 0.65} : [4]f32{0.82, 0.74, 0.62, 0.35}
-			u_arr[i] = {
-				{name = "u_model", value = models[i]},
-				{name = "u_albedo_metal", value = col},
-				{name = "u_emissive_rough", value = [4]f32{em, 0, 0, 0.25}},
+			center_m := mat4_trs({0, 1.35 + math.sin(sc.time * 1.4) * 0.25, 0}, sc.time * 0.3, sc.time * 0.6, 0, {1.2, 1.2, 1.2})
+			sph_u := [4]oregl.Uniform_Binding{
+				{name = "u_model", value = center_m},
+				{name = "u_albedo_metal", value = [4]f32{0.95, 0.75, 0.32, 0.92}},
+				{name = "u_emissive_rough", value = [4]f32{0.05, 0, 0, 0.14}},
 				{name = "u_checker", value = f32(0.0)},
 			}
-			batch[i] = oregl.Draw_Args{uniforms = u_arr[i][:]}
-		}
-		oregl.draw_batch(ctx, sc.s1.cmd_gbuf, batch[:])
+			sph_args := oregl.Draw_Args{uniforms = sph_u[:]}
+			oregl.draw(ctx, sc.s1.cmd_gbuf_sph, &sph_args)
 
-		center_m := mat4_trs({0, 1.35 + math.sin(sc.time * 1.4) * 0.25, 0}, sc.time * 0.3, sc.time * 0.6, 0, {1.2, 1.2, 1.2})
-		sph_u := [4]oregl.Uniform_Binding{
-			{name = "u_model", value = center_m},
-			{name = "u_albedo_metal", value = [4]f32{0.95, 0.75, 0.32, 0.92}},
-			{name = "u_emissive_rough", value = [4]f32{0.05, 0, 0, 0.14}},
-			{name = "u_checker", value = f32(0.0)},
+			oregl.scope_end(ctx)
 		}
-		sph_args := oregl.Draw_Args{uniforms = sph_u[:]}
-		oregl.draw(ctx, sc.s1.cmd_gbuf_sph, &sph_args)
-
-		oregl.scope_end(ctx)
+		oregl.pass_end(ctx)
 	}
 
-	light_u := [11]oregl.Uniform_Binding{
+	light_ubo_data := S1_Light_UBO{
+		cam_time    = {eye[0], eye[1], eye[2], sc.time},
+		params_f    = {sc.params.s1_exposure, sc.params.s1_specular, sc.params.s1_emissive, 0},
+		view_lights = {sc.params.s1_view_mode, sc.params.s1_light_count, 0, 0},
+	}
+	light_ubo, luok := oregl.transient_alloc_ubo(ctx, &sc.ubo_ring, "S1LightUBO", &light_ubo_data)
+	if !luok {
+		return
+	}
+	light_ubos := [1]oregl.UBO_Binding{light_ubo}
+	light_u := [4]oregl.Uniform_Binding{
 		{name = "u_rt0", value = oregl.framebuffer_color_texture(ctx, sc.s1.gbuf_fb, 0)},
 		{name = "u_rt1", value = oregl.framebuffer_color_texture(ctx, sc.s1.gbuf_fb, 1)},
 		{name = "u_rt2", value = oregl.framebuffer_color_texture(ctx, sc.s1.gbuf_fb, 2)},
 		{name = "u_depth", value = oregl.framebuffer_depth_texture(ctx, sc.s1.gbuf_fb)},
-		{name = "u_cam_pos", value = eye},
-		{name = "u_time", value = sc.time},
-		{name = "u_view_mode", value = sc.params.s1_view_mode},
-		{name = "u_light_count", value = sc.params.s1_light_count},
-		{name = "u_exposure", value = sc.params.s1_exposure},
-		{name = "u_specular", value = sc.params.s1_specular},
-		{name = "u_emissive_gain", value = sc.params.s1_emissive},
 	}
 	light_args := oregl.Draw_Args{
+		ubos     = light_ubos[:],
 		uniforms = light_u[:],
 		state = oregl.State_Overrides{
 			framebuffer = oregl.Framebuffer_Handle{},
@@ -716,13 +739,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
 layout(location = 2) in vec2 a_uv;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform mat4 u_model;
 uniform mat4 u_light_vp;
@@ -1558,13 +1575,7 @@ S4_PULL_VERT :: `#version 300 es
 precision highp float;
 precision highp usampler2D;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform sampler2D u_pos_tex;
 uniform sampler2D u_norm_tex;
@@ -1605,13 +1616,7 @@ void main() {
 S4_PULL_FRAG :: `#version 300 es
 precision highp float;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform int u_palette;
 
@@ -1650,13 +1655,7 @@ S4_WIRE_VERT :: `#version 300 es
 precision highp float;
 precision highp usampler2D;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform sampler2D u_pos_tex;
 uniform usampler2D u_idx_tex;
@@ -1730,13 +1729,7 @@ void main() {
 S4_RIBBON_VERT :: `#version 300 es
 precision highp float;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform float u_line_width;
 uniform float u_morph;
@@ -2067,20 +2060,23 @@ scene4_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		args := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = u[:]}
 		oregl.draw(ctx, sc.s4.cmd_ribbon, &args)
 	} else {
-		oregl.clear_color_attachment_u32(ctx, sc.s4.vis_fb, 0, {0, 0, 0, 0})
-		oregl.clear(ctx, oregl.Clear_Options{
-			framebuffer = sc.s4.vis_fb,
-			depth       = 1.0,
-		})
-		wu := [5]oregl.Uniform_Binding{
-			{name = "u_pos_tex", value = sc.s4.pos_tex},
-			{name = "u_norm_tex", value = sc.s4.norm_tex},
-			{name = "u_idx_tex", value = sc.s4.idx_tex},
-			{name = "u_tex_w", value = i32(S4_TEX_W)},
-			{name = "u_morph", value = sc.params.s4_morph_speed},
+		if oregl.pass_begin(ctx, oregl.Pass_Desc{
+			framebuffer     = sc.s4.vis_fb,
+			clear_color_u32 = [4]u32{0, 0, 0, 0},
+			clear_depth     = 1.0,
+			debug_label     = "visbuf_r32ui",
+		}) {
+			wu := [5]oregl.Uniform_Binding{
+				{name = "u_pos_tex", value = sc.s4.pos_tex},
+				{name = "u_norm_tex", value = sc.s4.norm_tex},
+				{name = "u_idx_tex", value = sc.s4.idx_tex},
+				{name = "u_tex_w", value = i32(S4_TEX_W)},
+				{name = "u_morph", value = sc.params.s4_morph_speed},
+			}
+			wargs := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = wu[:]}
+			oregl.draw(ctx, sc.s4.cmd_vis_write, &wargs)
+			oregl.pass_end(ctx)
 		}
-		wargs := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = wu[:]}
-		oregl.draw(ctx, sc.s4.cmd_vis_write, &wargs)
 
 		su := [2]oregl.Uniform_Binding{
 			{name = "u_vis", value = oregl.framebuffer_color_texture(ctx, sc.s4.vis_fb, 0)},
@@ -2528,40 +2524,28 @@ scene10_render :: proc(sc: ^Showcase) {
 	angle := sc.time * sc.params.s10_spin_speed
 	gu := [1]oregl.Uniform_Binding{{name = "u_angle", value = angle}}
 
-	oregl.clear(ctx, oregl.Clear_Options{
+	if oregl.pass_begin(ctx, oregl.Pass_Desc{
 		framebuffer = sc.s10.alias_fb,
-		color       = [4]f32{0.04, 0.055, 0.095, 1.0},
-	})
-	alias_args := oregl.Draw_Args{
-		uniforms = gu[:],
-		state = oregl.State_Overrides{
-			framebuffer = sc.s10.alias_fb,
-			viewport    = oregl.viewport_state(0, 0, S10_RES, S10_RES),
-		},
+		clear_color = [4]f32{0.04, 0.055, 0.095, 1.0},
+		debug_label = "alias_1x",
+	}) {
+		alias_args := oregl.Draw_Args{uniforms = gu[:]}
+		oregl.draw(ctx, sc.s10.cmd_geo, &alias_args)
+		oregl.pass_end(ctx)
 	}
-	oregl.draw(ctx, sc.s10.cmd_geo, &alias_args)
 
-	oregl.clear(ctx, oregl.Clear_Options{
-		framebuffer = sc.s10.msaa_fb,
-		color       = [4]f32{0.04, 0.055, 0.095, 1.0},
-	})
-	msaa_args := oregl.Draw_Args{
-		uniforms = gu[:],
-		state = oregl.State_Overrides{
-			framebuffer = sc.s10.msaa_fb,
-			viewport    = oregl.viewport_state(0, 0, S10_RES, S10_RES),
-		},
+	if oregl.pass_begin(ctx, oregl.Pass_Desc{
+		framebuffer      = sc.s10.msaa_fb,
+		clear_color      = [4]f32{0.04, 0.055, 0.095, 1.0},
+		resolve_fbo      = sc.s10.resolve_fb,
+		resolve_filter   = .Nearest,
+		invalidate_depth = true,
+		debug_label      = "msaa_4x_resolve",
+	}) {
+		msaa_args := oregl.Draw_Args{uniforms = gu[:]}
+		oregl.draw(ctx, sc.s10.cmd_geo, &msaa_args)
+		oregl.pass_end(ctx)
 	}
-	oregl.draw(ctx, sc.s10.cmd_geo, &msaa_args)
-
-	oregl.blit_framebuffer(ctx, oregl.Blit_Options{
-		src_fbo  = sc.s10.msaa_fb,
-		dst_fbo  = sc.s10.resolve_fb,
-		src_rect = {0, 0, S10_RES, S10_RES},
-		dst_rect = {0, 0, S10_RES, S10_RES},
-		color    = true,
-		filter   = .Nearest,
-	})
 
 	oregl.texture_copy_from_framebuffer(
 		ctx,

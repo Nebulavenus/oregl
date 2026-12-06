@@ -584,13 +584,7 @@ S7_DRAW_VERT :: `#version 300 es
 layout(location = 0) in vec4 a_pos_life;
 layout(location = 1) in vec4 a_vel_seed;
 
-layout(std140) uniform CameraUBO {
-	mat4 u_view;
-	mat4 u_proj;
-	mat4 u_view_proj;
-	vec4 u_cam_pos;
-	vec4 u_time_res;
-};
+#include "camera_ubo.glsl"
 
 uniform float u_point_size;
 uniform int u_color_mode;
