@@ -58,7 +58,11 @@ What `shaders_gen.odin` generates:
 - **`SHDC_SHADER_DIR`, `SHDC_INC_*`, `SHDC_VERT_*`, `SHDC_FRAG_*`**: `#load` shader source constants (no hand-maintained `shaders.odin`).
 - **`shdc_register_includes(ctx)` / `shdc_unregister_includes(ctx)`**: one-call include registration for all `*.glsl` files in the directory.
 - **Exact `std140` Odin UBO structs (`<Block>_UBO` + `UB_<BLOCK>`) and nested structs (`<Struct>_Std140`)**: resolves `#include`s, `#define`s, and `const int` array sizes, inserts explicit `_padN` fields for GLSL `std140` alignment gaps/tail padding, enforces `#align(16)`, rejects conflicting block definitions across shaders, and emits compile-time `#assert(size_of(...))` and `#assert(offset_of(...))` checks.
-- **Per-program reflection**: `ATTR_<PROG>_<NAME>` vertex attribute location constants, typed `<Prog>_Uniforms` structs + zero-allocation `<prog>_bindings(u)` returning `[N]oregl.Uniform_Binding`, and `shdc_watch_<prog>(...)` helpers for `shader_watcher_watch_batch`.
+- **Per-program reflection**:
+  - `ATTR_<PROG>_<NAME>` vertex attribute location constants and `U_<PROG>_<NAME>` uniform name constants (ideal for `compute_pass_step` state uniform names).
+  - `TF_<PROG>_VARYINGS :: [K]string{...}` Transform Feedback varying name arrays for unpaired `.vert` TF shaders.
+  - Partial-update `<Prog>_Uniforms` structs with `Maybe(T)` fields (and `Maybe(oregl.Sampled_Texture)` for samplers accepting `Texture_Handle`, `Framebuffer_Handle`, or `Framebuffer_Cube_Handle` + optional `Sampler_Handle`) paired with zero-allocation `<prog>_bindings(u)` returning `[N]oregl.Uniform_Binding` (empty trailing slots are skipped cleanly by `oregl`, so the same helper works for static subsets in `command_create`, per-frame subsets in `draw`, and `extra_uniforms` in `compute_pass_step`).
+  - `shdc_watch_<prog>(...)` helpers for `shader_watcher_watch_batch`.
 
 ---
 

@@ -136,7 +136,7 @@ glsl_uniform_odin_type :: proc(t: GLSL_Type) -> (string, bool) {
 	case .Mat4x2:  return "matrix[2, 4]f32", true
 	case .Mat3x4:  return "matrix[4, 3]f32", true
 	case .Mat4x3:  return "matrix[3, 4]f32", true
-	case .Sampler: return "oregl.Texture_Handle", true
+	case .Sampler: return "oregl.Sampled_Texture", true
 	case .Struct, .Unknown:
 		return "", false
 	}
@@ -227,6 +227,7 @@ merge_program_from_stages :: proc(
 		frag_file = strings.clone(frag_file, allocator),
 		is_tf     = is_tf,
 		attrs     = make([dynamic]GLSL_Attr, allocator),
+		outputs   = make([dynamic]GLSL_Output, allocator),
 		uniforms  = make([dynamic]GLSL_Uniform, allocator),
 		ubos      = make([dynamic]string, allocator),
 	}
@@ -288,6 +289,17 @@ merge_program_from_stages :: proc(
 				},
 				location = a.location,
 			})
+		}
+		if is_tf {
+			for o in vs.outputs {
+				append(&rp.outputs, GLSL_Output{
+					name = strings.clone(o.name, allocator),
+					type = GLSL_Type{
+						kind      = o.type.kind,
+						glsl_name = strings.clone(o.type.glsl_name, allocator),
+					},
+				})
+			}
 		}
 		if err_msg, ok := add_uniforms(&rp.uniforms, vs.uniforms[:], prog_name, allocator); !ok {
 			reflected_program_destroy(&rp, allocator)
@@ -699,6 +711,17 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 			delete(a_upper, allocator)
 		}
 
+		if p.is_tf && len(p.outputs) > 0 {
+			fmt.sbprintf(&b, "TF_%s_VARYINGS :: [%d]string{{", p_upper, len(p.outputs))
+			for o, oi in p.outputs {
+				if oi > 0 {
+					strings.write_string(&b, ", ")
+				}
+				fmt.sbprintf(&b, "\"%s\"", o.name)
+			}
+			strings.write_string(&b, "}\n")
+		}
+
 		valid_uniforms := make([dynamic]GLSL_Uniform, 0, len(p.uniforms), allocator)
 		defer delete(valid_uniforms)
 		for u in p.uniforms {
@@ -708,30 +731,35 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 		}
 
 		if len(valid_uniforms) > 0 {
+			for u in valid_uniforms {
+				u_upper := to_upper_snake(u.name, allocator)
+				fmt.sbprintf(&b, "U_%s_%s :: \"%s\"\n", p_upper, u_upper, u.name)
+				delete(u_upper, allocator)
+			}
 			fmt.sbprintf(&b, "%s_Uniforms :: struct {{\n", p_ada)
 			for u in valid_uniforms {
 				ot, _ := glsl_uniform_odin_type(u.type)
 				fname := sanitize_odin_ident(u.name, allocator)
-				fmt.sbprintf(&b, "\t%s: %s,\n", fname, ot)
-				if u.is_sampler {
-					fmt.sbprintf(&b, "\t%s_sampler: oregl.Sampler_Handle,\n", fname)
-				}
+				fmt.sbprintf(&b, "\t%s: Maybe(%s),\n", fname, ot)
 				delete(fname, allocator)
 			}
 			strings.write_string(&b, "}\n\n")
 
 			fmt.sbprintf(&b, "%s_bindings :: proc(u: %s_Uniforms) -> [%d]oregl.Uniform_Binding {{\n", p_snake, p_ada, len(valid_uniforms))
-			strings.write_string(&b, "\treturn {\n")
+			fmt.sbprintf(&b, "\tout: [%d]oregl.Uniform_Binding\n", len(valid_uniforms))
+			strings.write_string(&b, "\tn := 0\n")
 			for u in valid_uniforms {
 				fname := sanitize_odin_ident(u.name, allocator)
+				fmt.sbprintf(&b, "\tif v, ok := u.%s.?; ok {{\n", fname)
 				if u.is_sampler {
-					fmt.sbprintf(&b, "\t\t{{name = \"%s\", value = u.%s, sampler = u.%s_sampler}},\n", u.name, fname, fname)
+					fmt.sbprintf(&b, "\t\tout[n] = oregl.uniform_sampler(\"%s\", v)\n", u.name)
 				} else {
-					fmt.sbprintf(&b, "\t\t{{name = \"%s\", value = u.%s}},\n", u.name, fname)
+					fmt.sbprintf(&b, "\t\tout[n] = {{name = \"%s\", value = v}}\n", u.name)
 				}
+				strings.write_string(&b, "\t\tn += 1\n\t}\n")
 				delete(fname, allocator)
 			}
-			strings.write_string(&b, "\t}\n}\n\n")
+			strings.write_string(&b, "\treturn out\n}\n\n")
 		}
 
 		if p.is_tf {
@@ -784,6 +812,11 @@ reflected_program_destroy :: proc(p: ^Reflected_Program, allocator: runtime.Allo
 		delete(a.type.glsl_name, allocator)
 	}
 	delete(p.attrs)
+	for o in p.outputs {
+		delete(o.name, allocator)
+		delete(o.type.glsl_name, allocator)
+	}
+	delete(p.outputs)
 	for u in p.uniforms {
 		delete(u.name, allocator)
 		delete(u.type.glsl_name, allocator)

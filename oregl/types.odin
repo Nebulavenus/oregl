@@ -422,6 +422,32 @@ Uniform_Value :: union {
 	Framebuffer_Cube_Handle,
 }
 
+Texture_Source :: union {
+	Texture_Handle,
+	Framebuffer_Handle,
+	Framebuffer_Cube_Handle,
+}
+
+Sampled_Texture :: struct {
+	source:  Texture_Source,
+	sampler: Sampler_Handle,
+}
+
+uniform_sampler :: proc(name: string, st: Sampled_Texture) -> Uniform_Binding {
+	val: Uniform_Value
+	switch s in st.source {
+	case Texture_Handle:          val = s
+	case Framebuffer_Handle:      val = s
+	case Framebuffer_Cube_Handle: val = s
+	case:                         return {}
+	}
+	return Uniform_Binding{
+		name    = name,
+		value   = val,
+		sampler = st.sampler,
+	}
+}
+
 Uniform_Binding :: struct {
 	name:    string,
 	value:   Uniform_Value,

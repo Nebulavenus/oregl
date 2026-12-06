@@ -568,9 +568,22 @@ Pass_Desc :: struct {
 }
 ```
 
-### `Uniform_Value` Union
+### `Uniform_Value` Union & `Sampled_Texture`
 
 ```odin
+Texture_Source :: union {
+    Texture_Handle,
+    Framebuffer_Handle,
+    Framebuffer_Cube_Handle,
+}
+
+Sampled_Texture :: struct {
+    source:  Texture_Source,
+    sampler: Sampler_Handle, // Optional; {} uses texture's own sampling state
+}
+
+uniform_sampler :: proc(name: string, st: Sampled_Texture) -> Uniform_Binding
+
 Uniform_Value :: union {
     f32, [2]f32, [3]f32, [4]f32,
     i32, [2]i32, [3]i32, [4]i32,
@@ -587,6 +600,8 @@ Uniform_Value :: union {
     Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle,
 }
 ```
+
+> **Empty `Uniform_Binding{}` Slots**: Any `Uniform_Binding` with `len(name) == 0` (including `uniform_sampler` when `st.source == nil`, or trailing unused slots returned by `tools/shdc`'s `<prog>_bindings`) is silently skipped across `command_create`, `draw`, `draw_batch`, `scope_begin`, and `compute_pass_step*`.
 
 > **Non-Square Matrix Convention**: Odin's column-major `matrix[Rows, Cols]f32` maps to GLSL's `mat<Cols>x<Rows>` (e.g., `matrix[3, 4]f32` uploads via `glUniformMatrix4x3fv` for a GLSL `mat4x3`, and `matrix[4, 3]f32` uploads via `glUniformMatrix3x4fv` for a GLSL `mat3x4`).
 

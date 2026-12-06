@@ -533,7 +533,13 @@ compute_pass_step :: proc(
 	if read_tex.id == 0 {
 		return false
 	}
-	total := 1 + len(extra_uniforms)
+	extra_count := 0
+	for u in extra_uniforms {
+		if len(u.name) > 0 {
+			extra_count += 1
+		}
+	}
+	total := 1 + extra_count
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
 	heap_buf: []Uniform_Binding
@@ -550,8 +556,13 @@ compute_pass_step :: proc(
 		value   = read_tex,
 		sampler = sampler,
 	}
-	for u, i in extra_uniforms {
-		bindings[1 + i] = u
+	bi := 1
+	for u in extra_uniforms {
+		if len(u.name) == 0 {
+			continue
+		}
+		bindings[bi] = u
+		bi += 1
 	}
 
 	if !compute_pass_dispatch(ctx, pass, ping_pong_write_fbo(pp), bindings, ubos) {
@@ -579,7 +590,13 @@ compute_pass_step_mrt :: proc(
 		return false
 	}
 	n_state := pp.color_count
-	total := n_state + len(extra_uniforms)
+	extra_count := 0
+	for u in extra_uniforms {
+		if len(u.name) > 0 {
+			extra_count += 1
+		}
+	}
+	total := n_state + extra_count
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
 	heap_buf: []Uniform_Binding
@@ -598,8 +615,13 @@ compute_pass_step_mrt :: proc(
 			sampler = sampler,
 		}
 	}
-	for u, i in extra_uniforms {
-		bindings[n_state + i] = u
+	bi := n_state
+	for u in extra_uniforms {
+		if len(u.name) == 0 {
+			continue
+		}
+		bindings[bi] = u
+		bi += 1
 	}
 
 	if !compute_pass_dispatch(ctx, pass, ping_pong_write_fbo(pp), bindings, ubos) {
@@ -1438,7 +1460,13 @@ compute_pass_step_3d :: proc(
 		report_misuse(ctx, .GPGPU, "compute_pass_step_3d called with nil Ping_Pong_3D")
 		return false
 	}
-	total := 2 + len(extra_uniforms)
+	extra_count := 0
+	for u in extra_uniforms {
+		if len(u.name) > 0 {
+			extra_count += 1
+		}
+	}
+	total := 2 + extra_count
 	stack_buf: [32]Uniform_Binding
 	bindings: []Uniform_Binding
 	heap_buf: []Uniform_Binding
@@ -1451,8 +1479,13 @@ compute_pass_step_3d :: proc(
 	defer if len(heap_buf) > 0 { delete(heap_buf, ctx.allocator) }
 
 	bindings[0] = Uniform_Binding{name = state_uniform_name, value = ping_pong_3d_read_texture(pp), sampler = sampler}
-	for u, i in extra_uniforms {
-		bindings[2 + i] = u
+	bi := 2
+	for u in extra_uniforms {
+		if len(u.name) == 0 {
+			continue
+		}
+		bindings[bi] = u
+		bi += 1
 	}
 
 	for layer in 0 ..< pp.depth {

@@ -784,13 +784,14 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	restir_temp_static := restir_temp_bindings({
+		uLightTex = {eng.light_tex, eng.nearest_clamp},
+	})
 	eng.restir_temp_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_QUAD,
-		frag  = SHDC_FRAG_RESTIR_TEMP,
-		count = 3,
-		uniforms = {
-			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
-		},
+		vert     = SHDC_VERT_QUAD,
+		frag     = SHDC_FRAG_RESTIR_TEMP,
+		count    = 3,
+		uniforms = restir_temp_static[:],
 		state = oregl.State_Overrides{
 			framebuffer = eng.restir_temp_fbo,
 			depth       = oregl.depth_state(enable = false, mask = false),
@@ -804,13 +805,14 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	restir_spatial_static := restir_spatial_bindings({
+		uLightTex = {eng.light_tex, eng.nearest_clamp},
+	})
 	eng.restir_spatial_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_QUAD,
-		frag  = SHDC_FRAG_RESTIR_SPATIAL,
-		count = 3,
-		uniforms = {
-			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
-		},
+		vert     = SHDC_VERT_QUAD,
+		frag     = SHDC_FRAG_RESTIR_SPATIAL,
+		count    = 3,
+		uniforms = restir_spatial_static[:],
 		state = oregl.State_Overrides{
 			depth = oregl.depth_state(enable = false, mask = false),
 			cull  = oregl.cull_state(enable = false),
@@ -823,27 +825,28 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	rt_static := rt_bindings({
+		uStaticTex    = {eng.static_tex, eng.nearest_clamp},
+		uBlueNoise    = {eng.blue_noise_tex, eng.nearest_repeat},
+		uBlasNodes    = {eng.blas_nodes_tex, eng.nearest_clamp},
+		uBlasTris     = {eng.blas_tris_tex, eng.nearest_clamp},
+		uTlasTex      = {eng.tlas_tex, eng.nearest_clamp},
+		uBodyTex      = {eng.body_tex, eng.nearest_clamp},
+		uClothTex     = {eng.cloth_tex, eng.nearest_clamp},
+		uLightTex     = {eng.light_tex, eng.nearest_clamp},
+		uLightGrid    = {eng.light_grid_tex, eng.nearest_clamp},
+		uGroupMin     = eng.static_grp_min[:],
+		uGroupMax     = eng.static_grp_max[:],
+		uTlasMin      = eng.tlas.root_min,
+		uTlasMax      = eng.tlas.root_max,
+		uNumStatic    = i32(STATIC_COUNT),
+		uNumTlasNodes = i32(eng.tlas.num_nodes),
+	})
 	eng.rt_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_QUAD,
-		frag  = SHDC_FRAG_RT,
-		count = 3,
-		uniforms = {
-			{name = "uStaticTex", value = eng.static_tex, sampler = eng.nearest_clamp},
-			{name = "uBlueNoise", value = eng.blue_noise_tex, sampler = eng.nearest_repeat},
-			{name = "uBlasNodes", value = eng.blas_nodes_tex, sampler = eng.nearest_clamp},
-			{name = "uBlasTris", value = eng.blas_tris_tex, sampler = eng.nearest_clamp},
-			{name = "uTlasTex", value = eng.tlas_tex, sampler = eng.nearest_clamp},
-			{name = "uBodyTex", value = eng.body_tex, sampler = eng.nearest_clamp},
-			{name = "uClothTex", value = eng.cloth_tex, sampler = eng.nearest_clamp},
-			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
-			{name = "uLightGrid", value = eng.light_grid_tex, sampler = eng.nearest_clamp},
-			{name = "uGroupMin", value = eng.static_grp_min[:]},
-			{name = "uGroupMax", value = eng.static_grp_max[:]},
-			{name = "uTlasMin", value = eng.tlas.root_min},
-			{name = "uTlasMax", value = eng.tlas.root_max},
-			{name = "uNumStatic", value = i32(STATIC_COUNT)},
-			{name = "uNumTlasNodes", value = i32(eng.tlas.num_nodes)},
-		},
+		vert     = SHDC_VERT_QUAD,
+		frag     = SHDC_FRAG_RT,
+		count    = 3,
+		uniforms = rt_static[:],
 		state = oregl.State_Overrides{
 			framebuffer = eng.rt_fbo,
 			depth       = oregl.depth_state(enable = false, mask = false),
@@ -1366,31 +1369,30 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 
 	if eng.settings.restir_enable {
 		prev_restir_tex := oregl.ping_pong_read_texture(ctx, &eng.restir_pp, 0)
-		_ = oregl.draw_u(
-			ctx,
-			eng.restir_temp_cmd,
-			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-			{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
-			{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
-			{name = "uPrevReservoir", value = prev_restir_tex, sampler = eng.nearest_clamp},
-			{name = "uNumLights", value = i32(num_lights)},
-			{name = "uRes", value = res_v},
-			{name = "uFrame", value = i32(eng.frame_count)},
-		)
+		rtmp_u := restir_temp_bindings({
+			uGPosDepth     = {g_pos_depth, eng.nearest_clamp},
+			uGNormRough    = {g_norm_rough, eng.nearest_clamp},
+			uGAlbedoEmiss  = {g_albedo_emiss, eng.nearest_clamp},
+			uGMotionMeta   = {g_motion_meta, eng.nearest_clamp},
+			uPrevReservoir = {prev_restir_tex, eng.nearest_clamp},
+			uNumLights     = i32(num_lights),
+			uRes           = res_v,
+			uFrame         = i32(eng.frame_count),
+		})
+		_ = oregl.draw(ctx, eng.restir_temp_cmd, {uniforms = rtmp_u[:]})
 
 		restir_temp_tex := oregl.framebuffer_color_texture(ctx, eng.restir_temp_fbo, 0)
 		restir_write_fbo := oregl.ping_pong_write_fbo(&eng.restir_pp)
-		rsp_u := [8]oregl.Uniform_Binding{
-			{name = "uCurrReservoir", value = restir_temp_tex, sampler = eng.nearest_clamp},
-			{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-			{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-			{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
-			{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
-			{name = "uNumLights", value = i32(num_lights)},
-			{name = "uRes", value = res_v},
-			{name = "uFrame", value = i32(eng.frame_count)},
-		}
+		rsp_u := restir_spatial_bindings({
+			uCurrReservoir = {restir_temp_tex, eng.nearest_clamp},
+			uGPosDepth     = {g_pos_depth, eng.nearest_clamp},
+			uGNormRough    = {g_norm_rough, eng.nearest_clamp},
+			uGAlbedoEmiss  = {g_albedo_emiss, eng.nearest_clamp},
+			uGMotionMeta   = {g_motion_meta, eng.nearest_clamp},
+			uNumLights     = i32(num_lights),
+			uRes           = res_v,
+			uFrame         = i32(eng.frame_count),
+		})
 		_ = oregl.draw(ctx, eng.restir_spatial_cmd, {
 			uniforms = rsp_u[:],
 			state    = oregl.State_Overrides{framebuffer = restir_write_fbo},
@@ -1404,54 +1406,54 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 
 	tan_half_fov := math.tan(eng.cam.fov_rad * 0.5)
 	atmo := get_atmosphere(eng.settings.time_of_day)
-	rt_u := [33]oregl.Uniform_Binding{
-		{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-		{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-		{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
-		{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
-		{name = "uPrevRadiTex", value = hist_read_tex, sampler = eng.nearest_clamp},
-		{name = "uRestirTex", value = restir_final_tex, sampler = eng.nearest_clamp},
-		{name = "uDynMin", value = dyn_min},
-		{name = "uDynMax", value = dyn_max},
-		{name = "uBannerMin", value = banner_min[:]},
-		{name = "uBannerMax", value = banner_max[:]},
-		{name = "uGuardMin", value = eng.pw.guard.aabb_min},
-		{name = "uGuardMax", value = eng.pw.guard.aabb_max},
-		{name = "uGuardEnabled", value = eng.pw.guard.enabled ? i32(1) : i32(0)},
-		{name = "uUseRestir", value = eng.settings.restir_enable ? i32(1) : i32(0)},
-		{name = "uNumLights", value = i32(num_lights)},
-		{name = "uGiMode", value = i32(eng.settings.gi_mode)},
-		{name = "uNumBodies", value = i32(eng.pw.num_bodies)},
-		{name = "uRes", value = res_v},
-		{name = "uFrame", value = i32(eng.frame_count)},
-		{name = "uCamPos", value = eng.cam.pos},
-		{name = "uPrevCamPos", value = eng.prev_cam_pos},
-		{name = "uCamFwd", value = eng.cam.fwd},
-		{name = "uCamRight", value = eng.cam.right},
-		{name = "uCamUp", value = eng.cam.up},
-		{name = "uTanHalfFov", value = tan_half_fov},
-		{name = "uAspect", value = aspect},
-		{name = "uJitterNdc", value = jitter_ndc},
-		{name = "uPrevViewProj", value = eng.prev_vp},
-		{name = "uSunDir", value = atmo.sun_dir},
-		{name = "uSunCol", value = atmo.sun_col},
-		{name = "uSkyTop", value = atmo.sky_top},
-		{name = "uSkyHoriz", value = atmo.sky_horiz},
-		{name = "uFogDensity", value = eng.settings.fog_density},
-	}
+	rt_u := rt_bindings({
+		uGPosDepth    = {g_pos_depth, eng.nearest_clamp},
+		uGNormRough   = {g_norm_rough, eng.nearest_clamp},
+		uGAlbedoEmiss = {g_albedo_emiss, eng.nearest_clamp},
+		uGMotionMeta  = {g_motion_meta, eng.nearest_clamp},
+		uPrevRadiTex  = {hist_read_tex, eng.nearest_clamp},
+		uRestirTex    = {restir_final_tex, eng.nearest_clamp},
+		uDynMin       = dyn_min,
+		uDynMax       = dyn_max,
+		uBannerMin    = banner_min[:],
+		uBannerMax    = banner_max[:],
+		uGuardMin     = eng.pw.guard.aabb_min,
+		uGuardMax     = eng.pw.guard.aabb_max,
+		uGuardEnabled = eng.pw.guard.enabled ? i32(1) : i32(0),
+		uUseRestir    = eng.settings.restir_enable ? i32(1) : i32(0),
+		uNumLights    = i32(num_lights),
+		uGiMode       = i32(eng.settings.gi_mode),
+		uNumBodies    = i32(eng.pw.num_bodies),
+		uRes          = res_v,
+		uFrame        = i32(eng.frame_count),
+		uCamPos       = eng.cam.pos,
+		uPrevCamPos   = eng.prev_cam_pos,
+		uCamFwd       = eng.cam.fwd,
+		uCamRight     = eng.cam.right,
+		uCamUp        = eng.cam.up,
+		uTanHalfFov   = tan_half_fov,
+		uAspect       = aspect,
+		uJitterNdc    = jitter_ndc,
+		uPrevViewProj = eng.prev_vp,
+		uSunDir       = atmo.sun_dir,
+		uSunCol       = atmo.sun_col,
+		uSkyTop       = atmo.sky_top,
+		uSkyHoriz     = atmo.sky_horiz,
+		uFogDensity   = eng.settings.fog_density,
+	})
 	_ = oregl.draw(ctx, eng.rt_cmd, {uniforms = rt_u[:]})
 
 	rt_tex := oregl.framebuffer_color_texture(ctx, eng.rt_fbo, 0)
 	accum_write_fbo := oregl.ping_pong_write_fbo(&eng.accum_pp)
-	accum_u := [7]oregl.Uniform_Binding{
-		{name = "uCurrTex", value = rt_tex, sampler = eng.nearest_clamp},
-		{name = "uHistTex", value = hist_read_tex, sampler = eng.nearest_clamp},
-		{name = "uPrevHistLenTex", value = hist_len_read_tex, sampler = eng.nearest_clamp},
-		{name = "uGPosDepth", value = g_pos_depth, sampler = eng.nearest_clamp},
-		{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
-		{name = "uRes", value = res_v},
-		{name = "uDenoiseBlend", value = eng.settings.denoise},
-	}
+	accum_u := accum_bindings({
+		uCurrTex        = {rt_tex, eng.nearest_clamp},
+		uHistTex        = {hist_read_tex, eng.nearest_clamp},
+		uPrevHistLenTex = {hist_len_read_tex, eng.nearest_clamp},
+		uGPosDepth      = {g_pos_depth, eng.nearest_clamp},
+		uGMotionMeta    = {g_motion_meta, eng.nearest_clamp},
+		uRes            = res_v,
+		uDenoiseBlend   = eng.settings.denoise,
+	})
 	_ = oregl.draw(ctx, eng.accum_cmd, {
 		uniforms = accum_u[:],
 		state    = oregl.State_Overrides{framebuffer = accum_write_fbo},
@@ -1496,19 +1498,14 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	}
 
 	disp_u := display_bindings({
-		uAccumTex             = final_hdr_tex,
-		uAccumTex_sampler     = eng.nearest_clamp,
-		uHistLenTex           = hist_len_out_tex,
-		uHistLenTex_sampler   = eng.nearest_clamp,
-		uGAlbedoEmiss         = g_albedo_emiss,
-		uGAlbedoEmiss_sampler = eng.nearest_clamp,
-		uGNormRough           = g_norm_rough,
-		uGNormRough_sampler   = eng.nearest_clamp,
-		uGMotionMeta          = g_motion_meta,
-		uGMotionMeta_sampler  = eng.nearest_clamp,
-		uRes                  = res_v,
-		uViewMode             = i32(eng.settings.view_mode),
-		uDither               = eng.settings.dither ? i32(1) : i32(0),
+		uAccumTex     = {final_hdr_tex, eng.nearest_clamp},
+		uHistLenTex   = {hist_len_out_tex, eng.nearest_clamp},
+		uGAlbedoEmiss = {g_albedo_emiss, eng.nearest_clamp},
+		uGNormRough   = {g_norm_rough, eng.nearest_clamp},
+		uGMotionMeta  = {g_motion_meta, eng.nearest_clamp},
+		uRes          = res_v,
+		uViewMode     = i32(eng.settings.view_mode),
+		uDither       = eng.settings.dither ? i32(1) : i32(0),
 	})
 	_ = oregl.draw(ctx, eng.display_cmd, {uniforms = disp_u[:]})
 

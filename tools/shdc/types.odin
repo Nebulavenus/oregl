@@ -135,6 +135,7 @@ Reflected_Program :: struct {
 	frag_file: string,
 	is_tf:     bool,
 	attrs:     [dynamic]GLSL_Attr,
+	outputs:   [dynamic]GLSL_Output,
 	uniforms:  [dynamic]GLSL_Uniform,
 	ubos:      [dynamic]string,
 }

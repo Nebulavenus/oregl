@@ -2913,3 +2913,111 @@ test_shader_qol_line_mapping_global_defines_watcher_and_ubo_mock :: proc(t: ^tes
 	testing.expect_value(t, wf2, 1)
 	testing.expect_value(t, wlog.errors, 1)
 }
+
+@(test)
+test_uniform_sampler_and_empty_binding_skip_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{backend = .Mock, width = 64, height = 64})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+	ms := oregl.mock_state(ctx)
+
+	tex, tex_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 8, height = 8, format = .RGBA8})
+	testing.expect(t, tex_ok)
+	defer oregl.texture_destroy(ctx, tex)
+
+	fbo, fbo_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 8, height = 8, color_format = .RGBA8})
+	testing.expect(t, fbo_ok)
+	defer oregl.framebuffer_destroy(ctx, fbo)
+
+	cube_fbo, cube_ok := oregl.framebuffer_cube_create(ctx, oregl.Framebuffer_Cube_Desc{radius = 8, color_format = .RGBA8})
+	testing.expect(t, cube_ok)
+	defer oregl.framebuffer_cube_destroy(ctx, cube_fbo)
+
+	samp, samp_ok := oregl.sampler_create(ctx, oregl.Sampler_Desc{min_filter = .Linear, mag_filter = .Linear})
+	testing.expect(t, samp_ok)
+	defer oregl.sampler_destroy(ctx, samp)
+
+	ub_tex := oregl.uniform_sampler("u_tex", {source = tex, sampler = samp})
+	testing.expect_value(t, ub_tex.name, "u_tex")
+	testing.expect_value(t, ub_tex.sampler, samp)
+	tv, is_tex := ub_tex.value.(oregl.Texture_Handle)
+	testing.expect(t, is_tex && tv == tex)
+
+	ub_fbo := oregl.uniform_sampler("u_fbo", {source = fbo})
+	fv, is_fbo := ub_fbo.value.(oregl.Framebuffer_Handle)
+	testing.expect(t, is_fbo && fv == fbo)
+
+	ub_cube := oregl.uniform_sampler("u_cube", {source = cube_fbo})
+	cv, is_cube := ub_cube.value.(oregl.Framebuffer_Cube_Handle)
+	testing.expect(t, is_cube && cv == cube_fbo)
+
+	ub_nil := oregl.uniform_sampler("u_empty", {})
+	testing.expect_value(t, ub_nil.name, "")
+
+	vert := "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n"
+	frag := "#version 300 es\nprecision highp float;\nuniform float u_a;\nuniform float u_b;\nuniform sampler2D u_tex;\nuniform sampler2D u_fbo;\nout vec4 o;\nvoid main() { o = vec4(u_a, u_b, 0.0, 1.0) + texture(u_tex, vec2(0.0)) + texture(u_fbo, vec2(0.0)); }\n"
+
+	cmd, cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = vert,
+		frag  = frag,
+		count = 3,
+		uniforms = {
+			{name = "u_a", value = f32(1.0)},
+			{},
+			ub_tex,
+			{},
+		},
+	})
+	testing.expect(t, cmd_ok)
+	defer oregl.command_destroy(ctx, cmd)
+
+	scope_cmd, sc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		uniforms = {{}, {name = "u_b", value = f32(5.0)}, {}},
+	})
+	testing.expect(t, sc_ok)
+	defer oregl.command_destroy(ctx, scope_cmd)
+
+	u_before := ms.uniform_calls
+	tex_before := ms.bind_texture_calls
+	samp_before := ms.bind_sampler_calls
+	oregl.draw_u(ctx, cmd, {}, {name = "u_b", value = f32(2.0)}, ub_fbo, {})
+	testing.expect_value(t, ms.uniform_calls - u_before, 4)
+	testing.expect_value(t, ms.bind_texture_calls - tex_before, 2)
+	testing.expect_value(t, ms.bind_sampler_calls - samp_before, 1)
+
+	u_batch_before := ms.uniform_calls
+	items := [2]oregl.Draw_Args{
+		{uniforms = {{}, {name = "u_a", value = f32(9.0)}, {name = "u_b", value = f32(3.0)}, {}}},
+		{uniforms = {{name = "u_b", value = f32(4.0)}, {}}},
+	}
+	oregl.draw_batch(ctx, cmd, items[:])
+	testing.expect_value(t, ms.uniform_calls - u_batch_before, 6)
+
+	u_scope_before := ms.uniform_calls
+	oregl.scope_begin(ctx, scope_cmd, oregl.Draw_Args{
+		uniforms = {{}, {name = "u_b", value = f32(6.0)}, {}},
+	})
+	oregl.draw(ctx, cmd)
+	oregl.scope_end(ctx)
+	testing.expect_value(t, ms.uniform_calls - u_scope_before, 4)
+
+	cp, cp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = frag,
+		label = "skip_empty_cp",
+	})
+	testing.expect(t, cp_ok)
+	defer oregl.compute_pass_destroy(ctx, &cp)
+
+	pp, pp_ok := oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{width = 8, height = 8, format = .RGBA8})
+	testing.expect(t, pp_ok)
+	defer oregl.ping_pong_destroy(ctx, &pp)
+
+	u_cp_before := ms.uniform_calls
+	oregl.compute_pass_step(ctx, cp, &pp, "u_fbo", {
+		{},
+		{name = "u_a", value = f32(1.0)},
+		{},
+		ub_tex,
+	})
+	testing.expect_value(t, ms.uniform_calls - u_cp_before, 3)
+}

@@ -23,19 +23,31 @@ FrameParams_UBO :: struct #align(16) {
 #assert(offset_of(FrameParams_UBO, u_aspect) == 4)
 #assert(offset_of(FrameParams_UBO, u_attractor) == 8)
 
+U_SIM_U_STATE :: "u_state"
+U_SIM_U_TEXEL :: "u_texel"
+U_SIM_U_DT :: "u_dt"
 Sim_Uniforms :: struct {
-	u_state: oregl.Texture_Handle,
-	u_state_sampler: oregl.Sampler_Handle,
-	u_texel: [2]f32,
-	u_dt: f32,
+	u_state: Maybe(oregl.Sampled_Texture),
+	u_texel: Maybe([2]f32),
+	u_dt: Maybe(f32),
 }
 
 sim_bindings :: proc(u: Sim_Uniforms) -> [3]oregl.Uniform_Binding {
-	return {
-		{name = "u_state", value = u.u_state, sampler = u.u_state_sampler},
-		{name = "u_texel", value = u.u_texel},
-		{name = "u_dt", value = u.u_dt},
+	out: [3]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_state.?; ok {
+		out[n] = oregl.uniform_sampler("u_state", v)
+		n += 1
 	}
+	if v, ok := u.u_texel.?; ok {
+		out[n] = {name = "u_texel", value = v}
+		n += 1
+	}
+	if v, ok := u.u_dt.?; ok {
+		out[n] = {name = "u_dt", value = v}
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_sim_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -46,15 +58,19 @@ shdc_watch_sim_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entr
 }
 shdc_watch_sim :: proc{shdc_watch_sim_pass, shdc_watch_sim_cmd}
 
+U_DISPLAY_U_FIELD :: "u_field"
 Display_Uniforms :: struct {
-	u_field: oregl.Texture_Handle,
-	u_field_sampler: oregl.Sampler_Handle,
+	u_field: Maybe(oregl.Sampled_Texture),
 }
 
 display_bindings :: proc(u: Display_Uniforms) -> [1]oregl.Uniform_Binding {
-	return {
-		{name = "u_field", value = u.u_field, sampler = u.u_field_sampler},
+	out: [1]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_field.?; ok {
+		out[n] = oregl.uniform_sampler("u_field", v)
+		n += 1
 	}
+	return out
 }
 
 shdc_watch_display_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -65,17 +81,25 @@ shdc_watch_display_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_
 }
 shdc_watch_display :: proc{shdc_watch_display_pass, shdc_watch_display_cmd}
 
+U_TEST_ADD_U_STATE :: "u_state"
+U_TEST_ADD_U_DELTA :: "u_delta"
 Test_Add_Uniforms :: struct {
-	u_state: oregl.Texture_Handle,
-	u_state_sampler: oregl.Sampler_Handle,
-	u_delta: f32,
+	u_state: Maybe(oregl.Sampled_Texture),
+	u_delta: Maybe(f32),
 }
 
 test_add_bindings :: proc(u: Test_Add_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_state", value = u.u_state, sampler = u.u_state_sampler},
-		{name = "u_delta", value = u.u_delta},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_state.?; ok {
+		out[n] = oregl.uniform_sampler("u_state", v)
+		n += 1
 	}
+	if v, ok := u.u_delta.?; ok {
+		out[n] = {name = "u_delta", value = v}
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_test_add_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -93,14 +117,20 @@ shdc_watch_particle_draw :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watc
 	return {command = cmd, vert_path = "particle_draw.vert", frag_path = "particle_draw.frag"}
 }
 
+TF_PARTICLE_TF_VARYINGS :: [2]string{"v_pos", "v_vel"}
+U_PARTICLE_TF_U_DT :: "u_dt"
 Particle_Tf_Uniforms :: struct {
-	u_dt: f32,
+	u_dt: Maybe(f32),
 }
 
 particle_tf_bindings :: proc(u: Particle_Tf_Uniforms) -> [1]oregl.Uniform_Binding {
-	return {
-		{name = "u_dt", value = u.u_dt},
+	out: [1]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_dt.?; ok {
+		out[n] = {name = "u_dt", value = v}
+		n += 1
 	}
+	return out
 }
 
 shdc_watch_particle_tf :: proc(tf: ^oregl.TF_Ping_Pong) -> oregl.Shader_Watch_Entry {

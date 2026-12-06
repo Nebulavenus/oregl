@@ -62,28 +62,55 @@ FluidImpulsesBlock_UBO :: struct #align(16) {
 #assert(size_of(FluidImpulsesBlock_UBO) == 4096)
 #assert(offset_of(FluidImpulsesBlock_UBO, u_impulses) == 0)
 
+U_FLUID_VELOCITY_U_TIME :: "u_time"
+U_FLUID_VELOCITY_U_DT :: "u_dt"
+U_FLUID_VELOCITY_U_FLAGS :: "u_flags"
+U_FLUID_VELOCITY_U_INIT_FRAME :: "u_init_frame"
+U_FLUID_VELOCITY_U_IMPULSE_COUNT :: "u_impulse_count"
+U_FLUID_VELOCITY_U_PREV_VEL :: "u_prev_vel"
+U_FLUID_VELOCITY_U_OCCLUDER :: "u_occluder"
 Fluid_Velocity_Uniforms :: struct {
-	u_time: f32,
-	u_dt: f32,
-	u_flags: u32,
-	u_init_frame: i32,
-	u_impulse_count: u32,
-	u_prev_vel: oregl.Texture_Handle,
-	u_prev_vel_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_time: Maybe(f32),
+	u_dt: Maybe(f32),
+	u_flags: Maybe(u32),
+	u_init_frame: Maybe(i32),
+	u_impulse_count: Maybe(u32),
+	u_prev_vel: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 fluid_velocity_bindings :: proc(u: Fluid_Velocity_Uniforms) -> [7]oregl.Uniform_Binding {
-	return {
-		{name = "u_time", value = u.u_time},
-		{name = "u_dt", value = u.u_dt},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_init_frame", value = u.u_init_frame},
-		{name = "u_impulse_count", value = u.u_impulse_count},
-		{name = "u_prev_vel", value = u.u_prev_vel, sampler = u.u_prev_vel_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [7]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_time.?; ok {
+		out[n] = {name = "u_time", value = v}
+		n += 1
 	}
+	if v, ok := u.u_dt.?; ok {
+		out[n] = {name = "u_dt", value = v}
+		n += 1
+	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_init_frame.?; ok {
+		out[n] = {name = "u_init_frame", value = v}
+		n += 1
+	}
+	if v, ok := u.u_impulse_count.?; ok {
+		out[n] = {name = "u_impulse_count", value = v}
+		n += 1
+	}
+	if v, ok := u.u_prev_vel.?; ok {
+		out[n] = oregl.uniform_sampler("u_prev_vel", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_fluid_velocity_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -94,24 +121,43 @@ shdc_watch_fluid_velocity_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader
 }
 shdc_watch_fluid_velocity :: proc{shdc_watch_fluid_velocity_pass, shdc_watch_fluid_velocity_cmd}
 
+U_FLUID_PROJECT_U_DT :: "u_dt"
+U_FLUID_PROJECT_U_FLAGS :: "u_flags"
+U_FLUID_PROJECT_U_INIT_FRAME :: "u_init_frame"
+U_FLUID_PROJECT_U_VEL :: "u_vel"
+U_FLUID_PROJECT_U_OCCLUDER :: "u_occluder"
 Fluid_Project_Uniforms :: struct {
-	u_dt: f32,
-	u_flags: u32,
-	u_init_frame: i32,
-	u_vel: oregl.Texture_Handle,
-	u_vel_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_dt: Maybe(f32),
+	u_flags: Maybe(u32),
+	u_init_frame: Maybe(i32),
+	u_vel: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 fluid_project_bindings :: proc(u: Fluid_Project_Uniforms) -> [5]oregl.Uniform_Binding {
-	return {
-		{name = "u_dt", value = u.u_dt},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_init_frame", value = u.u_init_frame},
-		{name = "u_vel", value = u.u_vel, sampler = u.u_vel_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [5]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_dt.?; ok {
+		out[n] = {name = "u_dt", value = v}
+		n += 1
 	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_init_frame.?; ok {
+		out[n] = {name = "u_init_frame", value = v}
+		n += 1
+	}
+	if v, ok := u.u_vel.?; ok {
+		out[n] = oregl.uniform_sampler("u_vel", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_fluid_project_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -122,31 +168,61 @@ shdc_watch_fluid_project_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_
 }
 shdc_watch_fluid_project :: proc{shdc_watch_fluid_project_pass, shdc_watch_fluid_project_cmd}
 
+U_FLUID_DENSITY_U_DT :: "u_dt"
+U_FLUID_DENSITY_U_DISSIPATION :: "u_dissipation"
+U_FLUID_DENSITY_U_FLAGS :: "u_flags"
+U_FLUID_DENSITY_U_INIT_FRAME :: "u_init_frame"
+U_FLUID_DENSITY_U_IMPULSE_COUNT :: "u_impulse_count"
+U_FLUID_DENSITY_U_PREV_DEN :: "u_prev_den"
+U_FLUID_DENSITY_U_VEL :: "u_vel"
+U_FLUID_DENSITY_U_OCCLUDER :: "u_occluder"
 Fluid_Density_Uniforms :: struct {
-	u_dt: f32,
-	u_dissipation: f32,
-	u_flags: u32,
-	u_init_frame: i32,
-	u_impulse_count: u32,
-	u_prev_den: oregl.Texture_Handle,
-	u_prev_den_sampler: oregl.Sampler_Handle,
-	u_vel: oregl.Texture_Handle,
-	u_vel_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_dt: Maybe(f32),
+	u_dissipation: Maybe(f32),
+	u_flags: Maybe(u32),
+	u_init_frame: Maybe(i32),
+	u_impulse_count: Maybe(u32),
+	u_prev_den: Maybe(oregl.Sampled_Texture),
+	u_vel: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 fluid_density_bindings :: proc(u: Fluid_Density_Uniforms) -> [8]oregl.Uniform_Binding {
-	return {
-		{name = "u_dt", value = u.u_dt},
-		{name = "u_dissipation", value = u.u_dissipation},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_init_frame", value = u.u_init_frame},
-		{name = "u_impulse_count", value = u.u_impulse_count},
-		{name = "u_prev_den", value = u.u_prev_den, sampler = u.u_prev_den_sampler},
-		{name = "u_vel", value = u.u_vel, sampler = u.u_vel_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [8]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_dt.?; ok {
+		out[n] = {name = "u_dt", value = v}
+		n += 1
 	}
+	if v, ok := u.u_dissipation.?; ok {
+		out[n] = {name = "u_dissipation", value = v}
+		n += 1
+	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_init_frame.?; ok {
+		out[n] = {name = "u_init_frame", value = v}
+		n += 1
+	}
+	if v, ok := u.u_impulse_count.?; ok {
+		out[n] = {name = "u_impulse_count", value = v}
+		n += 1
+	}
+	if v, ok := u.u_prev_den.?; ok {
+		out[n] = oregl.uniform_sampler("u_prev_den", v)
+		n += 1
+	}
+	if v, ok := u.u_vel.?; ok {
+		out[n] = oregl.uniform_sampler("u_vel", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_fluid_density_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -163,32 +239,61 @@ ATTR_SPRITE_MRT_A_TINT :: i32(2)
 ATTR_SPRITE_MRT_A_EMISSIVE :: i32(3)
 ATTR_SPRITE_MRT_A_ROT_PIVOT :: i32(4)
 ATTR_SPRITE_MRT_A_META :: i32(5)
+U_SPRITE_MRT_U_CAMERA_PX :: "u_camera_px"
+U_SPRITE_MRT_U_INV_RES :: "u_inv_res"
+U_SPRITE_MRT_U_TIME :: "u_time"
+U_SPRITE_MRT_U_PLAYER_PX :: "u_player_px"
+U_SPRITE_MRT_U_ATLAS_ALBEDO :: "u_atlas_albedo"
+U_SPRITE_MRT_U_ATLAS_EMISSIVE :: "u_atlas_emissive"
+U_SPRITE_MRT_U_ATLAS_NORMAL :: "u_atlas_normal"
+U_SPRITE_MRT_U_VEL :: "u_vel"
 Sprite_Mrt_Uniforms :: struct {
-	u_camera_px: [2]f32,
-	u_inv_res: [2]f32,
-	u_time: f32,
-	u_player_px: [2]f32,
-	u_atlas_albedo: oregl.Texture_Handle,
-	u_atlas_albedo_sampler: oregl.Sampler_Handle,
-	u_atlas_emissive: oregl.Texture_Handle,
-	u_atlas_emissive_sampler: oregl.Sampler_Handle,
-	u_atlas_normal: oregl.Texture_Handle,
-	u_atlas_normal_sampler: oregl.Sampler_Handle,
-	u_vel: oregl.Texture_Handle,
-	u_vel_sampler: oregl.Sampler_Handle,
+	u_camera_px: Maybe([2]f32),
+	u_inv_res: Maybe([2]f32),
+	u_time: Maybe(f32),
+	u_player_px: Maybe([2]f32),
+	u_atlas_albedo: Maybe(oregl.Sampled_Texture),
+	u_atlas_emissive: Maybe(oregl.Sampled_Texture),
+	u_atlas_normal: Maybe(oregl.Sampled_Texture),
+	u_vel: Maybe(oregl.Sampled_Texture),
 }
 
 sprite_mrt_bindings :: proc(u: Sprite_Mrt_Uniforms) -> [8]oregl.Uniform_Binding {
-	return {
-		{name = "u_camera_px", value = u.u_camera_px},
-		{name = "u_inv_res", value = u.u_inv_res},
-		{name = "u_time", value = u.u_time},
-		{name = "u_player_px", value = u.u_player_px},
-		{name = "u_atlas_albedo", value = u.u_atlas_albedo, sampler = u.u_atlas_albedo_sampler},
-		{name = "u_atlas_emissive", value = u.u_atlas_emissive, sampler = u.u_atlas_emissive_sampler},
-		{name = "u_atlas_normal", value = u.u_atlas_normal, sampler = u.u_atlas_normal_sampler},
-		{name = "u_vel", value = u.u_vel, sampler = u.u_vel_sampler},
+	out: [8]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_camera_px.?; ok {
+		out[n] = {name = "u_camera_px", value = v}
+		n += 1
 	}
+	if v, ok := u.u_inv_res.?; ok {
+		out[n] = {name = "u_inv_res", value = v}
+		n += 1
+	}
+	if v, ok := u.u_time.?; ok {
+		out[n] = {name = "u_time", value = v}
+		n += 1
+	}
+	if v, ok := u.u_player_px.?; ok {
+		out[n] = {name = "u_player_px", value = v}
+		n += 1
+	}
+	if v, ok := u.u_atlas_albedo.?; ok {
+		out[n] = oregl.uniform_sampler("u_atlas_albedo", v)
+		n += 1
+	}
+	if v, ok := u.u_atlas_emissive.?; ok {
+		out[n] = oregl.uniform_sampler("u_atlas_emissive", v)
+		n += 1
+	}
+	if v, ok := u.u_atlas_normal.?; ok {
+		out[n] = oregl.uniform_sampler("u_atlas_normal", v)
+		n += 1
+	}
+	if v, ok := u.u_vel.?; ok {
+		out[n] = oregl.uniform_sampler("u_vel", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_sprite_mrt :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
@@ -200,18 +305,25 @@ shdc_watch_water_mask :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_E
 	return {command = cmd, vert_path = "water_mask.vert", frag_path = "water_mask.frag"}
 }
 
+U_SHADOW_PREP_U_ALBEDO :: "u_albedo"
+U_SHADOW_PREP_U_OCCLUDER :: "u_occluder"
 Shadow_Prep_Uniforms :: struct {
-	u_albedo: oregl.Texture_Handle,
-	u_albedo_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_albedo: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 shadow_prep_bindings :: proc(u: Shadow_Prep_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_albedo", value = u.u_albedo, sampler = u.u_albedo_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_albedo.?; ok {
+		out[n] = oregl.uniform_sampler("u_albedo", v)
+		n += 1
 	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_shadow_prep_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -222,20 +334,31 @@ shdc_watch_shadow_prep_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Wa
 }
 shdc_watch_shadow_prep :: proc{shdc_watch_shadow_prep_pass, shdc_watch_shadow_prep_cmd}
 
+U_JFA_SEED_U_INCLUDE_EMISSIVE :: "u_include_emissive"
+U_JFA_SEED_U_OCCLUDER :: "u_occluder"
+U_JFA_SEED_U_EMISSIVE :: "u_emissive"
 Jfa_Seed_Uniforms :: struct {
-	u_include_emissive: i32,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
-	u_emissive: oregl.Texture_Handle,
-	u_emissive_sampler: oregl.Sampler_Handle,
+	u_include_emissive: Maybe(i32),
+	u_occluder: Maybe(oregl.Sampled_Texture),
+	u_emissive: Maybe(oregl.Sampled_Texture),
 }
 
 jfa_seed_bindings :: proc(u: Jfa_Seed_Uniforms) -> [3]oregl.Uniform_Binding {
-	return {
-		{name = "u_include_emissive", value = u.u_include_emissive},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
-		{name = "u_emissive", value = u.u_emissive, sampler = u.u_emissive_sampler},
+	out: [3]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_include_emissive.?; ok {
+		out[n] = {name = "u_include_emissive", value = v}
+		n += 1
 	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	if v, ok := u.u_emissive.?; ok {
+		out[n] = oregl.uniform_sampler("u_emissive", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_jfa_seed_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -246,17 +369,25 @@ shdc_watch_jfa_seed_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch
 }
 shdc_watch_jfa_seed :: proc{shdc_watch_jfa_seed_pass, shdc_watch_jfa_seed_cmd}
 
+U_JFA_STEP_U_STEP_PX :: "u_step_px"
+U_JFA_STEP_U_JFA :: "u_jfa"
 Jfa_Step_Uniforms :: struct {
-	u_step_px: i32,
-	u_jfa: oregl.Texture_Handle,
-	u_jfa_sampler: oregl.Sampler_Handle,
+	u_step_px: Maybe(i32),
+	u_jfa: Maybe(oregl.Sampled_Texture),
 }
 
 jfa_step_bindings :: proc(u: Jfa_Step_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_step_px", value = u.u_step_px},
-		{name = "u_jfa", value = u.u_jfa, sampler = u.u_jfa_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_step_px.?; ok {
+		out[n] = {name = "u_step_px", value = v}
+		n += 1
 	}
+	if v, ok := u.u_jfa.?; ok {
+		out[n] = oregl.uniform_sampler("u_jfa", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_jfa_step_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -267,18 +398,25 @@ shdc_watch_jfa_step_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch
 }
 shdc_watch_jfa_step :: proc{shdc_watch_jfa_step_pass, shdc_watch_jfa_step_cmd}
 
+U_JFA_SDF_U_JFA :: "u_jfa"
+U_JFA_SDF_U_OCCLUDER :: "u_occluder"
 Jfa_Sdf_Uniforms :: struct {
-	u_jfa: oregl.Texture_Handle,
-	u_jfa_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_jfa: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 jfa_sdf_bindings :: proc(u: Jfa_Sdf_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_jfa", value = u.u_jfa, sampler = u.u_jfa_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_jfa.?; ok {
+		out[n] = oregl.uniform_sampler("u_jfa", v)
+		n += 1
 	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_jfa_sdf_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -289,30 +427,55 @@ shdc_watch_jfa_sdf_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_
 }
 shdc_watch_jfa_sdf :: proc{shdc_watch_jfa_sdf_pass, shdc_watch_jfa_sdf_cmd}
 
+U_RC_SCENE_U_EMISSIVE_BOOST :: "u_emissive_boost"
+U_RC_SCENE_U_BOUNCE_STRENGTH :: "u_bounce_strength"
+U_RC_SCENE_U_HAS_PREV_LIT :: "u_has_prev_lit"
+U_RC_SCENE_U_ALBEDO :: "u_albedo"
+U_RC_SCENE_U_EMISSIVE :: "u_emissive"
+U_RC_SCENE_U_OCCLUDER :: "u_occluder"
+U_RC_SCENE_U_PREV_LIT :: "u_prev_lit"
 Rc_Scene_Uniforms :: struct {
-	u_emissive_boost: f32,
-	u_bounce_strength: f32,
-	u_has_prev_lit: i32,
-	u_albedo: oregl.Texture_Handle,
-	u_albedo_sampler: oregl.Sampler_Handle,
-	u_emissive: oregl.Texture_Handle,
-	u_emissive_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
-	u_prev_lit: oregl.Texture_Handle,
-	u_prev_lit_sampler: oregl.Sampler_Handle,
+	u_emissive_boost: Maybe(f32),
+	u_bounce_strength: Maybe(f32),
+	u_has_prev_lit: Maybe(i32),
+	u_albedo: Maybe(oregl.Sampled_Texture),
+	u_emissive: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
+	u_prev_lit: Maybe(oregl.Sampled_Texture),
 }
 
 rc_scene_bindings :: proc(u: Rc_Scene_Uniforms) -> [7]oregl.Uniform_Binding {
-	return {
-		{name = "u_emissive_boost", value = u.u_emissive_boost},
-		{name = "u_bounce_strength", value = u.u_bounce_strength},
-		{name = "u_has_prev_lit", value = u.u_has_prev_lit},
-		{name = "u_albedo", value = u.u_albedo, sampler = u.u_albedo_sampler},
-		{name = "u_emissive", value = u.u_emissive, sampler = u.u_emissive_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
-		{name = "u_prev_lit", value = u.u_prev_lit, sampler = u.u_prev_lit_sampler},
+	out: [7]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_emissive_boost.?; ok {
+		out[n] = {name = "u_emissive_boost", value = v}
+		n += 1
 	}
+	if v, ok := u.u_bounce_strength.?; ok {
+		out[n] = {name = "u_bounce_strength", value = v}
+		n += 1
+	}
+	if v, ok := u.u_has_prev_lit.?; ok {
+		out[n] = {name = "u_has_prev_lit", value = v}
+		n += 1
+	}
+	if v, ok := u.u_albedo.?; ok {
+		out[n] = oregl.uniform_sampler("u_albedo", v)
+		n += 1
+	}
+	if v, ok := u.u_emissive.?; ok {
+		out[n] = oregl.uniform_sampler("u_emissive", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	if v, ok := u.u_prev_lit.?; ok {
+		out[n] = oregl.uniform_sampler("u_prev_lit", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_rc_scene_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -323,35 +486,73 @@ shdc_watch_rc_scene_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch
 }
 shdc_watch_rc_scene :: proc{shdc_watch_rc_scene_pass, shdc_watch_rc_scene_cmd}
 
+U_RC_CASCADE_U_CASCADE_IDX :: "u_cascade_idx"
+U_RC_CASCADE_U_CASCADE_COUNT :: "u_cascade_count"
+U_RC_CASCADE_U_PROBE_STEP :: "u_probe_step"
+U_RC_CASCADE_U_ANGLE_DIM :: "u_angle_dim"
+U_RC_CASCADE_U_T_START :: "u_t_start"
+U_RC_CASCADE_U_T_END :: "u_t_end"
+U_RC_CASCADE_U_UP_T_START :: "u_up_t_start"
+U_RC_CASCADE_U_RC_SCENE :: "u_rc_scene"
+U_RC_CASCADE_U_SDF :: "u_sdf"
+U_RC_CASCADE_U_UPPER_CASCADE :: "u_upper_cascade"
 Rc_Cascade_Uniforms :: struct {
-	u_cascade_idx: u32,
-	u_cascade_count: u32,
-	u_probe_step: u32,
-	u_angle_dim: u32,
-	u_t_start: f32,
-	u_t_end: f32,
-	u_up_t_start: f32,
-	u_rc_scene: oregl.Texture_Handle,
-	u_rc_scene_sampler: oregl.Sampler_Handle,
-	u_sdf: oregl.Texture_Handle,
-	u_sdf_sampler: oregl.Sampler_Handle,
-	u_upper_cascade: oregl.Texture_Handle,
-	u_upper_cascade_sampler: oregl.Sampler_Handle,
+	u_cascade_idx: Maybe(u32),
+	u_cascade_count: Maybe(u32),
+	u_probe_step: Maybe(u32),
+	u_angle_dim: Maybe(u32),
+	u_t_start: Maybe(f32),
+	u_t_end: Maybe(f32),
+	u_up_t_start: Maybe(f32),
+	u_rc_scene: Maybe(oregl.Sampled_Texture),
+	u_sdf: Maybe(oregl.Sampled_Texture),
+	u_upper_cascade: Maybe(oregl.Sampled_Texture),
 }
 
 rc_cascade_bindings :: proc(u: Rc_Cascade_Uniforms) -> [10]oregl.Uniform_Binding {
-	return {
-		{name = "u_cascade_idx", value = u.u_cascade_idx},
-		{name = "u_cascade_count", value = u.u_cascade_count},
-		{name = "u_probe_step", value = u.u_probe_step},
-		{name = "u_angle_dim", value = u.u_angle_dim},
-		{name = "u_t_start", value = u.u_t_start},
-		{name = "u_t_end", value = u.u_t_end},
-		{name = "u_up_t_start", value = u.u_up_t_start},
-		{name = "u_rc_scene", value = u.u_rc_scene, sampler = u.u_rc_scene_sampler},
-		{name = "u_sdf", value = u.u_sdf, sampler = u.u_sdf_sampler},
-		{name = "u_upper_cascade", value = u.u_upper_cascade, sampler = u.u_upper_cascade_sampler},
+	out: [10]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_cascade_idx.?; ok {
+		out[n] = {name = "u_cascade_idx", value = v}
+		n += 1
 	}
+	if v, ok := u.u_cascade_count.?; ok {
+		out[n] = {name = "u_cascade_count", value = v}
+		n += 1
+	}
+	if v, ok := u.u_probe_step.?; ok {
+		out[n] = {name = "u_probe_step", value = v}
+		n += 1
+	}
+	if v, ok := u.u_angle_dim.?; ok {
+		out[n] = {name = "u_angle_dim", value = v}
+		n += 1
+	}
+	if v, ok := u.u_t_start.?; ok {
+		out[n] = {name = "u_t_start", value = v}
+		n += 1
+	}
+	if v, ok := u.u_t_end.?; ok {
+		out[n] = {name = "u_t_end", value = v}
+		n += 1
+	}
+	if v, ok := u.u_up_t_start.?; ok {
+		out[n] = {name = "u_up_t_start", value = v}
+		n += 1
+	}
+	if v, ok := u.u_rc_scene.?; ok {
+		out[n] = oregl.uniform_sampler("u_rc_scene", v)
+		n += 1
+	}
+	if v, ok := u.u_sdf.?; ok {
+		out[n] = oregl.uniform_sampler("u_sdf", v)
+		n += 1
+	}
+	if v, ok := u.u_upper_cascade.?; ok {
+		out[n] = oregl.uniform_sampler("u_upper_cascade", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_rc_cascade_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -362,28 +563,49 @@ shdc_watch_rc_cascade_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Wat
 }
 shdc_watch_rc_cascade :: proc{shdc_watch_rc_cascade_pass, shdc_watch_rc_cascade_cmd}
 
+U_RC_RESOLVE_U_AMBIENT :: "u_ambient"
+U_RC_RESOLVE_U_FLAGS :: "u_flags"
+U_RC_RESOLVE_U_C0 :: "u_c0"
+U_RC_RESOLVE_U_OCCLUDER :: "u_occluder"
+U_RC_RESOLVE_U_NORMAL :: "u_normal"
+U_RC_RESOLVE_U_SDF :: "u_sdf"
 Rc_Resolve_Uniforms :: struct {
-	u_ambient: f32,
-	u_flags: u32,
-	u_c0: oregl.Texture_Handle,
-	u_c0_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
-	u_normal: oregl.Texture_Handle,
-	u_normal_sampler: oregl.Sampler_Handle,
-	u_sdf: oregl.Texture_Handle,
-	u_sdf_sampler: oregl.Sampler_Handle,
+	u_ambient: Maybe(f32),
+	u_flags: Maybe(u32),
+	u_c0: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
+	u_normal: Maybe(oregl.Sampled_Texture),
+	u_sdf: Maybe(oregl.Sampled_Texture),
 }
 
 rc_resolve_bindings :: proc(u: Rc_Resolve_Uniforms) -> [6]oregl.Uniform_Binding {
-	return {
-		{name = "u_ambient", value = u.u_ambient},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_c0", value = u.u_c0, sampler = u.u_c0_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
-		{name = "u_normal", value = u.u_normal, sampler = u.u_normal_sampler},
-		{name = "u_sdf", value = u.u_sdf, sampler = u.u_sdf_sampler},
+	out: [6]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_ambient.?; ok {
+		out[n] = {name = "u_ambient", value = v}
+		n += 1
 	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_c0.?; ok {
+		out[n] = oregl.uniform_sampler("u_c0", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	if v, ok := u.u_normal.?; ok {
+		out[n] = oregl.uniform_sampler("u_normal", v)
+		n += 1
+	}
+	if v, ok := u.u_sdf.?; ok {
+		out[n] = oregl.uniform_sampler("u_sdf", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_rc_resolve_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -399,63 +621,122 @@ ATTR_LIGHT_QUAD_A_COLOR_EXP :: i32(1)
 ATTR_LIGHT_QUAD_A_SHAPE_PARAMS :: i32(2)
 ATTR_LIGHT_QUAD_A_SOFT_SPEC :: i32(3)
 ATTR_LIGHT_QUAD_A_FLAGS_KIND :: i32(4)
+U_LIGHT_QUAD_U_FLAGS :: "u_flags"
+U_LIGHT_QUAD_U_LIGHTING_MODE :: "u_lighting_mode"
+U_LIGHT_QUAD_U_SDF_SOFTNESS :: "u_sdf_softness"
+U_LIGHT_QUAD_U_GENERIC_SOFTNESS :: "u_generic_softness"
+U_LIGHT_QUAD_U_GENERIC_ABSORPTION :: "u_generic_absorption"
+U_LIGHT_QUAD_U_GENERIC_STEP_PX :: "u_generic_step_px"
+U_LIGHT_QUAD_U_OCCLUDER :: "u_occluder"
+U_LIGHT_QUAD_U_NORMAL :: "u_normal"
+U_LIGHT_QUAD_U_SDF :: "u_sdf"
+U_LIGHT_QUAD_U_SHADOW :: "u_shadow"
 Light_Quad_Uniforms :: struct {
-	u_flags: u32,
-	u_lighting_mode: u32,
-	u_sdf_softness: f32,
-	u_generic_softness: f32,
-	u_generic_absorption: f32,
-	u_generic_step_px: f32,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
-	u_normal: oregl.Texture_Handle,
-	u_normal_sampler: oregl.Sampler_Handle,
-	u_sdf: oregl.Texture_Handle,
-	u_sdf_sampler: oregl.Sampler_Handle,
-	u_shadow: oregl.Texture_Handle,
-	u_shadow_sampler: oregl.Sampler_Handle,
+	u_flags: Maybe(u32),
+	u_lighting_mode: Maybe(u32),
+	u_sdf_softness: Maybe(f32),
+	u_generic_softness: Maybe(f32),
+	u_generic_absorption: Maybe(f32),
+	u_generic_step_px: Maybe(f32),
+	u_occluder: Maybe(oregl.Sampled_Texture),
+	u_normal: Maybe(oregl.Sampled_Texture),
+	u_sdf: Maybe(oregl.Sampled_Texture),
+	u_shadow: Maybe(oregl.Sampled_Texture),
 }
 
 light_quad_bindings :: proc(u: Light_Quad_Uniforms) -> [10]oregl.Uniform_Binding {
-	return {
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_lighting_mode", value = u.u_lighting_mode},
-		{name = "u_sdf_softness", value = u.u_sdf_softness},
-		{name = "u_generic_softness", value = u.u_generic_softness},
-		{name = "u_generic_absorption", value = u.u_generic_absorption},
-		{name = "u_generic_step_px", value = u.u_generic_step_px},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
-		{name = "u_normal", value = u.u_normal, sampler = u.u_normal_sampler},
-		{name = "u_sdf", value = u.u_sdf, sampler = u.u_sdf_sampler},
-		{name = "u_shadow", value = u.u_shadow, sampler = u.u_shadow_sampler},
+	out: [10]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
 	}
+	if v, ok := u.u_lighting_mode.?; ok {
+		out[n] = {name = "u_lighting_mode", value = v}
+		n += 1
+	}
+	if v, ok := u.u_sdf_softness.?; ok {
+		out[n] = {name = "u_sdf_softness", value = v}
+		n += 1
+	}
+	if v, ok := u.u_generic_softness.?; ok {
+		out[n] = {name = "u_generic_softness", value = v}
+		n += 1
+	}
+	if v, ok := u.u_generic_absorption.?; ok {
+		out[n] = {name = "u_generic_absorption", value = v}
+		n += 1
+	}
+	if v, ok := u.u_generic_step_px.?; ok {
+		out[n] = {name = "u_generic_step_px", value = v}
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	if v, ok := u.u_normal.?; ok {
+		out[n] = oregl.uniform_sampler("u_normal", v)
+		n += 1
+	}
+	if v, ok := u.u_sdf.?; ok {
+		out[n] = oregl.uniform_sampler("u_sdf", v)
+		n += 1
+	}
+	if v, ok := u.u_shadow.?; ok {
+		out[n] = oregl.uniform_sampler("u_shadow", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_light_quad :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "light_quad.vert", frag_path = "light_quad.frag"}
 }
 
+U_LIGHTING_RESOLVE_U_FLAGS :: "u_flags"
+U_LIGHTING_RESOLVE_U_LIGHTING_MODE :: "u_lighting_mode"
+U_LIGHTING_RESOLVE_U_SDF_AO_STRENGTH :: "u_sdf_ao_strength"
+U_LIGHTING_RESOLVE_U_LIGHT_HDR :: "u_light_hdr"
+U_LIGHTING_RESOLVE_U_SMOKE :: "u_smoke"
+U_LIGHTING_RESOLVE_U_SDF :: "u_sdf"
 Lighting_Resolve_Uniforms :: struct {
-	u_flags: u32,
-	u_lighting_mode: u32,
-	u_sdf_ao_strength: f32,
-	u_light_hdr: oregl.Texture_Handle,
-	u_light_hdr_sampler: oregl.Sampler_Handle,
-	u_smoke: oregl.Texture_Handle,
-	u_smoke_sampler: oregl.Sampler_Handle,
-	u_sdf: oregl.Texture_Handle,
-	u_sdf_sampler: oregl.Sampler_Handle,
+	u_flags: Maybe(u32),
+	u_lighting_mode: Maybe(u32),
+	u_sdf_ao_strength: Maybe(f32),
+	u_light_hdr: Maybe(oregl.Sampled_Texture),
+	u_smoke: Maybe(oregl.Sampled_Texture),
+	u_sdf: Maybe(oregl.Sampled_Texture),
 }
 
 lighting_resolve_bindings :: proc(u: Lighting_Resolve_Uniforms) -> [6]oregl.Uniform_Binding {
-	return {
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_lighting_mode", value = u.u_lighting_mode},
-		{name = "u_sdf_ao_strength", value = u.u_sdf_ao_strength},
-		{name = "u_light_hdr", value = u.u_light_hdr, sampler = u.u_light_hdr_sampler},
-		{name = "u_smoke", value = u.u_smoke, sampler = u.u_smoke_sampler},
-		{name = "u_sdf", value = u.u_sdf, sampler = u.u_sdf_sampler},
+	out: [6]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
 	}
+	if v, ok := u.u_lighting_mode.?; ok {
+		out[n] = {name = "u_lighting_mode", value = v}
+		n += 1
+	}
+	if v, ok := u.u_sdf_ao_strength.?; ok {
+		out[n] = {name = "u_sdf_ao_strength", value = v}
+		n += 1
+	}
+	if v, ok := u.u_light_hdr.?; ok {
+		out[n] = oregl.uniform_sampler("u_light_hdr", v)
+		n += 1
+	}
+	if v, ok := u.u_smoke.?; ok {
+		out[n] = oregl.uniform_sampler("u_smoke", v)
+		n += 1
+	}
+	if v, ok := u.u_sdf.?; ok {
+		out[n] = oregl.uniform_sampler("u_sdf", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_lighting_resolve_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -466,35 +747,67 @@ shdc_watch_lighting_resolve_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shad
 }
 shdc_watch_lighting_resolve :: proc{shdc_watch_lighting_resolve_pass, shdc_watch_lighting_resolve_cmd}
 
+U_COMPOSITE_U_EYE_POS_UV :: "u_eye_pos_uv"
+U_COMPOSITE_U_AIM_DIR :: "u_aim_dir"
+U_COMPOSITE_U_CONE_PARAMS :: "u_cone_params"
+U_COMPOSITE_U_FLAGS :: "u_flags"
+U_COMPOSITE_U_ALBEDO :: "u_albedo"
+U_COMPOSITE_U_LIGHT :: "u_light"
+U_COMPOSITE_U_EMISSIVE :: "u_emissive"
+U_COMPOSITE_U_SMOKE :: "u_smoke"
+U_COMPOSITE_U_OCCLUDER :: "u_occluder"
 Composite_Uniforms :: struct {
-	u_eye_pos_uv: [2]f32,
-	u_aim_dir: [2]f32,
-	u_cone_params: [4]f32,
-	u_flags: u32,
-	u_albedo: oregl.Texture_Handle,
-	u_albedo_sampler: oregl.Sampler_Handle,
-	u_light: oregl.Texture_Handle,
-	u_light_sampler: oregl.Sampler_Handle,
-	u_emissive: oregl.Texture_Handle,
-	u_emissive_sampler: oregl.Sampler_Handle,
-	u_smoke: oregl.Texture_Handle,
-	u_smoke_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
+	u_eye_pos_uv: Maybe([2]f32),
+	u_aim_dir: Maybe([2]f32),
+	u_cone_params: Maybe([4]f32),
+	u_flags: Maybe(u32),
+	u_albedo: Maybe(oregl.Sampled_Texture),
+	u_light: Maybe(oregl.Sampled_Texture),
+	u_emissive: Maybe(oregl.Sampled_Texture),
+	u_smoke: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
 }
 
 composite_bindings :: proc(u: Composite_Uniforms) -> [9]oregl.Uniform_Binding {
-	return {
-		{name = "u_eye_pos_uv", value = u.u_eye_pos_uv},
-		{name = "u_aim_dir", value = u.u_aim_dir},
-		{name = "u_cone_params", value = u.u_cone_params},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_albedo", value = u.u_albedo, sampler = u.u_albedo_sampler},
-		{name = "u_light", value = u.u_light, sampler = u.u_light_sampler},
-		{name = "u_emissive", value = u.u_emissive, sampler = u.u_emissive_sampler},
-		{name = "u_smoke", value = u.u_smoke, sampler = u.u_smoke_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
+	out: [9]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_eye_pos_uv.?; ok {
+		out[n] = {name = "u_eye_pos_uv", value = v}
+		n += 1
 	}
+	if v, ok := u.u_aim_dir.?; ok {
+		out[n] = {name = "u_aim_dir", value = v}
+		n += 1
+	}
+	if v, ok := u.u_cone_params.?; ok {
+		out[n] = {name = "u_cone_params", value = v}
+		n += 1
+	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_albedo.?; ok {
+		out[n] = oregl.uniform_sampler("u_albedo", v)
+		n += 1
+	}
+	if v, ok := u.u_light.?; ok {
+		out[n] = oregl.uniform_sampler("u_light", v)
+		n += 1
+	}
+	if v, ok := u.u_emissive.?; ok {
+		out[n] = oregl.uniform_sampler("u_emissive", v)
+		n += 1
+	}
+	if v, ok := u.u_smoke.?; ok {
+		out[n] = oregl.uniform_sampler("u_smoke", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_composite_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -508,43 +821,68 @@ shdc_watch_composite :: proc{shdc_watch_composite_pass, shdc_watch_composite_cmd
 ATTR_WATER_POOL_A_RECT_UV :: i32(0)
 ATTR_WATER_POOL_A_TINT_REFL :: i32(1)
 ATTR_WATER_POOL_A_PARAMS :: i32(2)
+U_WATER_POOL_U_TIME :: "u_time"
+U_WATER_POOL_U_FLAGS :: "u_flags"
+U_WATER_POOL_U_SCENE :: "u_scene"
+U_WATER_POOL_U_OCCLUDER :: "u_occluder"
+U_WATER_POOL_U_VEL :: "u_vel"
 Water_Pool_Uniforms :: struct {
-	u_time: f32,
-	u_flags: u32,
-	u_scene: oregl.Texture_Handle,
-	u_scene_sampler: oregl.Sampler_Handle,
-	u_occluder: oregl.Texture_Handle,
-	u_occluder_sampler: oregl.Sampler_Handle,
-	u_vel: oregl.Texture_Handle,
-	u_vel_sampler: oregl.Sampler_Handle,
+	u_time: Maybe(f32),
+	u_flags: Maybe(u32),
+	u_scene: Maybe(oregl.Sampled_Texture),
+	u_occluder: Maybe(oregl.Sampled_Texture),
+	u_vel: Maybe(oregl.Sampled_Texture),
 }
 
 water_pool_bindings :: proc(u: Water_Pool_Uniforms) -> [5]oregl.Uniform_Binding {
-	return {
-		{name = "u_time", value = u.u_time},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_scene", value = u.u_scene, sampler = u.u_scene_sampler},
-		{name = "u_occluder", value = u.u_occluder, sampler = u.u_occluder_sampler},
-		{name = "u_vel", value = u.u_vel, sampler = u.u_vel_sampler},
+	out: [5]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_time.?; ok {
+		out[n] = {name = "u_time", value = v}
+		n += 1
 	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_scene.?; ok {
+		out[n] = oregl.uniform_sampler("u_scene", v)
+		n += 1
+	}
+	if v, ok := u.u_occluder.?; ok {
+		out[n] = oregl.uniform_sampler("u_occluder", v)
+		n += 1
+	}
+	if v, ok := u.u_vel.?; ok {
+		out[n] = oregl.uniform_sampler("u_vel", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_water_pool :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "water_pool.vert", frag_path = "water_pool.frag"}
 }
 
+U_BLOOM_EXTRACT_U_SCENE :: "u_scene"
+U_BLOOM_EXTRACT_U_EMISSIVE :: "u_emissive"
 Bloom_Extract_Uniforms :: struct {
-	u_scene: oregl.Texture_Handle,
-	u_scene_sampler: oregl.Sampler_Handle,
-	u_emissive: oregl.Texture_Handle,
-	u_emissive_sampler: oregl.Sampler_Handle,
+	u_scene: Maybe(oregl.Sampled_Texture),
+	u_emissive: Maybe(oregl.Sampled_Texture),
 }
 
 bloom_extract_bindings :: proc(u: Bloom_Extract_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_scene", value = u.u_scene, sampler = u.u_scene_sampler},
-		{name = "u_emissive", value = u.u_emissive, sampler = u.u_emissive_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_scene.?; ok {
+		out[n] = oregl.uniform_sampler("u_scene", v)
+		n += 1
 	}
+	if v, ok := u.u_emissive.?; ok {
+		out[n] = oregl.uniform_sampler("u_emissive", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_bloom_extract_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -555,17 +893,25 @@ shdc_watch_bloom_extract_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_
 }
 shdc_watch_bloom_extract :: proc{shdc_watch_bloom_extract_pass, shdc_watch_bloom_extract_cmd}
 
+U_BLOOM_BLUR_U_DIR_TEXEL :: "u_dir_texel"
+U_BLOOM_BLUR_U_SRC :: "u_src"
 Bloom_Blur_Uniforms :: struct {
-	u_dir_texel: [2]f32,
-	u_src: oregl.Texture_Handle,
-	u_src_sampler: oregl.Sampler_Handle,
+	u_dir_texel: Maybe([2]f32),
+	u_src: Maybe(oregl.Sampled_Texture),
 }
 
 bloom_blur_bindings :: proc(u: Bloom_Blur_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_dir_texel", value = u.u_dir_texel},
-		{name = "u_src", value = u.u_src, sampler = u.u_src_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_dir_texel.?; ok {
+		out[n] = {name = "u_dir_texel", value = v}
+		n += 1
 	}
+	if v, ok := u.u_src.?; ok {
+		out[n] = oregl.uniform_sampler("u_src", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_bloom_blur_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -576,18 +922,25 @@ shdc_watch_bloom_blur_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Wat
 }
 shdc_watch_bloom_blur :: proc{shdc_watch_bloom_blur_pass, shdc_watch_bloom_blur_cmd}
 
+U_BLOOM_COMBINE_U_TIGHT :: "u_tight"
+U_BLOOM_COMBINE_U_WIDE :: "u_wide"
 Bloom_Combine_Uniforms :: struct {
-	u_tight: oregl.Texture_Handle,
-	u_tight_sampler: oregl.Sampler_Handle,
-	u_wide: oregl.Texture_Handle,
-	u_wide_sampler: oregl.Sampler_Handle,
+	u_tight: Maybe(oregl.Sampled_Texture),
+	u_wide: Maybe(oregl.Sampled_Texture),
 }
 
 bloom_combine_bindings :: proc(u: Bloom_Combine_Uniforms) -> [2]oregl.Uniform_Binding {
-	return {
-		{name = "u_tight", value = u.u_tight, sampler = u.u_tight_sampler},
-		{name = "u_wide", value = u.u_wide, sampler = u.u_wide_sampler},
+	out: [2]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_tight.?; ok {
+		out[n] = oregl.uniform_sampler("u_tight", v)
+		n += 1
 	}
+	if v, ok := u.u_wide.?; ok {
+		out[n] = oregl.uniform_sampler("u_wide", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_bloom_combine_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {
@@ -598,32 +951,67 @@ shdc_watch_bloom_combine_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_
 }
 shdc_watch_bloom_combine :: proc{shdc_watch_bloom_combine_pass, shdc_watch_bloom_combine_cmd}
 
+U_PRESENT_CRT_U_BLOOM_STRENGTH :: "u_bloom_strength"
+U_PRESENT_CRT_U_CRT_STRENGTH :: "u_crt_strength"
+U_PRESENT_CRT_U_TIME :: "u_time"
+U_PRESENT_CRT_U_INSPECT_PASS :: "u_inspect_pass"
+U_PRESENT_CRT_U_SCREEN_SIZE :: "u_screen_size"
+U_PRESENT_CRT_U_FLAGS :: "u_flags"
+U_PRESENT_CRT_U_GRAIN_STRENGTH :: "u_grain_strength"
+U_PRESENT_CRT_U_MAIN :: "u_main"
+U_PRESENT_CRT_U_BLOOM :: "u_bloom"
 Present_Crt_Uniforms :: struct {
-	u_bloom_strength: f32,
-	u_crt_strength: f32,
-	u_time: f32,
-	u_inspect_pass: u32,
-	u_screen_size: [2]f32,
-	u_flags: u32,
-	u_grain_strength: f32,
-	u_main: oregl.Texture_Handle,
-	u_main_sampler: oregl.Sampler_Handle,
-	u_bloom: oregl.Texture_Handle,
-	u_bloom_sampler: oregl.Sampler_Handle,
+	u_bloom_strength: Maybe(f32),
+	u_crt_strength: Maybe(f32),
+	u_time: Maybe(f32),
+	u_inspect_pass: Maybe(u32),
+	u_screen_size: Maybe([2]f32),
+	u_flags: Maybe(u32),
+	u_grain_strength: Maybe(f32),
+	u_main: Maybe(oregl.Sampled_Texture),
+	u_bloom: Maybe(oregl.Sampled_Texture),
 }
 
 present_crt_bindings :: proc(u: Present_Crt_Uniforms) -> [9]oregl.Uniform_Binding {
-	return {
-		{name = "u_bloom_strength", value = u.u_bloom_strength},
-		{name = "u_crt_strength", value = u.u_crt_strength},
-		{name = "u_time", value = u.u_time},
-		{name = "u_inspect_pass", value = u.u_inspect_pass},
-		{name = "u_screen_size", value = u.u_screen_size},
-		{name = "u_flags", value = u.u_flags},
-		{name = "u_grain_strength", value = u.u_grain_strength},
-		{name = "u_main", value = u.u_main, sampler = u.u_main_sampler},
-		{name = "u_bloom", value = u.u_bloom, sampler = u.u_bloom_sampler},
+	out: [9]oregl.Uniform_Binding
+	n := 0
+	if v, ok := u.u_bloom_strength.?; ok {
+		out[n] = {name = "u_bloom_strength", value = v}
+		n += 1
 	}
+	if v, ok := u.u_crt_strength.?; ok {
+		out[n] = {name = "u_crt_strength", value = v}
+		n += 1
+	}
+	if v, ok := u.u_time.?; ok {
+		out[n] = {name = "u_time", value = v}
+		n += 1
+	}
+	if v, ok := u.u_inspect_pass.?; ok {
+		out[n] = {name = "u_inspect_pass", value = v}
+		n += 1
+	}
+	if v, ok := u.u_screen_size.?; ok {
+		out[n] = {name = "u_screen_size", value = v}
+		n += 1
+	}
+	if v, ok := u.u_flags.?; ok {
+		out[n] = {name = "u_flags", value = v}
+		n += 1
+	}
+	if v, ok := u.u_grain_strength.?; ok {
+		out[n] = {name = "u_grain_strength", value = v}
+		n += 1
+	}
+	if v, ok := u.u_main.?; ok {
+		out[n] = oregl.uniform_sampler("u_main", v)
+		n += 1
+	}
+	if v, ok := u.u_bloom.?; ok {
+		out[n] = oregl.uniform_sampler("u_bloom", v)
+		n += 1
+	}
+	return out
 }
 
 shdc_watch_present_crt_pass :: proc(pass: oregl.Compute_Pass) -> oregl.Shader_Watch_Entry {

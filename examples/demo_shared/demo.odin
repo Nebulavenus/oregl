@@ -115,7 +115,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 		}
 	}
 
-	varyings := [2]string{"v_pos", "v_vel"}
+	varyings := TF_PARTICLE_TF_VARYINGS
 	tf_attrs := [2]oregl.Attribute_Desc{
 		{name = "a_pos", size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, pos)},
 		{name = "a_vel", size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, vel)},
@@ -238,12 +238,12 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 	}
 	oregl.buffer_subdata_value(d.ctx, d.frame_ubo, &ubo_data)
 
-	sim_uniforms := [2]oregl.Uniform_Binding{
-		{name = "u_texel", value = [2]f32{1.0 / f32(GRID_SIZE), 1.0 / f32(GRID_SIZE)}},
-		{name = "u_dt", value = f32(1.0)},
-	}
+	sim_uniforms := sim_bindings({
+		u_texel = [2]f32{1.0 / f32(GRID_SIZE), 1.0 / f32(GRID_SIZE)},
+		u_dt    = f32(1.0),
+	})
 	for _ in 0 ..< 4 {
-		oregl.compute_pass_step(d.ctx, d.sim_pass, &d.field, "u_state", sim_uniforms[:])
+		oregl.compute_pass_step(d.ctx, d.sim_pass, &d.field, U_SIM_U_STATE, sim_uniforms[:])
 	}
 
 	tf_uniforms := particle_tf_bindings({u_dt = clamped_dt})
@@ -256,7 +256,7 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		color = [4]f32{0.02, 0.03, 0.06, 1.0},
 	})
 
-	disp_u := display_bindings({u_field = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)})
+	disp_u := display_bindings({u_field = {source = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)}})
 	oregl.draw(d.ctx, d.display_cmd, {uniforms = disp_u[:]})
 
 	if oregl.scope_begin(d.ctx, d.particle_scope) {
@@ -316,9 +316,9 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 	}
 	defer oregl.compute_pass_destroy(ctx, &add_pass)
 
-	u := [1]oregl.Uniform_Binding{{name = "u_delta", value = f32(0.5)}}
+	u := test_add_bindings({u_delta = f32(0.5)})
 	for _ in 0 ..< 4 {
-		oregl.compute_pass_step(ctx, add_pass, &pp, "u_state", u[:])
+		oregl.compute_pass_step(ctx, add_pass, &pp, U_TEST_ADD_U_STATE, u[:])
 	}
 
 	red, ok3 := oregl.reduction_create(ctx, 4, 4, .Sum, .RGBA32F)

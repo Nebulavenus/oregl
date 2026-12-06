@@ -169,14 +169,25 @@ free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
 
 @(private="package")
 clone_uniform_bindings :: proc(ctx: ^Context, src: []Uniform_Binding) -> []Uniform_Binding {
-	if len(src) == 0 {
+	count := 0
+	for u in src {
+		if len(u.name) > 0 {
+			count += 1
+		}
+	}
+	if count == 0 {
 		return nil
 	}
-	dst := make([]Uniform_Binding, len(src), ctx.allocator)
-	for u, i in src {
-		dst[i] = u
-		dst[i].name = strings.clone(u.name, ctx.allocator)
-		dst[i].value = clone_uniform_value(ctx, u.value)
+	dst := make([]Uniform_Binding, count, ctx.allocator)
+	idx := 0
+	for u in src {
+		if len(u.name) == 0 {
+			continue
+		}
+		dst[idx] = u
+		dst[idx].name = strings.clone(u.name, ctx.allocator)
+		dst[idx].value = clone_uniform_value(ctx, u.value)
+		idx += 1
 	}
 	return dst
 }
@@ -788,6 +799,9 @@ release_pinned_texture_units :: proc(ctx: ^Context, pinned_mask: u32) {
 
 @(private="package")
 uniform_list_contains :: proc(list: []Uniform_Binding, name: string) -> bool {
+	if len(name) == 0 {
+		return false
+	}
 	for u in list {
 		if u.name == name {
 			return true
@@ -1160,6 +1174,9 @@ upload_uniform :: proc(
 	u: Uniform_Binding,
 	pinned_mask: ^u32,
 ) -> bool {
+	if len(u.name) == 0 {
+		return true
+	}
 	loc := program_uniform_location(ctx, prog_idx, u.name)
 	return upload_uniform_at_loc(ctx, prog_idx, loc, u, pinned_mask)
 }
@@ -2000,6 +2017,9 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 
 		if len(prev_uniforms) > 0 {
 			for pu, pi in prev_uniforms {
+				if len(pu.name) == 0 {
+					continue
+				}
 				dup := false
 				for pj in 0 ..< pi {
 					if prev_uniforms[pj].name == pu.name {
@@ -2250,6 +2270,9 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args = {})
 		ctx.scoped_instances = inst
 	}
 	for u in args.uniforms {
+		if len(u.name) == 0 {
+			continue
+		}
 		cu := u
 		cu.name = strings.clone(u.name, ctx.allocator)
 		cu.value = clone_uniform_value(ctx, u.value)

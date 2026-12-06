@@ -137,14 +137,17 @@ test_shdc_module_codegen_and_conflict_detection :: proc(t: ^testing.T) {
 	inc_path, _ := filepath.join({sdir, "common.glsl"}, alloc)
 	vert_path, _ := filepath.join({sdir, "tri.vert"}, alloc)
 	frag_path, _ := filepath.join({sdir, "tri.frag"}, alloc)
+	tf_path, _ := filepath.join({sdir, "tf.vert"}, alloc)
 	manifest_path, _ := filepath.join({sdir, "shaders.json"}, alloc)
 	defer delete(inc_path, alloc)
 	defer delete(vert_path, alloc)
 	defer delete(frag_path, alloc)
+	defer delete(tf_path, alloc)
 	defer delete(manifest_path, alloc)
 	defer os.remove(inc_path)
 	defer os.remove(vert_path)
 	defer os.remove(frag_path)
+	defer os.remove(tf_path)
 	defer os.remove(manifest_path)
 
 	inc_src := "#define MAX_N 4\nstruct Light { vec3 pos; float intensity; };\n"
@@ -167,6 +170,13 @@ uniform float map;
 out vec4 o;
 void main() { o = texture(u_albedo, v_uv) * map; }
 `
+	tf_src := `#version 300 es
+layout(location = 0) in vec2 a_in;
+uniform float u_dt;
+out vec2 v_out;
+out float v_age;
+void main() { v_out = a_in + vec2(u_dt); v_age = u_dt; }
+`
 	manifest_src := `{
   "package": "demo_pkg",
   "out": "../shaders_gen.odin",
@@ -179,6 +189,7 @@ void main() { o = texture(u_albedo, v_uv) * map; }
 	testing.expect(t, os.write_entire_file_from_string(inc_path, inc_src) == nil)
 	testing.expect(t, os.write_entire_file_from_string(vert_path, vert_src) == nil)
 	testing.expect(t, os.write_entire_file_from_string(frag_path, frag_src) == nil)
+	testing.expect(t, os.write_entire_file_from_string(tf_path, tf_src) == nil)
 	testing.expect(t, os.write_entire_file_from_string(manifest_path, manifest_src) == nil)
 
 	mod, err_msg, ok := load_shader_module(sdir, "", "", "", alloc)
@@ -202,8 +213,14 @@ void main() { o = texture(u_albedo, v_uv) * map; }
 	testing.expect(t, strings.contains(code, "#assert(size_of(SceneBlock_UBO) == 128)"))
 	testing.expect(t, strings.contains(code, "ATTR_TRI_A_POS :: i32(0)"))
 	testing.expect(t, strings.contains(code, "ATTR_TRI_A_UV :: i32(1)"))
-	testing.expect(t, strings.contains(code, "map_: f32,"))
-	testing.expect(t, strings.contains(code, "{name = \"map\", value = u.map_},"))
+	testing.expect(t, strings.contains(code, "U_TRI_U_ALBEDO :: \"u_albedo\""))
+	testing.expect(t, strings.contains(code, "U_TRI_MAP :: \"map\""))
+	testing.expect(t, strings.contains(code, "u_albedo: Maybe(oregl.Sampled_Texture),"))
+	testing.expect(t, strings.contains(code, "map_: Maybe(f32),"))
+	testing.expect(t, strings.contains(code, "oregl.uniform_sampler(\"u_albedo\", v)"))
+	testing.expect(t, strings.contains(code, "{name = \"map\", value = v}"))
+	testing.expect(t, strings.contains(code, "TF_TF_VARYINGS :: [2]string{\"v_out\", \"v_age\"}"))
+	testing.expect(t, strings.contains(code, "U_TF_U_DT :: \"u_dt\""))
 	testing.expect(t, strings.contains(code, "shdc_watch_tri :: proc(cmd: oregl.Command_Handle)"))
 	testing.expect(t, !strings.contains(code, "//"))
 

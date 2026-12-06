@@ -359,16 +359,17 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
+	sprite_static := sprite_mrt_bindings({
+		u_atlas_albedo   = {eng.atlas.albedo, eng.nearest_smp},
+		u_atlas_emissive = {eng.atlas.emissive, eng.nearest_smp},
+		u_atlas_normal   = {eng.atlas.normal, eng.nearest_smp},
+	})
 	eng.sprite_mrt_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_SPRITE_MRT,
-		frag  = SHDC_FRAG_SPRITE_MRT,
-		vao   = eng.sprite_vao,
-		count = 6,
-		uniforms = {
-			{name = "u_atlas_albedo", value = eng.atlas.albedo, sampler = eng.nearest_smp},
-			{name = "u_atlas_emissive", value = eng.atlas.emissive, sampler = eng.nearest_smp},
-			{name = "u_atlas_normal", value = eng.atlas.normal, sampler = eng.nearest_smp},
-		},
+		vert     = SHDC_VERT_SPRITE_MRT,
+		frag     = SHDC_FRAG_SPRITE_MRT,
+		vao      = eng.sprite_vao,
+		count    = 6,
+		uniforms = sprite_static[:],
 		state = oregl.State_Overrides{
 			depth = oregl.depth_state(enable = false, mask = false),
 			cull  = oregl.cull_state(enable = false),
@@ -440,17 +441,18 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	normal_tex := oregl.framebuffer_color_texture(ctx, eng.scene_mrt_fbo, 2)
 	occluder_tex := oregl.framebuffer_color_texture(ctx, eng.scene_mrt_fbo, 3)
 
+	light_static := light_quad_bindings({
+		u_occluder = {occluder_tex, eng.nearest_smp},
+		u_normal   = {normal_tex, eng.nearest_smp},
+		u_sdf      = {eng.sdf_fbo, eng.linear_smp},
+		u_shadow   = {eng.shadow_map_fbo, eng.trilinear_smp},
+	})
 	eng.light_quad_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_LIGHT_QUAD,
-		frag  = SHDC_FRAG_LIGHT_QUAD,
-		vao   = eng.light_vao,
-		count = 6,
-		uniforms = {
-			{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-			{name = "u_normal", value = normal_tex, sampler = eng.nearest_smp},
-			{name = "u_sdf", value = eng.sdf_fbo, sampler = eng.linear_smp},
-			{name = "u_shadow", value = eng.shadow_map_fbo, sampler = eng.trilinear_smp},
-		},
+		vert     = SHDC_VERT_LIGHT_QUAD,
+		frag     = SHDC_FRAG_LIGHT_QUAD,
+		vao      = eng.light_vao,
+		count    = 6,
+		uniforms = light_static[:],
 		state = oregl.State_Overrides{
 			depth = oregl.depth_state(enable = false, mask = false),
 			cull  = oregl.cull_state(enable = false),
@@ -472,15 +474,16 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
+	water_static := water_pool_bindings({
+		u_scene    = {eng.composite_fbo, eng.nearest_smp},
+		u_occluder = {occluder_tex, eng.nearest_smp},
+	})
 	eng.water_pool_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = SHDC_VERT_WATER_POOL,
-		frag  = SHDC_FRAG_WATER_POOL,
-		vao   = eng.water_pool_vao,
-		count = 6,
-		uniforms = {
-			{name = "u_scene", value = eng.composite_fbo, sampler = eng.nearest_smp},
-			{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-		},
+		vert     = SHDC_VERT_WATER_POOL,
+		frag     = SHDC_FRAG_WATER_POOL,
+		vao      = eng.water_pool_vao,
+		count    = 6,
+		uniforms = water_static[:],
 		state = oregl.State_Overrides{
 			framebuffer = eng.water_fbo,
 			viewport    = oregl.viewport_state(0, 0, INTERNAL_W, INTERNAL_H),
@@ -666,10 +669,8 @@ run_jfa_passes :: proc(eng: ^Engine, include_emissive: bool) -> (int, bool) {
 
 	seed_u := jfa_seed_bindings({
 		u_include_emissive = inc_i,
-		u_occluder         = occluder_tex,
-		u_occluder_sampler = eng.nearest_smp,
-		u_emissive         = emissive_tex,
-		u_emissive_sampler = eng.nearest_smp,
+		u_occluder         = {occluder_tex, eng.nearest_smp},
+		u_emissive         = {emissive_tex, eng.nearest_smp},
 	})
 	if !oregl.compute_pass_dispatch(ctx, eng.jfa_seed_pass, oregl.ping_pong_write_fbo(&eng.jfa), seed_u[:]) {
 		return 0, false
@@ -678,18 +679,15 @@ run_jfa_passes :: proc(eng: ^Engine, include_emissive: bool) -> (int, bool) {
 
 	steps := [9]i32{256, 128, 64, 32, 16, 8, 4, 2, 1}
 	for s in steps {
-		if !oregl.compute_pass_step(ctx, eng.jfa_step_pass, &eng.jfa, "u_jfa", {
-			{name = "u_step_px", value = s},
-		}, nil, eng.nearest_smp) {
+		step_u := jfa_step_bindings({u_step_px = s})
+		if !oregl.compute_pass_step(ctx, eng.jfa_step_pass, &eng.jfa, U_JFA_STEP_U_JFA, step_u[:], nil, eng.nearest_smp) {
 			return 0, false
 		}
 	}
 
 	sdf_u := jfa_sdf_bindings({
-		u_jfa              = oregl.ping_pong_read_texture(ctx, &eng.jfa),
-		u_jfa_sampler      = eng.nearest_smp,
-		u_occluder         = occluder_tex,
-		u_occluder_sampler = eng.nearest_smp,
+		u_jfa      = {oregl.ping_pong_read_texture(ctx, &eng.jfa), eng.nearest_smp},
+		u_occluder = {occluder_tex, eng.nearest_smp},
 	})
 	if !oregl.compute_pass_dispatch(ctx, eng.jfa_sdf_pass, eng.sdf_fbo, sdf_u[:]) {
 		return 0, false
@@ -704,17 +702,18 @@ engine_render_present :: proc(eng: ^Engine) -> bool {
 	cfg := st.config
 	flags_u32 := transmute(u32)config_to_flags(cfg)
 	sel_tex, sel_smp := selected_inspect_texture(eng)
-	return oregl.compute_pass_present(ctx, eng.present_crt_pass, {
-		{name = "u_bloom_strength", value = cfg.bloom_intensity},
-		{name = "u_crt_strength", value = cfg.crt_strength},
-		{name = "u_time", value = st.time},
-		{name = "u_inspect_pass", value = u32(cfg.inspect_pass)},
-		{name = "u_screen_size", value = [2]f32{f32(eng.screen_w), f32(eng.screen_h)}},
-		{name = "u_flags", value = flags_u32},
-		{name = "u_grain_strength", value = cfg.film_grain_strength},
-		{name = "u_main", value = sel_tex, sampler = sel_smp},
-		{name = "u_bloom", value = eng.bloom_b_fbo, sampler = eng.linear_smp},
-	}, nil, oregl.viewport_state(0, 0, eng.screen_w, eng.screen_h))
+	pres_u := present_crt_bindings({
+		u_bloom_strength = cfg.bloom_intensity,
+		u_crt_strength   = cfg.crt_strength,
+		u_time           = st.time,
+		u_inspect_pass   = u32(cfg.inspect_pass),
+		u_screen_size    = [2]f32{f32(eng.screen_w), f32(eng.screen_h)},
+		u_flags          = flags_u32,
+		u_grain_strength = cfg.film_grain_strength,
+		u_main           = {sel_tex, sel_smp},
+		u_bloom          = {eng.bloom_b_fbo, eng.linear_smp},
+	})
+	return oregl.compute_pass_present(ctx, eng.present_crt_pass, pres_u[:], nil, oregl.viewport_state(0, 0, eng.screen_w, eng.screen_h))
 }
 
 engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
@@ -770,41 +769,44 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 	init_frame_i := st.frame_count == 0 ? i32(1) : i32(0)
 	impulse_count_u := u32(len(st.batch_impulses))
 
-	if !oregl.compute_pass_dispatch(ctx, eng.fluid_vel_pass, eng.vel_tmp_fbo, {
-		{name = "u_time", value = st.time},
-		{name = "u_dt", value = dt},
-		{name = "u_flags", value = flags_u32},
-		{name = "u_init_frame", value = init_frame_i},
-		{name = "u_impulse_count", value = impulse_count_u},
-		{name = "u_prev_vel", value = oregl.ping_pong_read_texture(ctx, &eng.vel), sampler = eng.linear_smp},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-	}) {
+	vel_u := fluid_velocity_bindings({
+		u_time          = st.time,
+		u_dt            = dt,
+		u_flags         = flags_u32,
+		u_init_frame    = init_frame_i,
+		u_impulse_count = impulse_count_u,
+		u_prev_vel      = {oregl.ping_pong_read_texture(ctx, &eng.vel), eng.linear_smp},
+		u_occluder      = {occluder_tex, eng.nearest_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.fluid_vel_pass, eng.vel_tmp_fbo, vel_u[:]) {
 		return false
 	}
 	if capture_trace { push_trace_line(st, "01A FluidVelocity (160x90) -> FluidVel_Tmp") }
 
-	if !oregl.compute_pass_dispatch(ctx, eng.fluid_project_pass, oregl.ping_pong_write_fbo(&eng.vel), {
-		{name = "u_dt", value = dt},
-		{name = "u_flags", value = flags_u32},
-		{name = "u_init_frame", value = init_frame_i},
-		{name = "u_vel", value = eng.vel_tmp_fbo, sampler = eng.linear_smp},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-	}) {
+	proj_u := fluid_project_bindings({
+		u_dt         = dt,
+		u_flags      = flags_u32,
+		u_init_frame = init_frame_i,
+		u_vel        = {eng.vel_tmp_fbo, eng.linear_smp},
+		u_occluder   = {occluder_tex, eng.nearest_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.fluid_project_pass, oregl.ping_pong_write_fbo(&eng.vel), proj_u[:]) {
 		return false
 	}
 	oregl.ping_pong_swap(&eng.vel)
 	vel_tex := oregl.ping_pong_read_texture(ctx, &eng.vel)
 	if capture_trace { push_trace_line(st, "01B FluidProject  (160x90) -> FluidVel") }
 
-	if !oregl.compute_pass_step(ctx, eng.fluid_den_pass, &eng.den, "u_prev_den", {
-		{name = "u_dt", value = dt},
-		{name = "u_dissipation", value = cfg.smoke_dissipation},
-		{name = "u_flags", value = flags_u32},
-		{name = "u_init_frame", value = init_frame_i},
-		{name = "u_impulse_count", value = impulse_count_u},
-		{name = "u_vel", value = vel_tex, sampler = eng.linear_smp},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-	}, nil, eng.linear_smp) {
+	den_u := fluid_density_bindings({
+		u_dt            = dt,
+		u_dissipation   = cfg.smoke_dissipation,
+		u_flags         = flags_u32,
+		u_init_frame    = init_frame_i,
+		u_impulse_count = impulse_count_u,
+		u_vel           = {vel_tex, eng.linear_smp},
+		u_occluder      = {occluder_tex, eng.nearest_smp},
+	})
+	if !oregl.compute_pass_step(ctx, eng.fluid_den_pass, &eng.den, U_FLUID_DENSITY_U_PREV_DEN, den_u[:], nil, eng.linear_smp) {
 		return false
 	}
 	den_tex := oregl.ping_pong_read_texture(ctx, &eng.den)
@@ -826,14 +828,15 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 	if len(st.batch_sprites) > 0 {
 		player_px := [2]f32{st.player.pos.x * f32(INTERNAL_W), st.player.pos.y * f32(INTERNAL_H)}
 		inv_res := [2]f32{1.0 / f32(INTERNAL_W), 1.0 / f32(INTERNAL_H)}
+		spr_u := sprite_mrt_bindings({
+			u_time      = st.time,
+			u_camera_px = st.camera_px,
+			u_player_px = player_px,
+			u_inv_res   = inv_res,
+			u_vel       = {vel_tex, eng.linear_smp},
+		})
 		if !oregl.draw(ctx, eng.sprite_mrt_cmd, oregl.Draw_Args{
-			uniforms = {
-				{name = "u_time", value = st.time},
-				{name = "u_camera_px", value = st.camera_px},
-				{name = "u_player_px", value = player_px},
-				{name = "u_inv_res", value = inv_res},
-				{name = "u_vel", value = vel_tex, sampler = eng.linear_smp},
-			},
+			uniforms  = spr_u[:],
 			instances = i32(len(st.batch_sprites)),
 		}) {
 			oregl.pass_end(ctx)
@@ -855,10 +858,11 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 
 	need_shadow_map := cfg.lighting_mode == .Generic_Raymarch || cfg.inspect_pass == .Shadow_Map
 	if need_shadow_map {
-		if !oregl.compute_pass_dispatch(ctx, eng.shadow_prep_pass, eng.shadow_map_fbo, {
-			{name = "u_albedo", value = albedo_tex, sampler = eng.nearest_smp},
-			{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-		}) {
+		sh_u := shadow_prep_bindings({
+			u_albedo   = {albedo_tex, eng.nearest_smp},
+			u_occluder = {occluder_tex, eng.nearest_smp},
+		})
+		if !oregl.compute_pass_dispatch(ctx, eng.shadow_prep_pass, eng.shadow_map_fbo, sh_u[:]) {
 			return false
 		}
 		if !oregl.framebuffer_generate_mipmaps(ctx, eng.shadow_map_fbo) {
@@ -881,15 +885,16 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 
 	if cfg.lighting_mode == .Radiance_Cascades {
 		has_prev_i := st.frame_count > 1 ? i32(1) : i32(0)
-		if !oregl.compute_pass_dispatch(ctx, eng.rc_scene_pass, eng.rc_scene_fbo, {
-			{name = "u_emissive_boost", value = cfg.rc_emissive_boost},
-			{name = "u_bounce_strength", value = cfg.rc_bounce},
-			{name = "u_has_prev_lit", value = has_prev_i},
-			{name = "u_albedo", value = albedo_tex, sampler = eng.nearest_smp},
-			{name = "u_emissive", value = emissive_tex, sampler = eng.nearest_smp},
-			{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-			{name = "u_prev_lit", value = eng.prev_lit_fbo, sampler = eng.nearest_smp},
-		}) {
+		rcs_u := rc_scene_bindings({
+			u_emissive_boost  = cfg.rc_emissive_boost,
+			u_bounce_strength = cfg.rc_bounce,
+			u_has_prev_lit    = has_prev_i,
+			u_albedo          = {albedo_tex, eng.nearest_smp},
+			u_emissive        = {emissive_tex, eng.nearest_smp},
+			u_occluder        = {occluder_tex, eng.nearest_smp},
+			u_prev_lit        = {eng.prev_lit_fbo, eng.nearest_smp},
+		})
+		if !oregl.compute_pass_dispatch(ctx, eng.rc_scene_pass, eng.rc_scene_fbo, rcs_u[:]) {
 			return false
 		}
 		pass_count += 1
@@ -901,30 +906,32 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 			if c + 1 < u32(RC_CASCADES) {
 				up_t_start, _ = rc_cascade_interval(c + 1)
 			}
-			if !oregl.compute_pass_step(ctx, eng.rc_cascade_pass, &eng.rc_cascade, "u_upper_cascade", {
-				{name = "u_cascade_idx", value = c},
-				{name = "u_cascade_count", value = u32(RC_CASCADES)},
-				{name = "u_probe_step", value = u32(1) << c},
-				{name = "u_angle_dim", value = u32(2) << c},
-				{name = "u_t_start", value = t_start},
-				{name = "u_t_end", value = t_end},
-				{name = "u_up_t_start", value = up_t_start},
-				{name = "u_rc_scene", value = eng.rc_scene_fbo, sampler = eng.nearest_smp},
-				{name = "u_sdf", value = eng.sdf_fbo, sampler = eng.linear_smp},
-			}, nil, eng.nearest_smp) {
+			rcc_u := rc_cascade_bindings({
+				u_cascade_idx   = c,
+				u_cascade_count = u32(RC_CASCADES),
+				u_probe_step    = u32(1) << c,
+				u_angle_dim     = u32(2) << c,
+				u_t_start       = t_start,
+				u_t_end         = t_end,
+				u_up_t_start    = up_t_start,
+				u_rc_scene      = {eng.rc_scene_fbo, eng.nearest_smp},
+				u_sdf           = {eng.sdf_fbo, eng.linear_smp},
+			})
+			if !oregl.compute_pass_step(ctx, eng.rc_cascade_pass, &eng.rc_cascade, U_RC_CASCADE_U_UPPER_CASCADE, rcc_u[:], nil, eng.nearest_smp) {
 				return false
 			}
 			pass_count += 1
 		}
 
-		if !oregl.compute_pass_dispatch(ctx, eng.rc_resolve_pass, eng.lighting_hdr_fbo, {
-			{name = "u_ambient", value = cfg.ambient_darkness},
-			{name = "u_flags", value = flags_u32},
-			{name = "u_c0", value = oregl.ping_pong_read_texture(ctx, &eng.rc_cascade), sampler = eng.nearest_smp},
-			{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-			{name = "u_normal", value = normal_tex, sampler = eng.nearest_smp},
-			{name = "u_sdf", value = eng.sdf_fbo, sampler = eng.linear_smp},
-		}) {
+		rcr_u := rc_resolve_bindings({
+			u_ambient  = cfg.ambient_darkness,
+			u_flags    = flags_u32,
+			u_c0       = {oregl.ping_pong_read_texture(ctx, &eng.rc_cascade), eng.nearest_smp},
+			u_occluder = {occluder_tex, eng.nearest_smp},
+			u_normal   = {normal_tex, eng.nearest_smp},
+			u_sdf      = {eng.sdf_fbo, eng.linear_smp},
+		})
+		if !oregl.compute_pass_dispatch(ctx, eng.rc_resolve_pass, eng.lighting_hdr_fbo, rcr_u[:]) {
 			return false
 		}
 		pass_count += 1
@@ -939,15 +946,16 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 			return false
 		}
 		if len(st.batch_lights) > 0 {
+			lq_u := light_quad_bindings({
+				u_flags              = flags_u32,
+				u_lighting_mode      = u32(cfg.lighting_mode),
+				u_sdf_softness       = cfg.sdf_softness,
+				u_generic_softness   = cfg.generic_softness,
+				u_generic_absorption = cfg.generic_absorption,
+				u_generic_step_px    = cfg.generic_step_px,
+			})
 			if !oregl.draw(ctx, eng.light_quad_cmd, oregl.Draw_Args{
-				uniforms = {
-					{name = "u_flags", value = flags_u32},
-					{name = "u_lighting_mode", value = u32(cfg.lighting_mode)},
-					{name = "u_sdf_softness", value = cfg.sdf_softness},
-					{name = "u_generic_softness", value = cfg.generic_softness},
-					{name = "u_generic_absorption", value = cfg.generic_absorption},
-					{name = "u_generic_step_px", value = cfg.generic_step_px},
-				},
+				uniforms  = lq_u[:],
 				instances = i32(len(st.batch_lights)),
 			}) {
 				oregl.pass_end(ctx)
@@ -959,14 +967,15 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 		if capture_trace { push_trace_line(st, "03A LightQuadsHDR (%d quads, mode=%d) -> Lighting_HDR", len(st.batch_lights), int(cfg.lighting_mode)) }
 	}
 
-	if !oregl.compute_pass_dispatch(ctx, eng.lighting_resolve_pass, eng.lighting_fbo, {
-		{name = "u_flags", value = flags_u32},
-		{name = "u_lighting_mode", value = u32(cfg.lighting_mode)},
-		{name = "u_sdf_ao_strength", value = cfg.sdf_ao_strength},
-		{name = "u_light_hdr", value = eng.lighting_hdr_fbo, sampler = eng.nearest_smp},
-		{name = "u_smoke", value = den_tex, sampler = eng.linear_smp},
-		{name = "u_sdf", value = eng.sdf_fbo, sampler = eng.nearest_smp},
-	}) {
+	lr_u := lighting_resolve_bindings({
+		u_flags           = flags_u32,
+		u_lighting_mode   = u32(cfg.lighting_mode),
+		u_sdf_ao_strength = cfg.sdf_ao_strength,
+		u_light_hdr       = {eng.lighting_hdr_fbo, eng.nearest_smp},
+		u_smoke           = {den_tex, eng.linear_smp},
+		u_sdf             = {eng.sdf_fbo, eng.nearest_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.lighting_resolve_pass, eng.lighting_fbo, lr_u[:]) {
 		return false
 	}
 	pass_count += 1
@@ -974,17 +983,18 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 
 	half_rad := math.to_radians(cfg.vision_cone_deg * 0.5)
 	cone_params := [4]f32{math.cos(half_rad * 0.52), math.cos(half_rad), 0.185, cfg.fog_dim}
-	if !oregl.compute_pass_dispatch(ctx, eng.composite_pass, eng.composite_fbo, {
-		{name = "u_eye_pos_uv", value = st.player.pos},
-		{name = "u_aim_dir", value = st.darkwood.aim_dir},
-		{name = "u_cone_params", value = cone_params},
-		{name = "u_flags", value = flags_u32},
-		{name = "u_albedo", value = albedo_tex, sampler = eng.nearest_smp},
-		{name = "u_light", value = eng.lighting_fbo, sampler = eng.nearest_smp},
-		{name = "u_emissive", value = emissive_tex, sampler = eng.nearest_smp},
-		{name = "u_smoke", value = den_tex, sampler = eng.linear_smp},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.linear_smp},
-	}) {
+	comp_u := composite_bindings({
+		u_eye_pos_uv  = st.player.pos,
+		u_aim_dir     = st.darkwood.aim_dir,
+		u_cone_params = cone_params,
+		u_flags       = flags_u32,
+		u_albedo      = {albedo_tex, eng.nearest_smp},
+		u_light       = {eng.lighting_fbo, eng.nearest_smp},
+		u_emissive    = {emissive_tex, eng.nearest_smp},
+		u_smoke       = {den_tex, eng.linear_smp},
+		u_occluder    = {occluder_tex, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.composite_pass, eng.composite_fbo, comp_u[:]) {
 		return false
 	}
 	pass_count += 1
@@ -1006,12 +1016,13 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 		filter  = .Nearest,
 	})
 	if cfg.enable_water && len(st.batch_pools) > 0 {
+		wp_u := water_pool_bindings({
+			u_time  = st.time,
+			u_flags = flags_u32,
+			u_vel   = {vel_tex, eng.linear_smp},
+		})
 		if !oregl.draw(ctx, eng.water_pool_cmd, oregl.Draw_Args{
-			uniforms = {
-				{name = "u_time", value = st.time},
-				{name = "u_flags", value = flags_u32},
-				{name = "u_vel", value = vel_tex, sampler = eng.linear_smp},
-			},
+			uniforms  = wp_u[:],
 			instances = i32(len(st.batch_pools)),
 		}) {
 			return false
@@ -1019,40 +1030,46 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 	}
 	if capture_trace { push_trace_line(st, "05  WaterPools    (%d pools) -> Water_Reflected", len(st.batch_pools)) }
 
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_extract_pass, eng.bloom_a_fbo, {
-		{name = "u_scene", value = eng.water_fbo, sampler = eng.linear_smp},
-		{name = "u_emissive", value = emissive_tex, sampler = eng.linear_smp},
-	}) {
+	be_u := bloom_extract_bindings({
+		u_scene    = {eng.water_fbo, eng.linear_smp},
+		u_emissive = {emissive_tex, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_extract_pass, eng.bloom_a_fbo, be_u[:]) {
 		return false
 	}
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_b_fbo, {
-		{name = "u_dir_texel", value = [2]f32{1.0 / f32(BLOOM_W), 0.0}},
-		{name = "u_src", value = eng.bloom_a_fbo, sampler = eng.linear_smp},
-	}) {
+	bb0 := bloom_blur_bindings({
+		u_dir_texel = [2]f32{1.0 / f32(BLOOM_W), 0.0},
+		u_src       = {eng.bloom_a_fbo, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_b_fbo, bb0[:]) {
 		return false
 	}
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_a_fbo, {
-		{name = "u_dir_texel", value = [2]f32{0.0, 1.0 / f32(BLOOM_H)}},
-		{name = "u_src", value = eng.bloom_b_fbo, sampler = eng.linear_smp},
-	}) {
+	bb1 := bloom_blur_bindings({
+		u_dir_texel = [2]f32{0.0, 1.0 / f32(BLOOM_H)},
+		u_src       = {eng.bloom_b_fbo, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_a_fbo, bb1[:]) {
 		return false
 	}
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_half_a_fbo, {
-		{name = "u_dir_texel", value = [2]f32{1.0 / f32(BLOOM_HALF_W), 0.0}},
-		{name = "u_src", value = eng.bloom_a_fbo, sampler = eng.linear_smp},
-	}) {
+	bb2 := bloom_blur_bindings({
+		u_dir_texel = [2]f32{1.0 / f32(BLOOM_HALF_W), 0.0},
+		u_src       = {eng.bloom_a_fbo, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_half_a_fbo, bb2[:]) {
 		return false
 	}
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_half_b_fbo, {
-		{name = "u_dir_texel", value = [2]f32{0.0, 1.0 / f32(BLOOM_HALF_H)}},
-		{name = "u_src", value = eng.bloom_half_a_fbo, sampler = eng.linear_smp},
-	}) {
+	bb3 := bloom_blur_bindings({
+		u_dir_texel = [2]f32{0.0, 1.0 / f32(BLOOM_HALF_H)},
+		u_src       = {eng.bloom_half_a_fbo, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_blur_pass, eng.bloom_half_b_fbo, bb3[:]) {
 		return false
 	}
-	if !oregl.compute_pass_dispatch(ctx, eng.bloom_combine_pass, eng.bloom_b_fbo, {
-		{name = "u_tight", value = eng.bloom_a_fbo, sampler = eng.linear_smp},
-		{name = "u_wide", value = eng.bloom_half_b_fbo, sampler = eng.linear_smp},
-	}) {
+	bc_u := bloom_combine_bindings({
+		u_tight = {eng.bloom_a_fbo, eng.linear_smp},
+		u_wide  = {eng.bloom_half_b_fbo, eng.linear_smp},
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.bloom_combine_pass, eng.bloom_b_fbo, bc_u[:]) {
 		return false
 	}
 	if capture_trace { push_trace_line(st, "06  BloomPyramid  (160->80->160) -> Bloom_160_B") }
