@@ -206,6 +206,50 @@ if buf, off, ok := oregl.transient_alloc_slice(ctx, &ring, particles[:count], al
 
 Dynamic `Draw_Args.attributes` are bound via `ctx.scratch_vao` with an enabled-attribute bitmask—zero temporary VAO allocations per frame.
 
+For dynamic per-pass or per-draw UBO streaming, create a `.Uniform` `Transient_Buffer` and allocate with `transient_alloc_ubo` (or `transient_alloc_ubo_bytes`), which automatically aligns offsets to `ctx.limits.uniform_buffer_offset_alignment` and returns a ready-to-bind `UBO_Binding`:
+
+```odin
+ubo_ring, _ := oregl.transient_buffer_create(ctx, 32 * 1024, .Uniform)
+defer oregl.transient_destroy(ctx, &ubo_ring)
+
+oregl.transient_reset(ctx, &ubo_ring)
+if mat_ubo, ok := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data); ok {
+    ubos := [1]oregl.UBO_Binding{mat_ubo}
+    args := oregl.Draw_Args{ubos = ubos[:]}
+    _ = oregl.draw(ctx, mesh_cmd, &args)
+}
+```
+
+### Scoped Render Passes (`pass_begin` / `pass_end`)
+
+Bundle target FBO binding, viewport/scissor setup, float or typed integer clears (`clear_color`, `clear_color_i32`, `clear_color_u32`, `clear_depth`, `clear_stencil`), MSAA resolve (`resolve_fbo`), mobile TBDR attachment invalidation (`invalidate_color`/`invalidate_depth`/`invalidate_stencil`), scope-balance checks, and GPU debug markers (`debug_label`) into one declarative scope:
+
+```odin
+if oregl.pass_begin(ctx, oregl.Pass_Desc{
+    framebuffer      = msaa_fbo,
+    clear_color      = [4]f32{0.04, 0.05, 0.08, 1.0},
+    clear_depth      = 1.0,
+    resolve_fbo      = resolve_fbo,
+    invalidate_depth = true,
+    debug_label      = "MainScenePass",
+}) {
+    defer oregl.pass_end(ctx)
+    _ = oregl.draw(ctx, scene_cmd)
+}
+```
+
+For integer or mixed float+integer MRT framebuffers (such as an `.R32UI` visibility buffer), pass `clear_color_u32` or `clear_color_i32` (float `clear_color` alone is rejected on integer FBOs).
+
+### Live Shader Hot-Reload (`command_reload_shader`)
+
+Atomically recompile a command's shaders (including single-stage scope commands) without destroying the `Command_Handle` or losing state on compile/link errors:
+
+```odin
+_ = oregl.command_reload_shader(ctx, mesh_cmd, vert = new_vert, frag = new_frag)
+// Or after updating a virtual #include via shader_register_include:
+reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
+```
+
 ---
 
 ## 4. Framebuffers: MRT, Shared Depth, MSAA & Cubemaps
@@ -271,9 +315,11 @@ for face in 0 ..< 6 {
 }
 ```
 
-### Debug Feedback-Loop Detection
+### Validation, Feedback-Loop Detection & Debug Markers
 
-In debug builds (`ODIN_DEBUG`), `oregl` automatically checks if any texture bound as a uniform is simultaneously attached to the active draw framebuffer, reporting a clear error in `ctx.last_error` before the GPU produces undefined output.
+`oregl` validates resource lifetimes, link-time uniform/UBO types and sizes, integer/float clear compatibility, and FBO feedback loops (detecting when a texture bound as a uniform is simultaneously attached to the active draw framebuffer) in **both debug and release builds** unless `Validation_Mode.Off` is selected:
+- `Validation_Mode.Default` resolves to `.Assert` in `-debug` (`ODIN_DEBUG`) builds and `.Strict` in release builds.
+- Change modes at runtime via `oregl.set_validation_mode(ctx, .Strict)`, capture structured diagnostics via `oregl.set_debug_callback(ctx, cb, user_data)`, and annotate GPU captures (RenderDoc / Spector.js) with `oregl.push_debug_group(ctx, "PassName")` / `oregl.pop_debug_group(ctx)` (or `Pass_Desc.debug_label`).
 
 ---
 

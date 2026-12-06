@@ -18,6 +18,7 @@ refresh                  :: proc(ctx: ^Context)
 flush                    :: proc(ctx: ^Context)
 finish                   :: proc(ctx: ^Context)
 get_error                :: proc(ctx: ^Context) -> GL_Enum
+clear_error              :: proc(ctx: ^Context)
 gl_error_string          :: proc(err: GL_Enum) -> string
 check_gl_errors          :: proc(ctx: ^Context, site: string = "") -> GL_Enum
 has_extension            :: proc(ctx: ^Context, name: string) -> bool
@@ -41,8 +42,9 @@ elements_is_valid     :: proc(ctx: ^Context, h: Elements_Handle) -> bool
 texture_is_valid      :: proc(ctx: ^Context, h: Texture_Handle) -> bool
 sampler_is_valid      :: proc(ctx: ^Context, h: Sampler_Handle) -> bool
 renderbuffer_is_valid :: proc(ctx: ^Context, h: Renderbuffer_Handle) -> bool
-framebuffer_is_valid  :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool
-vao_is_valid          :: proc(ctx: ^Context, h: VAO_Handle) -> bool
+framebuffer_is_valid      :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool
+framebuffer_cube_is_valid :: proc(ctx: ^Context, h: Framebuffer_Cube_Handle) -> bool
+vao_is_valid              :: proc(ctx: ^Context, h: VAO_Handle) -> bool
 command_is_valid      :: proc(ctx: ^Context, h: Command_Handle) -> bool
 query_is_valid        :: proc(ctx: ^Context, h: Query_Handle) -> bool
 ```
@@ -123,9 +125,9 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle)
 ```odin
 texture_create                :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool)
 texture_update                :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc) -> bool
-texture_subimage              :: proc(ctx: ^Context, handle: Texture_Handle, data: []byte, x, y, w, h, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
-texture_subimage_from_buffer  :: proc(ctx: ^Context, handle: Texture_Handle, buf: Buffer_Handle, byte_offset: uintptr = 0, x, y, w, h, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0, image_size: int = 0) -> bool
-texture_copy_from_framebuffer :: proc(ctx: ^Context, handle: Texture_Handle, src_fbo: Maybe(Framebuffer_Handle) = nil, src_x, src_y, w, h, dst_x, dst_y, level, face, dst_z: i32 = 0) -> bool
+texture_subimage              :: proc(ctx: ^Context, handle: Texture_Handle, data: []byte, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
+texture_subimage_from_buffer  :: proc(ctx: ^Context, handle: Texture_Handle, buf: Buffer_Handle, byte_offset: uintptr = 0, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0, image_size: int = 0) -> bool
+texture_copy_from_framebuffer :: proc(ctx: ^Context, handle: Texture_Handle, src_fbo: Maybe(Framebuffer_Handle) = nil, src_x: i32 = 0, src_y: i32 = 0, w: i32 = 0, h: i32 = 0, dst_x: i32 = 0, dst_y: i32 = 0, level: i32 = 0, face: i32 = 0, dst_z: i32 = 0) -> bool
 texture_resize                :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32, depth: i32 = 1) -> bool
 texture_generate_mipmaps      :: proc(ctx: ^Context, handle: Texture_Handle) -> bool
 texture_size                  :: proc(ctx: ^Context, handle: Texture_Handle) -> (i32, i32)
@@ -190,6 +192,8 @@ shader_register_include          :: proc(ctx: ^Context, name: string, source: st
 shader_unregister_include        :: proc(ctx: ^Context, name: string)
 shader_clear_includes            :: proc(ctx: ^Context)
 shader_reload_all_using_includes :: proc(ctx: ^Context) -> (reloaded: int, failed: int)
+prepare_shader_source            :: proc(src: string, backend_kind: Backend_Kind, allocator: runtime.Allocator, defines: []Shader_Define = nil) -> string
+default_pipeline_state           :: proc(width, height: i32) -> Pipeline_State
 
 draw                             :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
 draw_scoped                      :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool
@@ -417,7 +421,7 @@ Texture_Desc :: struct {
     compare_mode: bool,
     compare_func: Compare_Func,   // default .Less
     mipmap, immutable, persistent, flip_y: bool,
-    alignment:    i32,            // default 4
+    alignment:    i32,            // default 1
     data:         []byte,
     cube_faces:   [6][]byte,
 }
@@ -476,7 +480,7 @@ Draw_Args :: struct {
 
 Pass_Desc :: struct {
     framebuffer:        Framebuffer_Handle,
-    viewport:           Maybe(Rect),
+    viewport:           Maybe(Viewport_State),
     clear_color:        Maybe([4]f32),
     clear_color_i32:    Maybe([4]i32),
     clear_color_u32:    Maybe([4]u32),

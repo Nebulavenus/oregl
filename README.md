@@ -10,11 +10,11 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 | --- | --- |
 | **Targets** | WebGL2 (`js_wasm32` via `vendor:wasm/WebGL`), Desktop OpenGL 3.3 Core (`!js` via `vendor:OpenGL` + `vendor:sdl3`), and headless `Mock` backend. |
 | **Safe Handles** | Generational `{id, gen}` handles (`Buffer_Handle`, `Texture_Handle`, `Framebuffer_Handle`, `VAO_Handle`, `Command_Handle`, etc.) prevent use-after-free and tear down cleanly in reverse dependency order on `oregl.destroy`. |
-| **Stateless Pipeline** | Full WebGL2 pipeline state diffing (`Pipeline_State`), `Maybe(T)` `State_Overrides`, composable `scope_begin`/`scope_end`/`scope_call`, invariant-hoisted `draw_batch`, hardware instancing, matrix attributes, and `Transient_Buffer` streaming rings. |
-| **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` automatically adapts it to `#version 330 core` on Desktop GL, deduplicates programs, supports `#define` variants, and binds an internal VAO for attribute-less `gl_VertexID` draws. |
-| **Textures & FBOs** | 2D, Cube, 2D-Array, 3D, compressed (`ETC2`/`BC1`/`BC3`/`ASTC`), integer/float/depth formats, hardware `Sampler` objects, LRU texture-unit caching, MRT/MSAA/layered `Framebuffer`s, `Framebuffer_Cube`, and PBO unpack uploads. |
-| **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT), `Scatter_Pass` (`GL_POINTS` scatter & emulated `.Add`/`.Min`/`.Max` atomics), `Prefix_Scan` (Hillis-Steele parallel inclusive prefix sum), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
-| **Profiling & Recovery** | Per-command CPU + GPU timer profiling (`EXT_disjoint_timer_query_webgl2` / GL 3.3 `TIME_ELAPSED`), hardware occlusion/TF queries, debug FBO feedback-loop detection, and automatic WebGL2 context-loss resource restoration. |
+| **Stateless Pipeline** | Full WebGL2 pipeline state diffing (`Pipeline_State`), `Maybe(T)` `State_Overrides`, scoped `pass_begin`/`pass_end` render passes (`Pass_Desc` with float/i32/u32 clears, MSAA resolve, and TBDR invalidate), composable `scope_begin`/`scope_end`/`scope_call`, invariant-hoisted `draw_batch`, hardware instancing, matrix attributes, and `Transient_Buffer` vertex/index/auto-aligned UBO (`transient_alloc_ubo`) streaming rings. |
+| **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` resolves virtual `#include` modules (`shader_register_include`), adapts to `#version 330 core` on Desktop GL, deduplicates programs, supports `#define` variants, atomic live hot-reload (`command_reload_shader`, `shader_reload_all_using_includes`, `tf_ping_pong_reload_shader`), and binds an internal VAO for attribute-less `gl_VertexID` draws. |
+| **Textures & FBOs** | 2D, Cube, 2D-Array, 3D, compressed (`ETC2`/`BC1`/`BC3`/`ASTC`), integer/float/depth formats (incl. `.RGBA8UI`/`.RGBA16UI`), hardware `Sampler` objects, LRU texture-unit caching, MRT/MSAA/layered `Framebuffer`s, shared depth renderbuffers (`framebuffer_depth_renderbuffer`), `Framebuffer_Cube`, and PBO unpack uploads. |
+| **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT and non-blocking `reduction_run_gpu`), `Scatter_Pass` (`GL_POINTS` scatter & emulated `.Add`/`.Min`/`.Max` atomics), `Prefix_Scan` (Hillis-Steele parallel inclusive prefix sum), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback + live reload), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
+| **Validation, Profiling & Recovery** | Strict validation (`Validation_Mode`: `.Assert` in `-debug`, `.Strict` in release) with link-time uniform/UBO introspection, FBO feedback-loop detection, `Debug_Callback` / `KHR_debug` / `push_debug_group`, per-command CPU + GPU timer profiling (`EXT_disjoint_timer_query_webgl2` / GL 3.3 `TIME_ELAPSED`), hardware occlusion/TF queries (`query_is_pending`), and automatic WebGL2 context-loss resource recovery. |
 
 ---
 
@@ -50,6 +50,8 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 # Optimized release builds (native + WASM)
 .\build.ps1 release
 .\build.ps1 release -Demo gothic
+.\build.ps1 wasm -Demo showcase             # Build showcase WASM (build/web_showcase/oregl_showcase.wasm)
+.\build.ps1 release -Demo showcase          # Optimized showcase WASM (+ default native build)
 ```
 
 ---
@@ -138,11 +140,14 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 
 ## Included Showcases
 
-1. **Default GPGPU Demo** ([`examples/demo_shared`](examples/demo_shared), [`examples/native`](examples/native), [`examples/wasm`](examples/wasm)):
+1. **Full-Library Interactive WebGL2 Showcase** ([`examples/showcase`](examples/showcase), [`examples/showcase_wasm`](examples/showcase_wasm)):
+   - 11 interactive scenes with offline-bundled `lil-gui`, live telemetry, capability inspection, and embedded technique guides (`.\build.ps1 run-wasm -Demo showcase`).
+   - Covers Instanced PBR (`matrix_cols`, scopes, transparent sorting, live `command_reload_shader`), MRT Deferred + Post-Process (`pass_begin`, `transient_alloc_ubo`), PCF Shadow Maps + Samplers + `Tex_2D_Array`, Dynamic `Framebuffer_Cube` + Stencil Portals + `query_is_pending` Occlusion Queries, Programmable Vertex Pulling + Wide Lines + `R32UI` Visibility Buffer (`Pass_Desc.clear_color_u32`), 2D `Ping_Pong` + `reduction_run_gpu` + `Async_Readback`, 3D `Ping_Pong_3D` Raymarching, `TF_Ping_Pong` (`.Separate` SOA) Particles, `Scatter_Pass` Physarum + 64-Bin GPU Histogram, `Prefix_Scan` GPU Stream Compaction, and MSAA `resolve_fbo` + `texture_copy_from_framebuffer` + `Pixel_Unpack` PBO Streaming + Compressed Textures + live `WEBGL_lose_context` recovery.
+2. **Default GPGPU Demo** ([`examples/demo_shared`](examples/demo_shared), [`examples/native`](examples/native), [`examples/wasm`](examples/wasm)):
    - Gray-Scott reaction-diffusion PDE on a `Ping_Pong` `RGBA32F` grid (`Compute_Pass`).
    - 512 GPU-simulated particles via `TF_Ping_Pong` Transform Feedback rendered with scoped additive instancing.
    - `Reduction_Pyramid` GPU sum verification and built-in GPU self-test.
-2. **Gothic Hybrid-RT + XPBD Physics Engine** ([`examples/gothic_rt`](examples/gothic_rt), [`examples/gothic_rt_native`](examples/gothic_rt_native), [`examples/gothic_rt_wasm`](examples/gothic_rt_wasm)):
+3. **Gothic Hybrid-RT + XPBD Physics Engine** ([`examples/gothic_rt`](examples/gothic_rt), [`examples/gothic_rt_native`](examples/gothic_rt_native), [`examples/gothic_rt_wasm`](examples/gothic_rt_wasm)):
    - Instanced 4-MRT G-Buffer (`RGBA32F` + 3× `RGBA16F` + `Depth24`) with unjittered motion vectors.
    - Binned SAH 2-level BVH (`BLAS` + `TLAS`) for triangle-mesh braziers, `16×8×16` `.RGBA8UI` 3D light grid, and Lightweight ReSTIR DI.
    - Blue-noise disk-sampled soft sun and torch/orb area shadows, 1-bounce GI + screen-space radiance feedback, volumetric god-rays, depth-weighted TAA with toggleable sub-pixel jitter, shared-depth forward sparks (`Transient_Buffer`), deterministic XPBD rigid-body + cloth physics, and live GPU/CPU telemetry.
@@ -155,9 +160,9 @@ Browse the full **[Documentation Hub](docs/README.md)**, or jump straight to a g
 
 ### Tutorials & Guides
 - **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, CLI build commands, standalone `index.html`, PNG asset loading, indexed meshes, textures/samplers, UBOs, and context-loss recovery.
-- **[Commands, State & Scopes](docs/commands_and_state.md)** — Precedence rules, `State_Overrides`, nested scopes, `draw_batch`, instancing, `Transient_Buffer`, MRT/MSAA/Cube framebuffers, profiling, and Mock unit testing.
-- **[Troubleshooting FAQ](docs/troubleshooting.md)** — "Why is my screen black?" checklist, `std140` rules, HiDPI, `ODIN_DEBUG` diagnostics, and WebGL2 gotchas.
-- **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid`, `TF_Ping_Pong` (Interleaved & SOA), and `Async_Readback`.
+- **[Commands, State & Scopes](docs/commands_and_state.md)** — Precedence rules, `State_Overrides`, `pass_begin`/`pass_end` render passes, nested scopes, `draw_batch`, instancing, `Transient_Buffer` (vertex/index & `transient_alloc_ubo`), live shader hot-reload, MRT/MSAA/Cube framebuffers, strict validation, profiling, and Mock unit testing.
+- **[Troubleshooting FAQ](docs/troubleshooting.md)** — "Why is my screen black?" checklist, `Validation_Mode` & `KHR_debug` diagnostics, `std140` rules, HiDPI, integer clears, and WebGL2 capability gotchas.
+- **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid` (`reduction_run_gpu`), `Scatter_Pass`, `Prefix_Scan`, `TF_Ping_Pong` (Interleaved, SOA & live reload), and `Async_Readback`.
 - **[Modern Rendering Patterns](docs/modern_rendering.md)** — Programmable Vertex Pulling (EBO & zero-EBO `R32UI`, wide lines/wireframes), ubershaders & single-stage scoping, pseudo-bindless `Tex_2D_Array`, Visibility Buffers, CSM hardware PCF, occlusion culling, and TBDR invalidation.
 - **[Sorted Render Queue Pattern](docs/render_queue.md)** — 64-bit opaque/transparent sorting, `context.temp_allocator` safety, `oregl` scope passes, `draw_batch` coalescing, and `Transient_Buffer` auto-instancing.
 - **[API Reference](docs/api_reference.md)** — Complete `package oregl` procedures, descriptor structs, `Uniform_Value`, and `Context`/`Limits`/`Stats`.

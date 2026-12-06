@@ -1,6 +1,6 @@
 # Modern Rendering Patterns ("AZDO-Lite") in `oregl`
 
-`oregl` ships with the low-level WebGL2 / OpenGL 3.3 Core primitives needed for modern, low-driver-overhead rendering architectures—including attribute-less vertex pulling (`empty_vao` + dynamic EBO binding), `Tex_2D_Array`, decoupled `Sampler_Handle` objects, `UBO_Binding` sub-ranges, `Transient_Buffer` streaming, `Shader_Define` permutations, single-stage shader scoping, hardware shadow comparison (`sampler2DArrayShadow`), integer FBOs, conservative occlusion queries, and mobile TBDR framebuffer invalidation.
+`oregl` ships with the low-level WebGL2 / OpenGL 3.3 Core primitives needed for modern, low-driver-overhead rendering architectures—including attribute-less vertex pulling (`empty_vao` + dynamic EBO binding), `Tex_2D_Array`, decoupled `Sampler_Handle` objects, `UBO_Binding` sub-ranges + `transient_alloc_ubo`, `Transient_Buffer` streaming, virtual GLSL `#include` modules, `Shader_Define` permutations, atomic live shader hot-reload (`command_reload_shader`), single-stage shader scoping, declarative `pass_begin`/`pass_end` render passes (`Pass_Desc` with float/i32/u32 clears, MSAA resolve, and TBDR invalidation), shared depth renderbuffers (`framebuffer_depth_renderbuffer`), hardware shadow comparison (`sampler2DArrayShadow`), integer FBOs (`.RGBA8UI`/`.RGBA16UI`/`.R32UI`/`.RG32UI`), conservative occlusion queries (`query_is_pending`), and mobile TBDR framebuffer invalidation.
 
 ---
 
@@ -9,13 +9,13 @@
 | Modern Pattern | Support in `oregl` | Key `oregl` Primitives Used |
 | --- | --- | --- |
 | **Programmable Vertex Pulling (PVP)** | Native | `empty_vao` (with dynamic `Draw_Args.elements` EBO binding), `RGBA32F`/`RGBA32UI` textures, auto-injected `highp usampler2D`, `Filter_Mode.Nearest` |
-| **Ubershaders & Single-Stage Scoping** | Native | `Command_Desc.defines`, ref-counted program deduplication, single-stage `scope_begin`/`draw` composition, `UBO_Binding` `offset`/`size` |
-| **Pseudo-Bindless Materials** | Native | `Texture_Target.Tex_2D_Array`, `Sampler_Handle` (`anisotropy`, `min_lod`/`max_lod`), `UBO_Binding`, `Transient_Buffer` |
-| **Instanced Mega-Batching** | Native | `Attribute_Desc` (`divisor`, `integer`, `matrix_cols`), `Transient_Buffer` (`transient_alloc_slice`), `draw_batch` |
-| **Visibility Buffer (Modern Deferred)** | Native | Integer FBOs (`RG32UI` / `R32UI`), `Compute_Pass`, `framebuffer_color_texture` |
+| **Ubershaders, `#include` & Live Reload** | Native | `shader_register_include`, `Command_Desc.defines`, ref-counted program deduplication, single-stage `scope_begin`/`draw` composition, `command_reload_shader` / `shader_reload_all_using_includes`, `UBO_Binding` / `transient_alloc_ubo` |
+| **Pseudo-Bindless Materials** | Native | `Texture_Target.Tex_2D_Array`, `Sampler_Handle` (`anisotropy`, `min_lod`/`max_lod`), `UBO_Binding`, `Transient_Buffer` (`transient_alloc_ubo`) |
+| **Instanced Mega-Batching** | Native | `Attribute_Desc` (`divisor`, `integer`, `matrix_cols`), `Transient_Buffer` (`transient_alloc_slice`, `transient_alloc_ubo`), `draw_batch` |
+| **Visibility Buffer (Modern Deferred)** | Native | Integer FBOs (`RG32UI` / `R32UI` / `RGBA8UI` / `RGBA16UI`), `pass_begin` (`Pass_Desc.clear_color_u32`), `framebuffer_depth_renderbuffer`, `Compute_Pass`, `framebuffer_color_texture` |
 | **Cascaded Shadow Maps + Hardware PCF** | Native | `Tex_2D_Array` depth attachment (`Framebuffer_Attachment.layer`), `compare_mode`/`compare_func` (`sampler2DArrayShadow`), `polygon_offset_state` |
 | **Clustered Forward+ Lighting** | Native | `Tex_3D` integer grids (`RGBA8UI`/`RGBA16UI`/`RG32UI`/`R32UI`), `UBO_Binding`, `texture_subimage_from_buffer` (PBO unpack) |
-| **Occlusion Culling & Mobile TBDR** | Native | `Query_Target.Any_Samples_Passed_Conservative` (with desktop fallback), `framebuffer_invalidate` |
+| **Occlusion Culling & Mobile TBDR** | Native | `Query_Target.Any_Samples_Passed_Conservative` + `query_is_pending`, `pass_begin`/`pass_end` (`resolve_fbo` + `invalidate_depth`/`invalidate_stencil`) |
 
 ---
 
@@ -326,11 +326,12 @@ The exact same pattern powers **3D camera-facing ribbons/trails** (extrude along
 
 ## 2. Ubershaders & Single-Stage Shader Composition
 
-`oregl` combines three complementary mechanisms to avoid combinatorial shader bloat:
+`oregl` combines four complementary mechanisms to avoid combinatorial shader bloat and speed up iteration:
 
-1. **Compile-Time Permutations (`Command_Desc.defines`)**: `#define` macros are injected directly after `#version`, and identical `(vert, frag, defines, attrib_locations)` programs are deduplicated and ref-counted.
-2. **Runtime Material UBO Sub-Ranges (`UBO_Binding.offset` / `.size`)**: Pack all material parameters into a single `std140` UBO aligned to 256 bytes (the WebGL2 / OpenGL 3.3 `UNIFORM_BUFFER_OFFSET_ALIGNMENT` maximum) and bind `UBO_Binding{block_name = "MaterialBlock", buffer = mat_ubo, offset = mat_id * stride, size = stride}` per draw.
-3. **Single-Stage Shader Scoping**: Put a pass-level fragment shader on a scope (`shadow_pass_scope`, `gbuf_pass_scope`, `forward_pass_scope`) and geometry-level vertex shaders on mesh commands (`static_cmd`, `skinned_cmd`, `foliage_cmd`). `oregl` links and caches each `(vert, frag)` pair on demand:
+1. **Virtual `#include` Snippets & Atomic Hot-Reload**: Register shared `std140` UBOs, lighting, or noise modules via `shader_register_include(ctx, "camera_ubo.glsl", src)` (expanded before `defines` and program deduplication). Hot-reload individual commands (including single-stage scope commands) via `command_reload_shader`, or bulk-reload after editing an include with `shader_reload_all_using_includes`.
+2. **Compile-Time Permutations (`Command_Desc.defines`)**: `#define` macros are injected directly after `#version`, and identical `(vert, frag, defines, attrib_locations)` programs are deduplicated and ref-counted.
+3. **Runtime Material UBO Sub-Ranges (`UBO_Binding` / `transient_alloc_ubo`)**: For static material tables, align offsets to `ctx.limits.uniform_buffer_offset_alignment` (up to 256 bytes) and bind `UBO_Binding{block_name = "MaterialBlock", buffer = mat_ubo, offset = mat_id * stride, size = stride}`. For dynamic per-pass/per-draw structs, stream straight into a `.Uniform` `Transient_Buffer` via `oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialBlock", &mat_data)`.
+4. **Single-Stage Shader Scoping**: Put a pass-level fragment shader on a scope (`shadow_pass_scope`, `gbuf_pass_scope`, `forward_pass_scope`) and geometry-level vertex shaders on mesh commands (`static_cmd`, `skinned_cmd`, `foliage_cmd`). `oregl` links and caches each `(vert, frag)` pair on demand (hitting its O(1) `dynamic_prog_idx` cache even when shaders use `#include`):
 
 ```odin
 shadow_pass_scope, _ := oregl.command_create(ctx, oregl.Command_Desc{
@@ -363,7 +364,7 @@ WebGL2 lacks `ARB_bindless_texture` and mobile GPUs can expose as few as 8–16 
 
 1. Pack same-resolution textures into a `Texture_Target.Tex_2D_Array` (`immutable = true`, `mipmap = true`, bounded by `ctx.limits.max_array_texture_layers`).
 2. Decouple sampling state with a reusable `Sampler_Handle` (`anisotropy`, `min_filter = .Linear_Mipmap_Linear`).
-3. Stream per-instance transforms + `u32 material_id` each frame via `oregl.Transient_Buffer` (`transient_reset` + `transient_alloc_slice`).
+3. Stream per-instance transforms + `u32 material_id` each frame via `oregl.Transient_Buffer` (`transient_reset` + `transient_alloc_slice`), and dynamic material/light UBO blocks via `transient_alloc_ubo`.
 4. Bind `material_id` as an instanced integer attribute (`Attribute_Desc{type = .U32, integer = true, divisor = 1}`) and fetch material layer indices from a `MaterialTable` UBO.
 
 ---
@@ -372,8 +373,8 @@ WebGL2 lacks `ARB_bindless_texture` and mobile GPUs can expose as few as 8–16 
 
 Reduce G-Buffer bandwidth from 48–64 bytes/pixel down to **8 bytes/pixel**:
 
-1. **Visibility Pass**: Create an `RG32UI` + `Depth24` `Framebuffer_Handle`. Using non-indexed vertex pulling, pass `flat out uint v_draw_id;` and `flat out uint v_tri_id = uint(gl_VertexID / 3);` from the vertex shader (since WebGL2 lacks `gl_PrimitiveID` in fragment shaders) and output `uvec2(v_draw_id, v_tri_id)`.
-2. **Resolve Pass (`Compute_Pass`)**: Dispatch one fullscreen triangle (`compute_pass_create`). Fetch `(draw_id, tri_id)` via `texelFetch`, pull the 3 triangle vertices from `u_vpool`, compute perspective-correct barycentrics and analytic screen-space UV derivatives, and shade once per visible pixel with zero overdraw.
+1. **Visibility Pass**: Create an `RG32UI` or `R32UI` + `Depth24` `Framebuffer_Handle` (or `.RGBA8UI`/`.RGBA16UI` for compact integer masks) and wrap the pass in `oregl.pass_begin(ctx, oregl.Pass_Desc{framebuffer = vis_fb, clear_color_u32 = [4]u32{0, 0, 0, 0}, clear_depth = 1.0})` / `defer oregl.pass_end(ctx)` (float `clear_color` alone is rejected on integer FBOs). Using non-indexed vertex pulling, pass `flat out uint v_draw_id;` and `flat out uint v_tri_id = uint(gl_VertexID / 3);` from the vertex shader (since WebGL2 lacks `gl_PrimitiveID` in fragment shaders) and output `uvec2(v_draw_id, v_tri_id)`.
+2. **Resolve Pass (`Compute_Pass`) & Shared-Depth Forward**: Dispatch one fullscreen triangle (`compute_pass_create`). Fetch `(draw_id, tri_id)` via `texelFetch`, pull the 3 triangle vertices from `u_vpool`, compute perspective-correct barycentrics and analytic screen-space UV derivatives, and shade once per visible pixel with zero overdraw. To composite translucent VFX against the same depth buffer without re-rendering geometry, share `oregl.framebuffer_depth_renderbuffer(ctx, vis_fb)` on the forward pass FBO.
 
 ---
 
@@ -413,5 +414,7 @@ for i in 0 ..< 4 {
 
 ## 6. Hardware Occlusion Culling & Mobile TBDR
 
-- **Temporal Occlusion Culling**: Draw simplified bounding volumes with `color_mask = [4]bool{false, false, false, false}` and `depth = oregl.depth_state(enable = true, mask = false, func = .Lequal)` inside `query_begin`/`query_end` using `Query_Target.Any_Samples_Passed_Conservative` (automatically mapped to `GL_ANY_SAMPLES_PASSED` on Desktop OpenGL 3.3 Core). Poll `query_result_available` on the following frame to cull occluded rooms/props without stalling.
-- **Mobile TBDR Bandwidth Savings**: Call `oregl.framebuffer_invalidate(ctx, fbo, color = false, depth = true, stencil = true)` at the end of offscreen shadow or post-process passes so tile-based mobile GPUs discard transient depth/stencil buffers on-chip instead of flushing them to main memory.
+- **Temporal Occlusion Culling**: Draw simplified bounding volumes with `color_mask = [4]bool{false, false, false, false}` and `depth = oregl.depth_state(enable = true, mask = false, func = .Lequal)` inside `query_begin`/`query_end` using `Query_Target.Any_Samples_Passed_Conservative` (automatically mapped to `GL_ANY_SAMPLES_PASSED` on Desktop OpenGL 3.3 Core). Guard reads and re-issues with `oregl.query_is_pending(ctx, q)` — poll `query_is_pending(ctx, q) && query_result_available(ctx, q)` on the following frame, and issue a new `query_begin` only when `!query_is_pending(ctx, q)` (automatically reset on WebGL2 context loss/restore).
+- **Mobile TBDR Bandwidth Savings**: Use `pass_begin(ctx, Pass_Desc{framebuffer = msaa_fb, resolve_fbo = res_fb, invalidate_depth = true, invalidate_stencil = true})` / `pass_end(ctx)` (or call `oregl.framebuffer_invalidate(ctx, fbo, color = false, depth = true, stencil = true)` manually) at the end of offscreen shadow, MSAA, or post-process passes so tile-based mobile GPUs discard transient depth/stencil buffers on-chip instead of flushing them to main memory.
+
+> **Live Reference Implementations**: See [`examples/showcase/showcase.odin`](../examples/showcase/showcase.odin) (`shader_register_include`) and [`examples/showcase/scene_rendering.odin`](../examples/showcase/scene_rendering.odin) (Scene 0 `command_reload_shader`, Scene 1 `pass_begin` + `transient_alloc_ubo`, Scene 3 `query_is_pending`, Scene 4 PVP + wide lines + `R32UI` visibility buffer `pass_begin`, and Scene 10 MSAA `resolve_fbo` + `invalidate_depth`).

@@ -135,7 +135,6 @@ queue_flush_pass :: proc(ctx: ^oregl.Context, q: ^Render_Queue, pass: Render_Pas
             continue
         }
         cmd := q.items[i].cmd
-        start := i
         b_len := 0
         for i < len(q.items) && q.items[i].pass == pass && q.items[i].cmd == cmd {
             batch[b_len] = q.items[i].args
@@ -171,7 +170,9 @@ render_frame :: proc(ctx: ^oregl.Context, world: ^World, r: ^Renderer, dt: f64) 
         view_z := v3_dot(ent.pos - world.cam.pos, world.cam.fwd)
 
         u := [1]oregl.Uniform_Binding{{name = "u_model", value = ent.model_mat}}
-        ubos := [1]oregl.UBO_Binding{{block_name = "MaterialBlock", buffer = r.mat_ubo, offset = int(ent.mat_id) * 256, size = 256}}
+        // Static material table aligned to ctx.limits.uniform_buffer_offset_alignment (or use transient_alloc_ubo for dynamic per-draw structs):
+        mat_stride := max(256, int(ctx.limits.uniform_buffer_offset_alignment))
+        ubos := [1]oregl.UBO_Binding{{block_name = "MaterialBlock", buffer = r.mat_ubo, offset = int(ent.mat_id) * mat_stride, size = mat_stride}}
         args := oregl.Draw_Args{vao = ent.vao, uniforms = u[:], ubos = ubos[:]}
 
         if ent.transparent {
@@ -186,24 +187,36 @@ render_frame :: proc(ctx: ^oregl.Context, world: ^World, r: ^Renderer, dt: f64) 
     // 2. Sort entire frame in one pass:
     queue_sort(&q)
 
-    // 3. Flush each pass inside its own oregl scope:
-    if oregl.scope_begin(ctx, r.opaque_scope) {
-        defer oregl.scope_end(ctx)
-        oregl.clear(ctx, oregl.Clear_Options{color = [4]f32{0.05, 0.06, 0.09, 1.0}, depth = f32(1.0)})
-        queue_flush_pass(ctx, &q, .Opaque)
-    }
+    // 3. Flush each pass inside a declarative render pass + oregl scope:
+    if oregl.pass_begin(ctx, oregl.Pass_Desc{
+        framebuffer      = r.scene_fbo, // or Framebuffer_Handle{} for default backbuffer
+        clear_color      = [4]f32{0.05, 0.06, 0.09, 1.0},
+        clear_depth      = 1.0,
+        invalidate_depth = true,
+        debug_label      = "MainScenePass",
+    }) {
+        defer oregl.pass_end(ctx)
 
-    if oregl.scope_begin(ctx, r.transparent_scope) {
-        defer oregl.scope_end(ctx)
-        queue_flush_pass(ctx, &q, .Transparent)
+        if oregl.scope_begin(ctx, r.opaque_scope) {
+            defer oregl.scope_end(ctx)
+            queue_flush_pass(ctx, &q, .Opaque)
+        }
+
+        if oregl.scope_begin(ctx, r.transparent_scope) {
+            defer oregl.scope_end(ctx)
+            queue_flush_pass(ctx, &q, .Transparent)
+        }
     }
 }
 ```
 
 Notice how clean the separation is:
+- **`pass_begin` / `pass_end`** handles the target FBO bind, viewport/scissor reset, float or typed integer (`clear_color_i32`/`clear_color_u32`) clears, optional MSAA `resolve_fbo` blit, mobile TBDR `invalidate_*`, and GPU `debug_label` markers.
 - **`opaque_scope`** sets `depth = depth_state(true, true, .Less)` and `blend = blend_disabled()`.
 - **`transparent_scope`** sets `depth = depth_state(true, false, .Less)` (depth test ON, depth write OFF) and `blend = blend_alpha()`.
 - Consecutive items sharing the same `Command_Handle` automatically coalesce into `oregl.draw_batch` (hoisting program, state, VAO, static uniforms, and static UBOs once per run).
+
+> **Live Reference**: See [`examples/showcase/scene_rendering.odin`](../examples/showcase/scene_rendering.odin) Scene 0 (instancing + transparent back-to-front sorting) and Scene 1 (`pass_begin` + `transient_alloc_ubo` + `draw_batch`).
 
 ---
 

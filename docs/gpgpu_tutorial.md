@@ -89,13 +89,13 @@ color_tex := oregl.ping_pong_read_texture(ctx, &pp, 0)
 hist_tex  := oregl.ping_pong_read_texture(ctx, &pp, 1)
 ```
 
-> **Tip**: Check `ctx.limits.color_buffer_float` before creating `.RGBA32F` render targets on WebGL2; fall back to `.RGBA16F` or `.RGBA8` on devices lacking `EXT_color_buffer_float`.
+> **Tip**: Check `ctx.limits.color_buffer_float` before creating `.RGBA32F` / `.R32F` / `.RG32F` / `.R16F` / `.RG16F` / `.R11F_G11F_B10F` render targets on WebGL2; fall back to `.RGBA16F` when `ctx.limits.color_buffer_half_float` is true, or `.RGBA8` otherwise.
 
 ---
 
 ## 2. Volumetric & 2D-Array Compute (`Ping_Pong_3D`)
 
-Update every slice `0 ..< depth` of a 3D or 2D-Array texture in one call. Your fragment shader receives `u_state` (`sampler3D` or `sampler2DArray`) and `uniform int u_layer`:
+Update every slice `0 ..< depth` of a 3D or 2D-Array texture in one call (`Ping_Pong_3D_Desc.target` is a `Maybe(Texture_Target)` that defaults to `.Tex_3D` when omitted, and rejects targets other than `.Tex_3D`/`.Tex_2D_Array`). Your fragment shader receives `u_state` (`sampler3D` or `sampler2DArray`) and `uniform int u_layer`:
 
 ```odin
 pp3d, _ := oregl.ping_pong_3d_create(ctx, oregl.Ping_Pong_3D_Desc{
@@ -126,7 +126,7 @@ defer oregl.reduction_destroy(ctx, &red)
 total, ok := oregl.reduction_run(ctx, &red, oregl.ping_pong_read_texture(ctx, &pp))
 ```
 
-`reduction_run` executes `ceil(log2(max(w, h)))` halving passes on the GPU and synchronously reads back the final `1x1` pixel. For zero-stall per-frame readbacks (especially on WebGL2), call `reduction_run_gpu(ctx, &red, tex)` and pipe the returned `1x1` `Framebuffer_Handle` into an `Async_Readback` ring (or sample `reduction_result_texture(ctx, &red)` directly in another shader pass).
+`reduction_run` executes `ceil(log2(max(w, h)))` halving passes on the GPU and synchronously reads back the final `1x1` pixel. For zero-stall per-frame readbacks (especially on WebGL2), call `reduction_run_gpu(ctx, &red, tex)` and pipe the returned `1x1` `Framebuffer_Handle` (also accessible via `reduction_result_fbo(&red)`) into an `Async_Readback` ring, or sample `reduction_result_texture(ctx, &red)` directly in another shader pass. Note that for `op = .Avg`, `reduction_run_gpu` leaves the unnormalized sum in the `1x1` target — divide by `f32(width * height)` when consuming it directly.
 
 ---
 
@@ -180,8 +180,12 @@ defer oregl.tf_ping_pong_destroy(ctx, &tf)
 u := [1]oregl.Uniform_Binding{{name = "u_dt", value = f32(dt)}}
 _ = oregl.tf_ping_pong_step(ctx, &tf, u[:])
 
-// Render directly from the latest particle VBO (zero copies):
+// Render directly from the latest particle VBO or VAO (zero copies):
 particle_vbo := oregl.tf_ping_pong_read_buffer(&tf)
+particle_vao := oregl.tf_ping_pong_read_vao(&tf)
+
+// Live shader hot-reload (preserves buffers/simulation state; pass vert = "" to re-expand updated #include files):
+_ = oregl.tf_ping_pong_reload_shader(ctx, &tf, updated_tf_vert)
 ```
 
 ### Separate (SOA) Mode
@@ -207,14 +211,15 @@ if oregl.async_readback_poll(ctx, &rb, dst_bytes) {
     process_gpu_results(dst_bytes)
 }
 
-// 2. Kick off a new async PBO copy for the current frame:
-_ = oregl.async_readback_begin(ctx, &rb, fbo, attachment = 0)
+// 2. Kick off a new async PBO copy for the current frame (optional x, y sub-region offsets default to 0, 0):
+_ = oregl.async_readback_begin(ctx, &rb, fbo, attachment = 0, x = 0, y = 0)
 ```
 
-### Important WebGL2 Rule
-Per the WebGL2 spec, fence syncs never signal within the **same JS event-loop turn**. Call `async_readback_begin` on frame `N` and collect the result via `async_readback_poll` on frame `N+1` or `N+2`. Both `read_pixels` and `Async_Readback` automatically handle WebGL2's restricted format/type readback rules and repack 1/2/3-channel and half-float formats transparently.
+### Important WebGL2 Rules & Context-Loss Recovery
+- Per the WebGL2 spec, fence syncs never signal within the **same JS event-loop turn**. Call `async_readback_begin` on frame `N` and collect the result via `async_readback_poll` on frame `N+1` or `N+2`. Both `read_pixels` and `Async_Readback` automatically handle WebGL2's restricted format/type readback rules and repack 1/2/3-channel, integer, and half-float formats transparently.
+- **Automatic Context-Loss Recovery**: After `notify_context_lost` / `notify_context_restored`, any stale/aborted in-flight fences inside `Async_Readback` are automatically discarded on the next `async_readback_begin`, `async_readback_is_ready`, `async_readback_poll`, or `async_readback_read` call so the 2-slot ring never deadlocks.
 
-For full implementation details, see [`docs/gpgpu_readback.md`](gpgpu_readback.md).
+For full implementation details, see [`docs/gpgpu_readback.md`](gpgpu_readback.md), and for live end-to-end examples of `Ping_Pong`, `reduction_run_gpu`, `Ping_Pong_3D`, `TF_Ping_Pong`, `Scatter_Pass`, and `Prefix_Scan` + stream compaction, see [`examples/showcase/scene_gpgpu.odin`](../examples/showcase/scene_gpgpu.odin) (Scenes 5–9).
 
 ---
 
@@ -224,7 +229,7 @@ For full implementation details, see [`docs/gpgpu_readback.md`](gpgpu_readback.m
 
 - `.Overwrite` — blending disabled (collision-free scatter; also works on integer targets with a custom fragment shader).
 - `.Add` — emulates `atomicAdd` (`GL_ONE, GL_ONE`, `GL_FUNC_ADD`).
-- `.Min` / `.Max` — emulates `atomicMin` / `atomicMax` (`GL_MIN` / `GL_MAX`), with automatic format-aware clear sentinels (`±65504.0` for `RGBA16F`, `±1e30` for `RGBA32F`, `1.0`/`0.0` for UNORM).
+- `.Min` / `.Max` — emulates `atomicMin` / `atomicMax` (`GL_MIN` / `GL_MAX`), with automatic format-aware clear sentinels (`±65504.0` for `R16F`/`RG16F`/`RGBA16F`, `±1e30` for `R32F`/`RG32F`/`RGBA32F`, `65024.0`/`0.0` for `R11F_G11F_B10F`, and `1.0`/`0.0` for UNORM).
 - To skip writing an element, output `gl_Position = vec4(2.0, 2.0, 0.0, 1.0);` so the hardware clipper discards it before rasterization.
 
 ```odin

@@ -17,7 +17,7 @@ These constraints are mandated by the Khronos WebGL 2.0 specification and browse
 
 ### 1.2 Same-Event-Loop-Turn Query & Fence Deferral
 - **Spec Limit:** To prevent GPU timing side-channel attacks, WebGL2 requires `SYNC_STATUS` (`gl.getSyncParameter`) and `QUERY_RESULT_AVAILABLE` (`gl.getQueryParameter`) to **never** report ready during the same JavaScript event-loop turn in which the sync/query was issued — even after calling `gl.flush()` or `gl.finish()`.
-- **`oregl` Behavior:** `oregl.begin_frame`, `oregl.poll`, `oregl.poll_timers`, `oregl.fence_is_signaled`, `oregl.query_result_available`, and `oregl.async_readback_poll` remain safe when polled every frame and resolve on the next `requestAnimationFrame` callback.
+- **`oregl` Behavior:** `oregl.begin_frame`, `oregl.poll`, `oregl.poll_timers`, `oregl.fence_is_signaled`, `oregl.query_is_pending`, `oregl.query_result_available`, and `oregl.async_readback_poll` remain safe when polled every frame and resolve on the next `requestAnimationFrame` callback.
 - **Impact:** Never spin-loop on a fence, query, or `Async_Readback` inside a single WASM frame; poll across frames.
 
 ### 1.3 32-Bit `GetQueryParameter` Timer Wrap (~4.29 Seconds)
@@ -30,8 +30,8 @@ These constraints are mandated by the Khronos WebGL 2.0 specification and browse
 - **`oregl` Behavior:** `oregl` probes `ctx.limits.timer_query` at init. When unavailable, `oregl` falls back seamlessly to CPU-only command profiling with zero GL errors. When `GPU_DISJOINT_EXT` triggers, in-flight GPU timer samples are discarded rather than reporting corrupted durations.
 
 ### 1.5 `glReadPixels` Guaranteed 4-Channel Format/Type Pairs
-- **Spec Limit:** WebGL2 only guarantees `readPixels` for `RGBA + UNSIGNED_BYTE`, `RGBA + FLOAT`, `RGBA_INTEGER + INT`, `RGBA_INTEGER + UNSIGNED_INT` (plus the implementation-defined pair). Single/dual-channel and half-float formats (`.R32F`, `.RG32F`, `.R8`, `.RG8`, `.RGBA16F`, etc.) are rejected directly by `glReadPixels`.
-- **`oregl` Behavior:** Both `oregl.read_pixels` and PBO-backed `oregl.Async_Readback` transparently transfer through the matching 4-channel WebGL2 pair and repack into the requested `Texture_Format`.
+- **Spec Limit:** WebGL2 only guarantees `readPixels` for `RGBA + UNSIGNED_BYTE`, `RGBA + FLOAT`, `RGBA_INTEGER + INT`, `RGBA_INTEGER + UNSIGNED_INT` (plus the implementation-defined pair). Single/dual-channel, compact integer (`.RGBA8UI`/`.RGBA16UI`), and half-float formats (`.R32F`, `.RG32F`, `.R8`, `.RG8`, `.RGBA16F`, etc.) are rejected directly by `glReadPixels`, and `.R11F_G11F_B10F` is not readable via `read_pixels`/`Async_Readback` on WebGL2.
+- **`oregl` Behavior:** Both `oregl.read_pixels` and PBO-backed `oregl.Async_Readback` transparently transfer through the matching 4-channel WebGL2 pair and repack into the requested `Texture_Format` (explicitly rejecting `.R11F_G11F_B10F` and compressed formats on WebGL2).
 - **Impact:** Under WebGL2, internal PBO staging buffers for narrow formats (e.g., `.R32F`) allocate 4× the element width in VRAM (matching RGBA transfer size), and `Async_Readback` unpacks into caller memory on `async_readback_poll` / `async_readback_read`.
 
 ### 1.6 `ELEMENT_ARRAY_BUFFER` Cross-Target Copy Rule
@@ -86,7 +86,7 @@ These limits come from Odin's `vendor:wasm/WebGL` and `odin.js` runtime bridge r
 |---|---|---|
 | `GetParameter` in `odin.js` only returns `i32` (no string `GetParameter` export) | `ctx.limits.vendor` and `ctx.limits.renderer` are `""` on `js_wasm32`; `version` returns `"WebGL 2.0"` and `glsl_version` returns `"WebGL GLSL ES 3.00"`. Desktop GL populates all four strings via `glGetString`. | Requires adding a string `GetParameter` / `WEBGL_debug_renderer_info` export in upstream `odin.js`. |
 | `CompressedTexSubImage3D` in installed `vendor:wasm/WebGL/webgl2.odin` lacks `zoffset` | Full compressed 3D / 2D-Array uploads (`x == 0 && y == 0 && z == 0`) work via `webgl.CompressedTexImage3D`; partial sub-region updates (`x/y/z > 0`) on `js_wasm32` return without uploading until the SDK updates. | Fixed in `odin-fork` (`fix-webgl2-pbo` PR); once merged and SDK updated, switch `backend_webgl2.odin` directly to `webgl.CompressedTexSubImage3D`. |
-| `Uniform1uiv` / `UniformMatrix{2,3,4}fv` in `vendor:wasm/WebGL` are single-element bindings | `backend_webgl2.odin` iterates contiguous `loc + i` entries and `command.odin` clamps slice length against the cached `program_uniform_array_len` so oversized slices cannot overwrite neighboring uniforms. | Safe and transparent inside `oregl`. |
+| `Uniform{1,2,3,4}uiv` / `UniformMatrix{2,3,4}fv` in `vendor:wasm/WebGL` are single-element bindings | `backend_webgl2.odin` iterates contiguous `loc + i` entries; link-time active uniform introspection validates slice bounds (and falls back to cached `program_uniform_array_len` clamping when introspection info is absent) so oversized slices cannot overwrite neighboring uniforms. | Safe and transparent inside `oregl`. |
 | `BindBufferBase` / `BindBufferRange` null guard for `buffer == 0` in `odin.js` | `oregl` avoids unbinding `0` before buffers exist. | Minor upstream cleanup in `odin.js`. |
 
 ---
@@ -94,7 +94,7 @@ These limits come from Odin's `vendor:wasm/WebGL` and `odin.js` runtime bridge r
 ## 4. Intentional `regl` Architectural Boundaries
 
 Unlike JavaScript `regl`, `oregl` is a static, zero-codegen, manual-memory Odin library:
-- **No JS runtime codegen** (`regl.prop`, `regl.context`, `regl.this` closure compilation): replaced by explicit `Draw_Args`, `State_Overrides`, and `scope_begin`/`scope_end`/`scope_call`.
+- **No JS runtime codegen** (`regl.prop`, `regl.context`, `regl.this` closure compilation): replaced by explicit `Draw_Args`, `State_Overrides`, `pass_begin`/`pass_end`, and `scope_begin`/`scope_end`/`scope_call`.
 - **No event-loop ownership** (`regl.frame`): the application owns its `requestAnimationFrame` or SDL3 main loop and calls `oregl.begin_frame` / `oregl.poll`.
 - **No DOM media uploads** (`HTMLImageElement`, `HTMLVideoElement`, `HTMLCanvasElement`): `oregl` accepts raw `[]byte` pixel buffers and PBO `Buffer_Handle`s across all targets.
-- **Texture persistence is opt-in** (`Texture_Desc.persistent = true`): to avoid doubling VRAM usage in CPU RAM by default, only textures created with `persistent = true` keep a CPU shadow copy for automatic WebGL2 context-loss pixel recovery (full level-0 uploads via `texture_create`, `texture_update`, or full-size level-0 `texture_subimage`). Render-target and PBO-populated textures should still be re-rendered in `on_context_restored`.
+- **Texture persistence is opt-in** (`Texture_Desc.persistent = true`): to avoid doubling VRAM usage in CPU RAM by default, only textures created with `persistent = true` keep a CPU shadow copy for automatic WebGL2 context-loss pixel recovery (full level-0 uploads via `texture_create`, `texture_update`, or full-size level-0 `texture_subimage`). Render-target and PBO-populated textures should still be re-rendered in `on_context_restored`; `Async_Readback` automatically discards aborted in-flight fences on context loss/restore so rings never deadlock.

@@ -226,10 +226,11 @@ on_context_restored :: proc "contextless" () {
 
 ```bash
 # 1. Desktop Native (Windows / Linux / macOS)
-odin build native -out:build/app.exe -debug      # Debug build (enables ODIN_DEBUG feedback-loop checks)
-odin build native -out:build/app.exe -o:speed    # Optimized release build
+odin build native -out:build/app.exe -debug      # Debug build (Validation_Mode.Default -> .Assert + Desktop KHR_debug)
+odin build native -out:build/app.exe -o:speed    # Optimized release build (Validation_Mode.Default -> .Strict)
 
 # On Windows, copy SDL3.dll next to the executable (from `$(odin root)/vendor/sdl3/SDL3.dll`).
+# Tip: In this repository, run `.\build.ps1 run-wasm -Demo showcase` to explore an 11-scene interactive showcase of every oregl feature.
 
 # 2. WebAssembly (WebGL2)
 odin build wasm -target:js_wasm32 -out:build/web/app.wasm -o:speed
@@ -433,6 +434,16 @@ layout(std140) uniform CameraBlock {
 };
 ```
 
+For per-draw or per-pass dynamic UBOs, pair a `.Uniform` `Transient_Buffer` with `oregl.transient_alloc_ubo` (automatically aligned to `ctx.limits.uniform_buffer_offset_alignment`):
+
+```odin
+ubo_ring, _ := oregl.transient_buffer_create(ctx, 16 * 1024, .Uniform)
+defer oregl.transient_destroy(ctx, &ubo_ring)
+
+oregl.transient_reset(ctx, &ubo_ring)
+mat_ubo, _ := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialBlock", &mat_data)
+```
+
 ---
 
 ## 6. Writing Portable GLSL Shaders
@@ -441,6 +452,44 @@ Write shaders in canonical **GLSL ES 3.00** (`#version 300 es`):
 - On **WebGL2**, `oregl` passes `#version 300 es` through and injects default `precision highp` declarations when missing.
 - On **Desktop OpenGL 3.3 Core**, `oregl/shader.odin` automatically rewrites `#version 300 es` to `#version 330 core` and strips `precision ...;` statements.
 - Programs with identical source, `#define`s, transform feedback varyings, and attribute locations are **deduplicated and ref-counted** automatically.
+
+### Virtual `#include` Modules & Live Shader Hot-Reload
+
+Share common UBO layouts, noise functions, or tonemapping snippets across shaders without duplicating GLSL:
+
+```odin
+_ = oregl.shader_register_include(ctx, "camera_ubo.glsl", `
+layout(std140) uniform CameraBlock {
+    mat4 u_view_proj;
+    vec4 u_cam_pos;
+};
+`)
+// Inside any vertex/fragment/TF shader:  #include "camera_ubo.glsl"
+```
+
+Includes are expanded recursively (cycle-safe, block-comment-aware, up to depth 16) **before** ES 3.00 → GL 330 adaptation and program deduplication. Unregister with `shader_unregister_include` or `shader_clear_includes`.
+
+To iterate live during development without recreating commands, use atomic hot-reload (on compile/link failure, the previous program and VAO bindings remain intact):
+
+```odin
+if !oregl.command_reload_shader(ctx, mesh_cmd, frag = updated_frag_src) {
+    fmt.eprintln("Reload failed (kept old shader):", ctx.last_error)
+}
+
+// Or update a shared #include and reload every command referencing #include:
+_ = oregl.shader_register_include(ctx, "camera_ubo.glsl", updated_camera_glsl)
+reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
+
+// Transform Feedback simulations also support atomic reload:
+_ = oregl.tf_ping_pong_reload_shader(ctx, &tf, updated_tf_vert)
+```
+
+### Validation Defaults (`Init_Options.validation`)
+
+By default (`Validation_Mode.Default`), `oregl` validates resource lifetimes, uniform/UBO types, FBO feedback loops, and state invariants in **all** builds:
+- In `-debug` builds (`ODIN_DEBUG`), `.Default` resolves to `.Assert` (logs to stderr, enables Desktop `KHR_debug` output, and asserts on misuse).
+- In release builds, `.Default` resolves to `.Strict` (logs/invokes `Debug_Callback` and fails safely by returning `false`).
+- Pass `Init_Options{validation = .Off}` (or call `oregl.set_validation_mode`) only if you need to disable runtime validation explicitly.
 
 ### Conditional `#define` Variants
 

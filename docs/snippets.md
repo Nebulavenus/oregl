@@ -35,7 +35,26 @@ oregl.refresh(ctx)
 
 // Drain async timers / check GL error:
 oregl.poll(ctx)
-gl_err := oregl.get_error(ctx)
+if err := oregl.check_gl_errors(ctx, "frame_end"); err != oregl.GL_NO_ERROR {
+    fmt.eprintln("GL error:", oregl.gl_error_string(err))
+}
+```
+
+### Validation, Debug Callbacks, Markers & Handle Validity
+
+```odin
+oregl.set_validation_mode(ctx, .Strict) // .Default (.Assert in -debug, .Strict in release), .Strict, .Assert, .Off
+oregl.set_debug_callback(ctx, proc(sev: oregl.Debug_Severity, cat: oregl.Debug_Category, msg: string, _: rawptr) {
+    fmt.eprintf("[%v/%v] %s\n", sev, cat, msg)
+})
+
+oregl.push_debug_group(ctx, "ShadowPass")
+// ... draw calls ...
+oregl.pop_debug_group(ctx)
+
+if oregl.framebuffer_is_valid(ctx, shadow_fbo) && oregl.framebuffer_cube_is_valid(ctx, env_cube) {
+    // Handles are still live (matching generation)
+}
 ```
 
 ### Context-Loss Callbacks (WebGL2)
@@ -159,6 +178,17 @@ if buf, byte_off, ok := oregl.transient_alloc_slice(ctx, &ring, quads[:n], align
     }
     args := oregl.Draw_Args{attributes = attrs[:], count = i32(n)}
     _ = oregl.draw(ctx, quad_cmd, &args)
+}
+
+// Per-frame UBO streaming (auto-aligned to ctx.limits.uniform_buffer_offset_alignment):
+ubo_ring, _ := oregl.transient_buffer_create(ctx, 16 * 1024, .Uniform)
+defer oregl.transient_destroy(ctx, &ubo_ring)
+
+oregl.transient_reset(ctx, &ubo_ring)
+if mat_ubo, ok := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data); ok {
+    ubos := [1]oregl.UBO_Binding{mat_ubo}
+    args := oregl.Draw_Args{ubos = ubos[:]}
+    _ = oregl.draw(ctx, mesh_cmd, &args)
 }
 ```
 
@@ -423,6 +453,55 @@ if oregl.scope_begin(ctx, pass_scope) {
 }
 ```
 
+### Scoped Render Passes (`pass_begin` / `pass_end`)
+
+```odin
+// MSAA color+depth pass with automatic resolve, TBDR depth invalidate, and debug label:
+if oregl.pass_begin(ctx, oregl.Pass_Desc{
+    framebuffer      = msaa_fb,
+    clear_color      = [4]f32{0.04, 0.05, 0.09, 1.0},
+    clear_depth      = 1.0,
+    resolve_fbo      = resolve_fb,
+    invalidate_depth = true,
+    debug_label      = "MainSceneMSAA",
+}) {
+    defer oregl.pass_end(ctx)
+    _ = oregl.draw(ctx, mesh_cmd, &args)
+}
+
+// Integer FBO pass (e.g., R32UI Visibility Buffer — float clear_color is rejected on integer FBOs):
+if oregl.pass_begin(ctx, oregl.Pass_Desc{
+    framebuffer     = vis_u32_fb,
+    clear_color_u32 = [4]u32{0, 0, 0, 0},
+    clear_depth     = 1.0,
+    debug_label     = "VisibilityBuffer",
+}) {
+    defer oregl.pass_end(ctx)
+    _ = oregl.draw(ctx, vis_cmd)
+}
+```
+
+### Virtual Shader `#include` & Atomic Hot-Reload
+
+```odin
+// Register shared GLSL snippets once at startup:
+_ = oregl.shader_register_include(ctx, "camera_ubo.glsl", `
+layout(std140) uniform CameraUBO {
+    mat4 u_view_proj;
+    vec4 u_cam_pos;
+};
+`)
+
+// Atomic single-command hot-reload (keeps previous shader & VAO intact if compilation fails):
+if !oregl.command_reload_shader(ctx, mesh_cmd, frag = updated_frag_src) {
+    fmt.eprintln("Shader reload failed:", ctx.last_error)
+}
+
+// Update a shared #include and reload every command (including single-stage scope commands) using #include:
+_ = oregl.shader_register_include(ctx, "camera_ubo.glsl", updated_camera_glsl)
+reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
+```
+
 ---
 
 ## 7. GPGPU Primitives
@@ -468,10 +547,18 @@ vol_tex := oregl.ping_pong_3d_read_texture(&pp3d)
 red, _ := oregl.reduction_create(ctx, 256, 256, op = .Sum, format = .RGBA32F)
 defer oregl.reduction_destroy(ctx, &red)
 
+// Blocking CPU result:
 sum_rgba, ok := oregl.reduction_run(ctx, &red, result_tex)
+
+// Or zero-stall GPU-only reduction (consume via texture or Async_Readback):
+if res_fbo, rok := oregl.reduction_run_gpu(ctx, &red, result_tex); rok {
+    res_tex := oregl.reduction_result_texture(ctx, &red)
+    _ = oregl.async_readback_begin(ctx, &sum_rb, res_fbo)
+    _ = res_tex
+}
 ```
 
-### `TF_Ping_Pong` (Interleaved & Separate SOA)
+### `TF_Ping_Pong` (Interleaved, Separate SOA & Live Reload)
 
 ```odin
 tf, _ := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
@@ -488,6 +575,9 @@ defer oregl.tf_ping_pong_destroy(ctx, &tf)
 _ = oregl.tf_ping_pong_step(ctx, &tf, step_uniforms[:])
 latest_vbo := oregl.tf_ping_pong_read_buffer(&tf)
 latest_vao := oregl.tf_ping_pong_read_vao(&tf)
+
+// Atomic hot-reload (pass vert = "" to re-expand updated #include files):
+_ = oregl.tf_ping_pong_reload_shader(ctx, &tf, updated_tf_vert)
 ```
 
 ### Non-Blocking `Async_Readback`
@@ -552,16 +642,17 @@ done := oregl.fence_wait(ctx, fence, timeout_ns = 10_000_000)
 q, _ := oregl.query_create(ctx, .Any_Samples_Passed) // or .Transform_Feedback_Primitives_Written, .Time_Elapsed
 defer oregl.query_destroy(ctx, q)
 
-if oregl.query_begin(ctx, q) {
-    _ = oregl.draw(ctx, occluder_cmd)
-    _ = oregl.query_end(ctx, q)
-}
-
-// Next frame (non-blocking):
-if oregl.query_result_available(ctx, q) {
+// Poll previous frame's in-flight query without stalling:
+if oregl.query_is_pending(ctx, q) && oregl.query_result_available(ctx, q) {
     if val, ok := oregl.query_result(ctx, q); ok {
         // val > 0 means samples passed (use query_result_u64 for 64-bit Time_Elapsed)
     }
+}
+
+// Issue a new query only when none is in-flight:
+if !oregl.query_is_pending(ctx, q) && oregl.query_begin(ctx, q) {
+    _ = oregl.draw(ctx, occluder_cmd)
+    _ = oregl.query_end(ctx, q)
 }
 ```
 
@@ -577,49 +668,4 @@ if st.gpu_samples > 0 {
     avg_gpu_ms := f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6
 }
 oregl.command_reset_stats(ctx, cmd)
-```
-
----
-
-## 23. Shader `#include`, `transient_alloc_ubo`, `pass_begin`/`pass_end` & Live Hot-Reload
-
-```odin
-// Register shared GLSL snippets once at startup
-oregl.shader_register_include(ctx, "camera_ubo.glsl", `
-layout(std140) uniform CameraUBO {
-    mat4 u_view_proj;
-    vec4 u_cam_pos;
-};
-`)
-
-// Stream per-pass UBO structs automatically aligned to uniform_buffer_offset_alignment
-ubo_ring, _ := oregl.transient_buffer_create(ctx, 16 * 1024, .Uniform)
-defer oregl.transient_destroy(ctx, &ubo_ring)
-
-oregl.transient_reset(ctx, &ubo_ring)
-mat_ubo, _ := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data)
-
-// Scoped Render Pass with automatic clear, MSAA resolve, and tile-GPU depth invalidate
-if oregl.pass_begin(ctx, oregl.Pass_Desc{
-    framebuffer      = msaa_fb,
-    clear_color      = [4]f32{0.04, 0.05, 0.09, 1.0},
-    clear_depth      = 1.0,
-    resolve_fbo      = resolve_fb,
-    invalidate_depth = true,
-    debug_label      = "MainSceneMSAA",
-}) {
-    ubos := [1]oregl.UBO_Binding{mat_ubo}
-    args := oregl.Draw_Args{ubos = ubos[:]}
-    oregl.draw(ctx, mesh_cmd, &args)
-    oregl.pass_end(ctx)
-}
-
-// Atomic live shader hot-reload (leaves previous shader intact if compilation fails)
-if !oregl.command_reload_shader(ctx, mesh_cmd, frag = updated_frag_src) {
-    fmt.eprintln("Shader reload failed (kept previous shader):", ctx.last_error)
-}
-
-// Or update a shared #include and reload every command using #include
-oregl.shader_register_include(ctx, "camera_ubo.glsl", updated_camera_glsl)
-reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
 ```
