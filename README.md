@@ -27,7 +27,7 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Build, Test, and Run Demos
 
 ```powershell
-# Typecheck all 14 native + js_wasm32 packages AND validate GLSL shaders (ES 3.00 + GL 330 + linking)
+# Typecheck all 18 native + js_wasm32 packages AND validate GLSL shaders (ES 3.00 + GL 330 + linking)
 .\build.ps1 check
 .\build.ps1 shaders                         # Standalone glslangValidator check
 
@@ -48,9 +48,15 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 .\build.ps1 run-native -Demo gothic --smoke-test
 .\build.ps1 run-wasm -Demo gothic -Port 8080
 
+# Render2D Pixel-Art Fluid + 4-Mode 2D Lighting/GI (Raymarch / JFA SDF / Radiance Cascades / Darkwood)
+.\build.ps1 run-native -Demo render2d
+.\build.ps1 run-native -Demo render2d --smoke-test
+.\build.ps1 run-wasm -Demo render2d -Port 8080
+
 # Optimized release builds (native + WASM)
 .\build.ps1 release
 .\build.ps1 release -Demo gothic
+.\build.ps1 release -Demo render2d
 .\build.ps1 wasm -Demo showcase             # Build showcase WASM (build/web_showcase/oregl_showcase.wasm)
 .\build.ps1 release -Demo showcase          # Optimized showcase WASM (+ default native build)
 ```

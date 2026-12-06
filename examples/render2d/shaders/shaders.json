@@ -1,0 +1,24 @@
+{
+  "links": [
+    { "name": "fluid_velocity", "vert": "@fullscreen", "frag": "fluid_velocity.frag" },
+    { "name": "fluid_project", "vert": "@fullscreen", "frag": "fluid_project.frag" },
+    { "name": "fluid_density", "vert": "@fullscreen", "frag": "fluid_density.frag" },
+    { "name": "sprite_mrt", "vert": "sprite_mrt.vert", "frag": "sprite_mrt.frag" },
+    { "name": "water_mask", "vert": "water_mask.vert", "frag": "water_mask.frag" },
+    { "name": "shadow_prep", "vert": "@fullscreen", "frag": "shadow_prep.frag" },
+    { "name": "jfa_seed", "vert": "@fullscreen", "frag": "jfa_seed.frag" },
+    { "name": "jfa_step", "vert": "@fullscreen", "frag": "jfa_step.frag" },
+    { "name": "jfa_sdf", "vert": "@fullscreen", "frag": "jfa_sdf.frag" },
+    { "name": "rc_scene", "vert": "@fullscreen", "frag": "rc_scene.frag" },
+    { "name": "rc_cascade", "vert": "@fullscreen", "frag": "rc_cascade.frag" },
+    { "name": "rc_resolve", "vert": "@fullscreen", "frag": "rc_resolve.frag" },
+    { "name": "light_quad", "vert": "light_quad.vert", "frag": "light_quad.frag" },
+    { "name": "lighting_resolve", "vert": "@fullscreen", "frag": "lighting_resolve.frag" },
+    { "name": "composite", "vert": "@fullscreen", "frag": "composite.frag" },
+    { "name": "water_pool", "vert": "water_pool.vert", "frag": "water_pool.frag" },
+    { "name": "bloom_extract", "vert": "@fullscreen", "frag": "bloom_extract.frag" },
+    { "name": "bloom_blur", "vert": "@fullscreen", "frag": "bloom_blur.frag" },
+    { "name": "bloom_combine", "vert": "@fullscreen", "frag": "bloom_combine.frag" },
+    { "name": "present_crt", "vert": "@fullscreen", "frag": "present_crt.frag" }
+  ]
+}

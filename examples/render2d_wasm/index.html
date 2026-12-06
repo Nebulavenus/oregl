@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>oregl — Render2D Pixel-Art GI &amp; Fluid Pipeline (Odin WebGL2)</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #040609;
+            color: #f1f5f9;
+            font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+        .panel {
+            background: rgba(2, 6, 23, 0.84);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(51, 65, 85, 0.65);
+            border-radius: 12px;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+        }
+        #hud {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 20;
+            padding: 10px 14px;
+            pointer-events: none;
+            max-width: 420px;
+        }
+        #inspector {
+            position: fixed;
+            top: 12px;
+            right: 12px;
+            z-index: 20;
+            width: 292px;
+            overflow: hidden;
+        }
+        #inspectorHeader {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 14px;
+            background: rgba(15, 23, 42, 0.88);
+            border-bottom: 1px solid #1e293b;
+            cursor: pointer;
+        }
+        #inspectorBody {
+            padding: 12px 14px;
+            font-size: 12px;
+            max-height: 82vh;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 11px;
+        }
+        .hidden { display: none !important; }
+        .stat-box {
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(30, 41, 59, 0.9);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 11px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .sec-title {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #94a3b8;
+            border-bottom: 1px solid #1e293b;
+            padding-bottom: 4px;
+            margin-bottom: 4px;
+        }
+        .sec { display: flex; flex-direction: column; gap: 6px; }
+        input[type="range"] {
+            width: 100%;
+            accent-color: #38bdf8;
+            cursor: pointer;
+        }
+        select {
+            background: #0f172a;
+            color: #e2e8f0;
+            border: 1px solid #334155;
+            border-radius: 6px;
+            padding: 4px 6px;
+            font-size: 11px;
+            width: 100%;
+        }
+        .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        button {
+            cursor: pointer;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 6px 10px;
+            border: 1px solid #334155;
+            background: rgba(30, 41, 59, 0.90);
+            color: #e2e8f0;
+        }
+        button:hover { background: #334155; }
+        button.primary {
+            background: #38bdf8;
+            border-color: #38bdf8;
+            color: #020617;
+            font-weight: 700;
+        }
+        button.amber-btn {
+            background: rgba(217, 119, 6, 0.28);
+            border-color: rgba(245, 158, 11, 0.72);
+            color: #fde68a;
+        }
+        .badge {
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            color: #cbd5e1;
+        }
+        .amber { color: #fbbf24; }
+        .emerald { color: #34d399; }
+        .sky { color: #38bdf8; }
+        .muted { color: #94a3b8; }
+        #errorModal {
+            position: fixed;
+            inset: 0;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.86);
+            padding: 16px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glCanvas"></canvas>
+
+    <div id="errorModal" class="hidden">
+        <div class="panel" style="max-width: 440px; padding: 20px; border-color: #ef4444;">
+            <h2 style="margin: 0 0 8px 0; color: #f87171; font-size: 16px;">oregl WebGL 2.0 Error</h2>
+            <p id="errorText" style="margin: 0; font-size: 13px; color: #cbd5e1;"></p>
+        </div>
+    </div>
+
+    <div id="hud" class="panel">
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="mono sky" style="font-size: 13px; font-weight: 700;">OREGL RENDER2D (320x180)</span>
+            <span class="mono badge">Odin WASM + WebGL2</span>
+        </div>
+        <div id="hudStatus" class="mono muted" style="font-size: 11px; margin-top: 4px;">
+            Initializing Odin WASM...
+        </div>
+        <div id="hudHelp" class="muted" style="font-size: 11px; margin-top: 4px;">
+            WASD/Space: Blob &bull; L: Lighting &bull; Tab: Room &bull; Drag: Smoke &bull; Click: Lantern &bull; H: HUD
+        </div>
+    </div>
+
+    <div id="inspector" class="panel">
+        <div id="inspectorHeader">
+            <span class="mono sky" style="font-size: 12px; font-weight: 700;">RENDER2D PIPELINE</span>
+            <span id="btnToggleInspector" class="mono muted">[-]</span>
+        </div>
+        <div id="inspectorBody">
+            <div class="stat-box mono">
+                <div class="row"><span class="muted">FPS / Frame:</span><span id="statFps" class="emerald">--</span></div>
+                <div class="row"><span class="muted">Passes / Draws:</span><span id="statPasses" class="sky">--</span></div>
+                <div class="row"><span class="muted">Batches:</span><span id="statBatches" class="amber">--</span></div>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Scene &amp; Pipeline</div>
+                <select id="selRoom" class="mono">
+                    <option value="0" selected>0: Cavern (Classic)</option>
+                    <option value="1">1: Multi-Pool Sanctum</option>
+                    <option value="2">2: Generic Light Lab</option>
+                    <option value="3">3: Darkwood Hideout</option>
+                </select>
+                <select id="selLighting" class="mono">
+                    <option value="0" selected>0: Raymarch 28</option>
+                    <option value="1">1: JFA SDF Shadows</option>
+                    <option value="2">2: Radiance Cascades GI</option>
+                    <option value="3">3: Generic Raymarch (Cone)</option>
+                </select>
+                <select id="selPass" class="mono">
+                    <option value="0">01 Fluid Velocity (160x90)</option>
+                    <option value="1">02 Fluid Smoke (160x90)</option>
+                    <option value="2">03 Scene Albedo (MRT 0)</option>
+                    <option value="3">04 Emissive Mask (MRT 1)</option>
+                    <option value="4">05 2D Normals (MRT 2)</option>
+                    <option value="5">06 Occluder/Water (MRT 3)</option>
+                    <option value="6">07 Shadow Absorption Map</option>
+                    <option value="7">08 JFA 2D Signed Distance</option>
+                    <option value="8">09 2D Lighting / GI Buffer</option>
+                    <option value="9">10 Lit Composite + Smoke</option>
+                    <option value="10">11 Per-Pool Water</option>
+                    <option value="11">12 Bloom Pyramid (160->80)</option>
+                    <option value="12" selected>13 Final CRT Composite</option>
+                </select>
+                <div class="grid2">
+                    <button id="btnBurst" class="primary">Burst (B)</button>
+                    <button id="btnReset">Reset (R)</button>
+                </div>
+            </div>
+
+            <div id="secDarkwood" class="sec hidden">
+                <div class="mono sec-title">Darkwood Controls</div>
+                <select id="selDwLight" class="mono">
+                    <option value="0" selected>Flashlight (Spot)</option>
+                    <option value="1">Oil Torch (Aura)</option>
+                    <option value="2">Off (Dark)</option>
+                </select>
+                <div class="grid2">
+                    <button id="btnDwDoor" class="amber-btn">Toggle Door (E)</button>
+                    <button id="btnDwGen" class="amber-btn">Toggle Gen</button>
+                </div>
+                <button id="btnDwFlare">Throw Road Flare (LMB)</button>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Features</div>
+                <div class="grid2">
+                    <label><input id="chkFluid" type="checkbox" checked> Fluid Smoke</label>
+                    <label><input id="chkShadows" type="checkbox" checked> 2D Shadows</label>
+                    <label><input id="chkWater" type="checkbox" checked> Water Pools</label>
+                    <label><input id="chkBloom" type="checkbox" checked> Multi-Bloom</label>
+                    <label><input id="chkNormals" type="checkbox" checked> Normal Rim</label>
+                    <label><input id="chkDither" type="checkbox" checked> Bayer Dither</label>
+                    <label><input id="chkCrt" type="checkbox" checked> CRT Display</label>
+                    <label><input id="chkVision" type="checkbox"> Vision Cone</label>
+                    <label><input id="chkGrain" type="checkbox"> Film Grain</label>
+                    <label><input id="chkStress" type="checkbox"> +64 Stress</label>
+                </div>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Shader Tuning</div>
+                <div>
+                    <div class="row"><span>Bloom Intensity</span><span id="valBloom" class="mono sky">0.85</span></div>
+                    <input id="sldBloom" type="range" min="0.0" max="2.0" step="0.05" value="0.85">
+                </div>
+                <div>
+                    <div class="row"><span>Ambient Darkness</span><span id="valAmbient" class="mono sky">0.12</span></div>
+                    <input id="sldAmbient" type="range" min="0.02" max="0.60" step="0.02" value="0.12">
+                </div>
+                <div>
+                    <div class="row"><span>CRT Strength</span><span id="valCrt" class="mono sky">0.42</span></div>
+                    <input id="sldCrt" type="range" min="0.0" max="1.0" step="0.02" value="0.42">
+                </div>
+                <div>
+                    <div class="row"><span>Smoke Dissipation</span><span id="valSmoke" class="mono sky">0.985</span></div>
+                    <input id="sldSmoke" type="range" min="0.930" max="0.996" step="0.002" value="0.985">
+                </div>
+                <div>
+                    <div class="row"><span>RC Emissive Boost</span><span id="valRcBoost" class="mono sky">12.0</span></div>
+                    <input id="sldRcBoost" type="range" min="1.0" max="24.0" step="0.5" value="12.0">
+                </div>
+                <div>
+                    <div class="row"><span>SDF Softness</span><span id="valSdfSoft" class="mono sky">10.0</span></div>
+                    <input id="sldSdfSoft" type="range" min="2.0" max="32.0" step="1.0" value="10.0">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="odin.js"></script>
+    <script>
+    (async () => {
+        const canvas = document.getElementById("glCanvas");
+        const hud = document.getElementById("hud");
+        const inspector = document.getElementById("inspector");
+        const hudStatus = document.getElementById("hudStatus");
+        const hudHelp = document.getElementById("hudHelp");
+        window.__OREGL_STATUS__ = { ready: false, passed: false, frames: 0, error: null };
+
+        function showError(msg) {
+            window.__OREGL_STATUS__.error = String(msg);
+            document.getElementById("errorText").textContent = String(msg);
+            document.getElementById("errorModal").classList.remove("hidden");
+            hudStatus.textContent = "Error: " + String(msg);
+        }
+
+        function syncCanvasSize() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+            const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                return true;
+            }
+            return false;
+        }
+        syncCanvasSize();
+
+        try {
+            const mem = new odin.WasmMemoryInterface();
+            await odin.runWasm("oregl_render2d.wasm", null, {}, mem);
+            const ex = mem.exports;
+            window.__OREGL_EXPORTS__ = ex;
+
+            const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
+            window.__OREGL_STATUS__.ready = true;
+            window.__OREGL_STATUS__.passed = passed;
+            hudStatus.textContent = `oregl WebGL2 | Render2D self-test: ${passed ? "PASS" : "FAIL"}`;
+
+            function syncUiFromEngine() {
+                document.getElementById("selRoom").value = String(ex.get_room());
+                document.getElementById("selLighting").value = String(ex.get_lighting_mode());
+                document.getElementById("selPass").value = String(ex.get_inspect_pass());
+                const flagMap = [
+                    ["chkFluid", 0], ["chkShadows", 1], ["chkWater", 2], ["chkBloom", 3],
+                    ["chkNormals", 4], ["chkDither", 5], ["chkCrt", 6], ["chkVision", 7],
+                    ["chkGrain", 8], ["chkStress", 9],
+                ];
+                for (const [id, fid] of flagMap) {
+                    document.getElementById(id).checked = ex.get_flag(fid) !== 0;
+                }
+                const isTopDown = ex.get_stat(7) !== 0;
+                document.getElementById("secDarkwood").classList.toggle("hidden", !isTopDown);
+                document.getElementById("selDwLight").value = String(ex.get_stat(10));
+                hudHelp.textContent = isTopDown
+                    ? "WASD/Shift: Move • Mouse: Aim • Click: Flare • E: Door/Gen • F: Light • Tab: Room • H: HUD"
+                    : "WASD/Space: Blob • L: Lighting • Tab: Room • Drag: Smoke • Click: Lantern • H: HUD";
+            }
+            syncUiFromEngine();
+
+            canvas.addEventListener("webglcontextlost", (e) => {
+                e.preventDefault();
+                if (ex.on_context_lost) ex.on_context_lost();
+                hudStatus.textContent = "oregl WebGL2 | Context lost";
+            });
+            canvas.addEventListener("webglcontextrestored", () => {
+                if (ex.on_context_restored) ex.on_context_restored();
+                hudStatus.textContent = "oregl WebGL2 | Context restored";
+            });
+
+            window.addEventListener("blur", () => { if (ex.clear_inputs) ex.clear_inputs(); });
+
+            const keyCodeMap = {
+                KeyA: 0, ArrowLeft: 1, KeyD: 2, ArrowRight: 3,
+                KeyW: 4, ArrowUp: 5, KeyS: 6, ArrowDown: 7,
+                Space: 8, ShiftLeft: 9, ShiftRight: 9,
+            };
+
+            let showHud = true;
+            window.addEventListener("keydown", (e) => {
+                if (e.target && (e.target.tagName === "SELECT" || e.target.tagName === "INPUT")) return;
+                if (e.code in keyCodeMap) {
+                    if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+                    ex.set_key(keyCodeMap[e.code], 1);
+                    return;
+                }
+                if (e.code === "Tab") {
+                    e.preventDefault();
+                    ex.set_room((ex.get_room() + 1) % 4);
+                    syncUiFromEngine();
+                } else if (e.code === "KeyL") {
+                    ex.set_lighting_mode((ex.get_lighting_mode() + 1) % 4);
+                    syncUiFromEngine();
+                } else if (e.code === "KeyB") {
+                    ex.trigger_burst();
+                } else if (e.code === "KeyR") {
+                    ex.reset_scene();
+                    syncUiFromEngine();
+                } else if (e.code === "KeyE") {
+                    ex.darkwood_interact();
+                    syncUiFromEngine();
+                } else if (e.code === "KeyF") {
+                    ex.darkwood_toggle_light();
+                    syncUiFromEngine();
+                } else if (e.code === "KeyH") {
+                    showHud = !showHud;
+                    hud.classList.toggle("hidden", !showHud);
+                    inspector.classList.toggle("hidden", !showHud);
+                } else if (e.code.startsWith("Digit")) {
+                    const d = parseInt(e.code.slice(5), 10);
+                    const p = d === 0 ? 9 : (d - 1);
+                    ex.set_inspect_pass(p);
+                    syncUiFromEngine();
+                } else if (e.code === "Minus") {
+                    ex.set_inspect_pass(10);
+                    syncUiFromEngine();
+                } else if (e.code === "Equal") {
+                    ex.set_inspect_pass(12);
+                    syncUiFromEngine();
+                }
+            });
+
+            window.addEventListener("keyup", (e) => {
+                if (e.code in keyCodeMap) {
+                    ex.set_key(keyCodeMap[e.code], 0);
+                }
+            });
+
+            function canvasUV(e) {
+                const r = canvas.getBoundingClientRect();
+                return [(e.clientX - r.left) / Math.max(r.width, 1), (e.clientY - r.top) / Math.max(r.height, 1)];
+            }
+
+            canvas.addEventListener("pointerdown", (e) => {
+                if (e.button !== 0) return;
+                const [u, v] = canvasUV(e);
+                ex.on_pointer_down(u, v);
+                canvas.setPointerCapture(e.pointerId);
+            });
+            canvas.addEventListener("pointermove", (e) => {
+                const [u, v] = canvasUV(e);
+                ex.on_pointer_move(u, v);
+            });
+            canvas.addEventListener("pointerup", (e) => {
+                if (e.button !== 0) return;
+                ex.on_pointer_up();
+                if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+            });
+
+            let collapsed = false;
+            document.getElementById("inspectorHeader").addEventListener("click", () => {
+                collapsed = !collapsed;
+                document.getElementById("inspectorBody").classList.toggle("hidden", collapsed);
+                document.getElementById("btnToggleInspector").textContent = collapsed ? "[+]" : "[-]";
+            });
+
+            document.getElementById("selRoom").addEventListener("change", (e) => {
+                ex.set_room(parseInt(e.target.value, 10));
+                syncUiFromEngine();
+            });
+            document.getElementById("selLighting").addEventListener("change", (e) => {
+                ex.set_lighting_mode(parseInt(e.target.value, 10));
+            });
+            document.getElementById("selPass").addEventListener("change", (e) => {
+                ex.set_inspect_pass(parseInt(e.target.value, 10));
+            });
+            document.getElementById("btnBurst").addEventListener("click", () => ex.trigger_burst());
+            document.getElementById("btnReset").addEventListener("click", () => { ex.reset_scene(); syncUiFromEngine(); });
+
+            document.getElementById("selDwLight").addEventListener("change", (e) => {
+                ex.darkwood_set_light_mode(parseInt(e.target.value, 10));
+            });
+            document.getElementById("btnDwDoor").addEventListener("click", () => ex.darkwood_toggle_door());
+            document.getElementById("btnDwGen").addEventListener("click", () => ex.darkwood_toggle_gen());
+            document.getElementById("btnDwFlare").addEventListener("click", () => ex.darkwood_throw_flare_aim());
+
+            const flagIds = [
+                ["chkFluid", 0], ["chkShadows", 1], ["chkWater", 2], ["chkBloom", 3],
+                ["chkNormals", 4], ["chkDither", 5], ["chkCrt", 6], ["chkVision", 7],
+                ["chkGrain", 8], ["chkStress", 9],
+            ];
+            for (const [id, fid] of flagIds) {
+                document.getElementById(id).addEventListener("change", (e) => {
+                    ex.set_flag(fid, e.target.checked ? 1 : 0);
+                });
+            }
+
+            const sliderDefs = [
+                ["sldBloom", "valBloom", 0, 2],
+                ["sldAmbient", "valAmbient", 1, 2],
+                ["sldCrt", "valCrt", 2, 2],
+                ["sldSmoke", "valSmoke", 3, 3],
+                ["sldRcBoost", "valRcBoost", 6, 1],
+                ["sldSdfSoft", "valSdfSoft", 4, 1],
+            ];
+            for (const [sid, vid, pid, digits] of sliderDefs) {
+                document.getElementById(sid).addEventListener("input", (e) => {
+                    const v = parseFloat(e.target.value);
+                    document.getElementById(vid).textContent = v.toFixed(digits);
+                    ex.set_param(pid, v);
+                });
+            }
+
+            let lastTime = performance.now();
+            let fpsAccum = 0, fpsFrames = 0, uiTimer = 0;
+            let lastTotalDraws = ex.get_stat(5);
+
+            function frame(now) {
+                if (syncCanvasSize() && ex.resize_canvas) {
+                    ex.resize_canvas(canvas.width, canvas.height);
+                }
+                const dt = Math.min(Math.max((now - lastTime) * 0.001, 0.0005), 0.05);
+                lastTime = now;
+
+                if (ex.step) {
+                    ex.step(dt);
+                }
+                window.__OREGL_STATUS__.frames++;
+
+                fpsAccum += dt;
+                fpsFrames++;
+                uiTimer += dt;
+                if (uiTimer >= 0.25) {
+                    const avgDt = fpsAccum / Math.max(fpsFrames, 1);
+                    const fps = avgDt > 0.0001 ? 1.0 / avgDt : 60.0;
+                    const totalDraws = ex.get_stat(5);
+                    const drawsPerFrame = Math.round((totalDraws - lastTotalDraws) / Math.max(fpsFrames, 1));
+                    lastTotalDraws = totalDraws;
+                    document.getElementById("statFps").textContent = `${fps.toFixed(0)} FPS (${(avgDt * 1000).toFixed(1)} ms)`;
+                    document.getElementById("statPasses").textContent = `${ex.get_stat(4)} passes / ${drawsPerFrame} draws`;
+                    document.getElementById("statBatches").textContent = `${ex.get_stat(0)}sp ${ex.get_stat(1)}lt ${ex.get_stat(2)}imp ${ex.get_stat(3)}pl`;
+                    fpsAccum = 0;
+                    fpsFrames = 0;
+                    uiTimer = 0;
+                }
+                requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+        } catch (err) {
+            showError(err && err.stack ? err.stack : err);
+        }
+    })();
+    </script>
+</body>
+</html>

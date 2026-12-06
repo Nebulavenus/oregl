@@ -3,7 +3,7 @@ param (
     [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "sync-odin-js", "debug", "release", "clean")]
     [string]$Action = "build",
 
-    [ValidateSet("default", "gothic", "showcase")]
+    [ValidateSet("default", "gothic", "showcase", "render2d")]
     [string]$Demo = "default",
 
     [int]$Port = 8080,
@@ -33,6 +33,13 @@ if ($Demo -eq "gothic") {
     $WebDir = "$BuildDir/web_showcase"
     $OutExe = "$BuildDir/oregl_demo.exe"
     $OutWasm = "$WebDir/oregl_showcase.wasm"
+} elseif ($Demo -eq "render2d") {
+    $NativePkg = "examples/render2d_native"
+    $WasmPkg = "examples/render2d_wasm"
+    $WasmHtml = "examples/render2d_wasm/index.html"
+    $WebDir = "$BuildDir/web_render2d"
+    $OutExe = "$BuildDir/oregl_render2d.exe"
+    $OutWasm = "$WebDir/oregl_render2d.wasm"
 } else {
     $NativePkg = "examples/native"
     $WasmPkg = "examples/wasm"
@@ -214,6 +221,28 @@ function Invoke-CheckAll {
         Write-Host "Checking examples/showcase_wasm (js_wasm32)..." -ForegroundColor Cyan
         odin check examples/showcase_wasm -target:js_wasm32 @ExtraArgs
         if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/showcase_wasm (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/render2d") {
+        Write-Host "Checking examples/render2d (native)..." -ForegroundColor Cyan
+        odin check examples/render2d -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/render2d (native)" }
+
+        Write-Host "Checking examples/render2d (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/render2d -target:js_wasm32 -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/render2d (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/render2d_native") {
+        Write-Host "Checking examples/render2d_native..." -ForegroundColor Cyan
+        odin check examples/render2d_native @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/render2d_native" }
+    }
+
+    if (Test-Path "examples/render2d_wasm") {
+        Write-Host "Checking examples/render2d_wasm (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/render2d_wasm -target:js_wasm32 @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/render2d_wasm (js_wasm32)" }
     }
 
     if (Test-Path "tests") {
