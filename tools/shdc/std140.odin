@@ -111,12 +111,25 @@ std140_base_metrics :: proc(
 }
 
 @(private="package")
-emit_pad_field :: proc(fields: ^[dynamic]Std140_Field, pad_idx: ^int, offset: int, gap: int, allocator: runtime.Allocator) {
+emit_pad_field :: proc(
+	fields: ^[dynamic]Std140_Field,
+	pad_idx: ^int,
+	used_names: ^map[string]bool,
+	offset: int,
+	gap: int,
+	allocator: runtime.Allocator,
+) {
 	if gap <= 0 {
 		return
 	}
 	pad_name := fmt.aprintf("_pad%d", pad_idx^, allocator = allocator)
 	pad_idx^ += 1
+	for used_names[pad_name] {
+		delete(pad_name, allocator)
+		pad_name = fmt.aprintf("_pad%d", pad_idx^, allocator = allocator)
+		pad_idx^ += 1
+	}
+	used_names[pad_name] = true
 	odin_t: string
 	if gap == 4 {
 		odin_t = strings.clone("u32", allocator)
@@ -151,10 +164,32 @@ compute_std140_layout :: proc(
 		fields    = make([dynamic]Std140_Field, allocator),
 	}
 
+	used_names := make(map[string]bool, len(glsl_fields) * 2 + 4, allocator)
+	defer delete(used_names)
+
+	sanitized_names := make([dynamic]string, 0, len(glsl_fields), allocator)
+	defer {
+		for s in sanitized_names {
+			delete(s, allocator)
+		}
+		delete(sanitized_names)
+	}
+
+	for f in glsl_fields {
+		sname := sanitize_odin_ident(f.name, allocator)
+		if used_names[sname] {
+			delete(sname, allocator)
+			std140_layout_destroy(&layout, allocator)
+			return {}, fmt.aprintf("duplicate Odin field name after keyword sanitization in %s.%s", glsl_name, f.name, allocator = allocator), false
+		}
+		used_names[sname] = true
+		append(&sanitized_names, sname)
+	}
+
 	cursor := 0
 	max_align := 16
 	pad_idx := 0
-	for f in glsl_fields {
+	for f, fi in glsl_fields {
 		fa, fs, f_odin, fok := std140_base_metrics(f.type, struct_layouts, allocator)
 		if !fok {
 			std140_layout_destroy(&layout, allocator)
@@ -165,10 +200,10 @@ compute_std140_layout :: proc(
 		}
 		aligned_off := std140_round_up(cursor, fa)
 		if aligned_off > cursor {
-			emit_pad_field(&layout.fields, &pad_idx, cursor, aligned_off - cursor, allocator)
+			emit_pad_field(&layout.fields, &pad_idx, &used_names, cursor, aligned_off - cursor, allocator)
 		}
 		append(&layout.fields, Std140_Field{
-			name      = sanitize_odin_ident(f.name, allocator),
+			name      = strings.clone(sanitized_names[fi], allocator),
 			glsl_name = strings.clone(f.name, allocator),
 			odin_type = f_odin,
 			offset    = aligned_off,
@@ -181,7 +216,7 @@ compute_std140_layout :: proc(
 	layout.align = std140_round_up(max_align, 16)
 	layout.size = std140_round_up(cursor, layout.align)
 	if layout.size > cursor {
-		emit_pad_field(&layout.fields, &pad_idx, cursor, layout.size - cursor, allocator)
+		emit_pad_field(&layout.fields, &pad_idx, &used_names, cursor, layout.size - cursor, allocator)
 	}
 	return layout, "", true
 }

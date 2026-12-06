@@ -84,6 +84,12 @@ clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value 
 	switch v in val {
 	case []bool:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][2]bool:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][3]bool:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case [][4]bool:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case [][2]f32:
@@ -113,6 +119,18 @@ clone_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) -> Uniform_Value 
 	case []matrix[3, 3]f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case []matrix[4, 4]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[2, 3]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[3, 2]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[2, 4]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[4, 2]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[3, 4]f32:
+		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
+	case []matrix[4, 3]f32:
 		return len(v) > 0 ? slice.clone(v, ctx.allocator) : nil
 	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32,
 		bool, [2]bool, [3]bool, [4]bool,
@@ -129,6 +147,12 @@ free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
 	switch v in val {
 	case []bool:
 		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][2]bool:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][3]bool:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case [][4]bool:
+		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case [][2]f32:
@@ -158,6 +182,18 @@ free_uniform_value :: proc(ctx: ^Context, val: Uniform_Value) {
 	case []matrix[3, 3]f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case []matrix[4, 4]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[2, 3]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[3, 2]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[2, 4]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[4, 2]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[3, 4]f32:
+		if len(v) > 0 { delete(v, ctx.allocator) }
+	case []matrix[4, 3]f32:
 		if len(v) > 0 { delete(v, ctx.allocator) }
 	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32,
 		bool, [2]bool, [3]bool, [4]bool,
@@ -927,6 +963,66 @@ upload_uniform_at_loc :: proc(
 			}
 			b.uniform_1iv(b, loc, vals)
 		}
+	case [][2]bool:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_BOOL_VEC2, len(v), u.name) {
+			return false
+		}
+		if len(v) > 0 {
+			stack_i: [64][2]i32
+			vals: [][2]i32
+			heap_i: [][2]i32
+			if len(v) <= len(stack_i) {
+				vals = stack_i[:len(v)]
+			} else {
+				heap_i = make([][2]i32, len(v), ctx.allocator)
+				vals = heap_i
+			}
+			defer if len(heap_i) > 0 { delete(heap_i, ctx.allocator) }
+			for bv, i in v {
+				vals[i] = {bv[0] ? 1 : 0, bv[1] ? 1 : 0}
+			}
+			b.uniform_2iv(b, loc, vals)
+		}
+	case [][3]bool:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_BOOL_VEC3, len(v), u.name) {
+			return false
+		}
+		if len(v) > 0 {
+			stack_i: [64][3]i32
+			vals: [][3]i32
+			heap_i: [][3]i32
+			if len(v) <= len(stack_i) {
+				vals = stack_i[:len(v)]
+			} else {
+				heap_i = make([][3]i32, len(v), ctx.allocator)
+				vals = heap_i
+			}
+			defer if len(heap_i) > 0 { delete(heap_i, ctx.allocator) }
+			for bv, i in v {
+				vals[i] = {bv[0] ? 1 : 0, bv[1] ? 1 : 0, bv[2] ? 1 : 0}
+			}
+			b.uniform_3iv(b, loc, vals)
+		}
+	case [][4]bool:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_BOOL_VEC4, len(v), u.name) {
+			return false
+		}
+		if len(v) > 0 {
+			stack_i: [64][4]i32
+			vals: [][4]i32
+			heap_i: [][4]i32
+			if len(v) <= len(stack_i) {
+				vals = stack_i[:len(v)]
+			} else {
+				heap_i = make([][4]i32, len(v), ctx.allocator)
+				vals = heap_i
+			}
+			defer if len(heap_i) > 0 { delete(heap_i, ctx.allocator) }
+			for bv, i in v {
+				vals[i] = {bv[0] ? 1 : 0, bv[1] ? 1 : 0, bv[2] ? 1 : 0, bv[3] ? 1 : 0}
+			}
+			b.uniform_4iv(b, loc, vals)
+		}
 	case matrix[2, 2]f32:
 		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT2, 1, u.name) {
 			return false
@@ -1117,6 +1213,96 @@ upload_uniform_at_loc :: proc(
 			}
 		}
 		b.uniform_mat4v(b, loc, arr)
+	case []matrix[2, 3]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT3x2, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat2x3v(b, loc, arr)
+	case []matrix[3, 2]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT2x3, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat3x2v(b, loc, arr)
+	case []matrix[2, 4]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT4x2, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat2x4v(b, loc, arr)
+	case []matrix[4, 2]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT2x4, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat4x2v(b, loc, arr)
+	case []matrix[3, 4]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT4x3, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat3x4v(b, loc, arr)
+	case []matrix[4, 3]f32:
+		if has_info && !validate_uniform_scalar_or_array_type(ctx, active_info, GL_FLOAT_MAT3x4, len(v), u.name) {
+			return false
+		}
+		arr := v
+		if ctx.limits.is_webgl2 && !has_info {
+			max_len := int(program_uniform_array_len(ctx, prog_idx, u.name))
+			if max_len <= 0 {
+				return true
+			}
+			if len(arr) > max_len {
+				arr = arr[:max_len]
+			}
+		}
+		b.uniform_mat4x3v(b, loc, arr)
 	case Texture_Handle:
 		if has_info && !validate_sampler_texture_compat(ctx, active_info.gl_type, v, u.sampler, u.name) {
 			return false
@@ -1840,13 +2026,14 @@ check_uniform_binding_feedback :: proc(ctx: ^Context, u: Uniform_Binding) -> boo
 			return check_texture_feedback_loop(ctx, tex)
 		}
 	case f32, [2]f32, [3]f32, [4]f32, i32, [2]i32, [3]i32, [4]i32, u32, [2]u32, [3]u32, [4]u32,
-		bool, [2]bool, [3]bool, [4]bool, []bool,
+		bool, [2]bool, [3]bool, [4]bool, []bool, [][2]bool, [][3]bool, [][4]bool,
 		matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
 		matrix[2, 3]f32, matrix[3, 2]f32, matrix[2, 4]f32, matrix[4, 2]f32, matrix[3, 4]f32, matrix[4, 3]f32,
 		[]f32, [][2]f32, [][3]f32, [][4]f32,
 		[]i32, [][2]i32, [][3]i32, [][4]i32,
 		[]u32, [][2]u32, [][3]u32, [][4]u32,
-		[]matrix[2, 2]f32, []matrix[3, 3]f32, []matrix[4, 4]f32:
+		[]matrix[2, 2]f32, []matrix[3, 3]f32, []matrix[4, 4]f32,
+		[]matrix[2, 3]f32, []matrix[3, 2]f32, []matrix[2, 4]f32, []matrix[4, 2]f32, []matrix[3, 4]f32, []matrix[4, 3]f32:
 	}
 	return true
 }

@@ -8,9 +8,9 @@ Welcome to the `oregl` documentation. Choose the path that matches where you are
 
 1. **[Getting Started](getting_started.md)** — Project layout, Native SDL3 + WebGL2 bootstrapping, standalone `index.html`, exact `odin build` CLI commands, Hello Fullscreen/Indexed Mesh/Textures/UBOs (`transient_alloc_ubo`), virtual `#include` modules & shader hot-reload, `#load` + `vendor:stb/image` PNG loading, and the 11-scene interactive showcase.
 2. **[Commands, State & Scopes](commands_and_state.md)** — Generational handle mental model, override precedence stack (`default < scope < Command_Desc < Draw_Args`), `pass_begin`/`pass_end` render passes, safe state builders, `draw_batch`, instancing, `Transient_Buffer`, live shader hot-reload, MRT/MSAA/Cube FBOs, `Validation_Mode`/`Debug_Callback`, and profiling.
-3. **[Shader Pipeline: Authoring, Validation, LSP & Hot-Reload](shader_pipeline.md)** — Organizing `.vert`/`.frag`/`.glsl` files with `#include`, Vulkan SDK `glslangValidator` (`.\build.ps1 shaders`), `#load` + `Shader_Watcher` live reload, and VS Code / Cursor / Neovim / Zed / Helix LSP configs.
+3. **[Shader Pipeline: Authoring, Codegen, Validation & Hot-Reload](shader_pipeline.md)** — Organizing `.vert`/`.frag`/`.glsl` files with `#include`, optional Sokol-style `tools/shdc` reflection codegen (`.\build.ps1 shdc`, `std140` UBOs, typed uniforms, what it simplifies, and when to skip it), Vulkan SDK `glslangValidator` (`.\build.ps1 shaders`), `#load` + `Shader_Watcher` live reload, and VS Code / Cursor / Neovim / Zed / Helix LSP configs.
 4. **[Troubleshooting & "Why Is My Screen Black?"](troubleshooting.md)** — Top 8 rendering failure modes (`Validation_Mode`, `ctx.last_error`, FBO feedback loops, zero-initialized state structs, mipmaps, culling, `std140`, integer textures/clears, HiDPI) and WebGL2 capability gotchas.
-5. **[API Snippets Cookbook](snippets.md)** — Copy-pasteable Odin usage examples mirroring every section of `api_reference.md`.
+5. **[API Snippets Cookbook](snippets.md)** — Copy-pasteable Odin usage examples mirroring every section of `api_reference.md`, including side-by-side shader workflows **without `tools/shdc`** and **with `tools/shdc`**.
 
 ---
 

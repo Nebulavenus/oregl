@@ -51,6 +51,27 @@ normalize_rel_dir :: proc(dir: string, allocator: runtime.Allocator) -> string {
 	return clone_forward_slashes(dir, allocator)
 }
 
+@(private="package")
+same_text_ignoring_crlf :: proc(a, b: string) -> bool {
+	ia, ib := 0, 0
+	for {
+		for ia < len(a) && a[ia] == '\r' && ia + 1 < len(a) && a[ia + 1] == '\n' {
+			ia += 1
+		}
+		for ib < len(b) && b[ib] == '\r' && ib + 1 < len(b) && b[ib + 1] == '\n' {
+			ib += 1
+		}
+		if ia >= len(a) || ib >= len(b) {
+			return ia >= len(a) && ib >= len(b)
+		}
+		if a[ia] != b[ib] {
+			return false
+		}
+		ia += 1
+		ib += 1
+	}
+}
+
 @(private="file")
 process_shader_dir :: proc(
 	shader_dir: string,
@@ -76,7 +97,7 @@ process_shader_dir :: proc(
 
 	existing_matches := false
 	if cur, rerr := os.read_entire_file_from_path(mod.out_path, allocator); rerr == nil {
-		existing_matches = string(cur) == generated
+		existing_matches = same_text_ignoring_crlf(string(cur), generated)
 		delete(cur, allocator)
 	}
 

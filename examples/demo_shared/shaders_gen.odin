@@ -113,9 +113,13 @@ shdc_watch_test_add :: proc{shdc_watch_test_add_pass, shdc_watch_test_add_cmd}
 ATTR_PARTICLE_DRAW_A_QUAD :: i32(0)
 ATTR_PARTICLE_DRAW_A_INST_POS :: i32(1)
 ATTR_PARTICLE_DRAW_A_INST_VEL :: i32(2)
-shdc_watch_particle_draw :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_particle_draw_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "particle_draw.vert", frag_path = "particle_draw.frag"}
 }
+shdc_watch_particle_draw_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "particle_draw.vert", frag_path = "particle_draw.frag"}
+}
+shdc_watch_particle_draw :: proc{shdc_watch_particle_draw_cmd, shdc_watch_particle_draw_scatter}
 
 TF_PARTICLE_TF_VARYINGS :: [2]string{"v_pos", "v_vel"}
 U_PARTICLE_TF_U_DT :: "u_dt"

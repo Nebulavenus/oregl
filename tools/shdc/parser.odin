@@ -153,6 +153,38 @@ expr_skip_ws :: proc(p: ^Expr_Parser) {
 }
 
 @(private="file")
+expr_parse_shift :: proc(p: ^Expr_Parser) -> (int, bool) {
+	lhs, ok := expr_parse_add(p)
+	if !ok {
+		return 0, false
+	}
+	for {
+		expr_skip_ws(p)
+		if p.pos + 1 >= len(p.s) {
+			break
+		}
+		if p.s[p.pos] == '<' && p.s[p.pos + 1] == '<' {
+			p.pos += 2
+			rhs, rok := expr_parse_add(p)
+			if !rok || rhs < 0 || rhs >= 63 {
+				return 0, false
+			}
+			lhs = lhs << uint(rhs)
+		} else if p.s[p.pos] == '>' && p.s[p.pos + 1] == '>' {
+			p.pos += 2
+			rhs, rok := expr_parse_add(p)
+			if !rok || rhs < 0 || rhs >= 63 {
+				return 0, false
+			}
+			lhs = lhs >> uint(rhs)
+		} else {
+			break
+		}
+	}
+	return lhs, true
+}
+
+@(private="file")
 expr_parse_add :: proc(p: ^Expr_Parser) -> (int, bool) {
 	lhs, ok := expr_parse_mul(p)
 	if !ok {
@@ -193,7 +225,7 @@ expr_parse_mul :: proc(p: ^Expr_Parser) -> (int, bool) {
 			break
 		}
 		op := p.s[p.pos]
-		if op != '*' && op != '/' {
+		if op != '*' && op != '/' && op != '%' {
 			break
 		}
 		p.pos += 1
@@ -203,11 +235,16 @@ expr_parse_mul :: proc(p: ^Expr_Parser) -> (int, bool) {
 		}
 		if op == '*' {
 			lhs *= rhs
-		} else {
+		} else if op == '/' {
 			if rhs == 0 {
 				return 0, false
 			}
 			lhs /= rhs
+		} else {
+			if rhs == 0 {
+				return 0, false
+			}
+			lhs %= rhs
 		}
 	}
 	return lhs, true
@@ -236,7 +273,7 @@ expr_parse_primary :: proc(p: ^Expr_Parser) -> (int, bool) {
 	}
 	if p.s[p.pos] == '(' {
 		p.pos += 1
-		v, ok := expr_parse_add(p)
+		v, ok := expr_parse_shift(p)
 		if !ok {
 			return 0, false
 		}
@@ -285,7 +322,7 @@ expr_parse_primary :: proc(p: ^Expr_Parser) -> (int, bool) {
 @(private="package")
 eval_int_expr :: proc(expr: string, constants: ^map[string]int) -> (int, bool) {
 	p := Expr_Parser{s = expr, pos = 0, constants = constants}
-	v, ok := expr_parse_add(&p)
+	v, ok := expr_parse_shift(&p)
 	if !ok {
 		return 0, false
 	}
@@ -301,10 +338,14 @@ extract_define_constants :: proc(src: string, constants: ^map[string]int, alloca
 	it := src
 	for line in strings.split_lines_iterator(&it) {
 		lt := strings.trim_left_space(line)
-		if !(strings.has_prefix(lt, "#define ") || strings.has_prefix(lt, "#define\t")) {
+		if !strings.has_prefix(lt, "#") {
 			continue
 		}
-		rest := strings.trim_left_space(lt[len("#define"):])
+		after_hash := strings.trim_left_space(lt[1:])
+		if !(strings.has_prefix(after_hash, "define ") || strings.has_prefix(after_hash, "define\t")) {
+			continue
+		}
+		rest := strings.trim_left_space(after_hash[len("define"):])
 		if len(rest) == 0 || !is_ident_start(rest[0]) {
 			continue
 		}
@@ -349,9 +390,15 @@ tokenize_glsl :: proc(src: string, allocator: runtime.Allocator) -> [dynamic]Tok
 		}
 		if at_line_start && c == '#' {
 			for i < n && src[i] != '\n' {
-				if src[i] == '\\' && i + 1 < n && src[i + 1] == '\n' {
-					i += 2
-					continue
+				if src[i] == '\\' {
+					if i + 1 < n && src[i + 1] == '\n' {
+						i += 2
+						continue
+					}
+					if i + 2 < n && src[i + 1] == '\r' && src[i + 2] == '\n' {
+						i += 3
+						continue
+					}
 				}
 				i += 1
 			}
@@ -620,13 +667,13 @@ p_parse_field_list :: proc(p: ^Parser, out_fields: ^[dynamic]GLSL_Field) -> bool
 }
 
 @(private="file")
-p_parse_layout_qualifiers :: proc(p: ^Parser) -> (has_loc: bool, loc: int, is_std140: bool) {
+p_parse_layout_qualifiers :: proc(p: ^Parser) -> (has_loc: bool, loc: int, is_std140: bool, non_std140_qual: string) {
 	if p_cur(p).kind != .Ident || p_cur(p).text != "layout" {
-		return false, -1, false
+		return false, -1, false, ""
 	}
 	p.pos += 1
 	if p_cur(p).kind != .LParen {
-		return false, -1, false
+		return false, -1, false, ""
 	}
 	p.pos += 1
 	depth := 1
@@ -638,17 +685,60 @@ p_parse_layout_qualifiers :: proc(p: ^Parser) -> (has_loc: bool, loc: int, is_st
 			depth -= 1
 		} else if t.kind == .Ident && t.text == "std140" {
 			is_std140 = true
+		} else if t.kind == .Ident && (t.text == "shared" || t.text == "packed" || t.text == "row_major") {
+			non_std140_qual = t.text
 		} else if t.kind == .Ident && t.text == "location" {
 			if p_cur(p).kind == .Equal {
 				p.pos += 1
-				if p_cur(p).kind == .Int {
-					loc = p_next(p).val
+				eb := strings.builder_make(p.allocator)
+				expr_depth := 0
+				for p_cur(p).kind != .EOF {
+					cur := p_cur(p)
+					if cur.kind == .Comma && expr_depth == 0 {
+						break
+					}
+					if cur.kind == .RParen && expr_depth == 0 {
+						break
+					}
+					if cur.kind == .LParen {
+						expr_depth += 1
+					} else if cur.kind == .RParen {
+						expr_depth -= 1
+					}
+					strings.write_string(&eb, p_next(p).text)
+					strings.write_byte(&eb, ' ')
+				}
+				if v, vok := eval_int_expr(strings.trim_space(strings.to_string(eb)), p.constants); vok {
+					loc = v
 					has_loc = true
 				}
+				strings.builder_destroy(&eb)
 			}
 		}
 	}
-	return has_loc, loc, is_std140
+	return has_loc, loc, is_std140, non_std140_qual
+}
+
+@(private="package")
+seed_define_constants :: proc(defines: []string, constants: ^map[string]int, allocator: runtime.Allocator) {
+	for def in defines {
+		eq := strings.index_byte(def, '=')
+		if eq <= 0 {
+			continue
+		}
+		name := strings.trim_space(def[:eq])
+		val_str := strings.trim_space(def[eq + 1:])
+		if len(name) == 0 || len(val_str) == 0 {
+			continue
+		}
+		if v, ok := eval_int_expr(val_str, constants); ok {
+			if _, exists := constants[name]; !exists {
+				constants[strings.clone(name, allocator)] = v
+			} else {
+				constants[name] = v
+			}
+		}
+	}
 }
 
 @(private="package")
@@ -659,6 +749,7 @@ parse_glsl_file :: proc(
 	stage: Shader_Stage,
 	shader_dir: string,
 	allocator: runtime.Allocator,
+	seed_defines: []string = nil,
 ) -> (Parsed_Shader, string, bool) {
 	data, rerr := os.read_entire_file_from_path(full_path, allocator)
 	if rerr != nil {
@@ -666,7 +757,7 @@ parse_glsl_file :: proc(
 	}
 	defer delete(data, allocator)
 
-	return parse_glsl_source(string(data), rel_path, file_name, stage, shader_dir, allocator)
+	return parse_glsl_source(string(data), rel_path, file_name, stage, shader_dir, allocator, seed_defines)
 }
 
 @(private="package")
@@ -677,6 +768,7 @@ parse_glsl_source :: proc(
 	stage: Shader_Stage,
 	shader_dir: string,
 	allocator: runtime.Allocator,
+	seed_defines: []string = nil,
 ) -> (Parsed_Shader, string, bool) {
 	stem := file_name
 	if dot := strings.last_index_byte(stem, '.'); dot > 0 {
@@ -703,6 +795,7 @@ parse_glsl_source :: proc(
 	}
 	defer delete(expanded, allocator)
 
+	seed_define_constants(seed_defines, &res.constants, allocator)
 	extract_define_constants(expanded, &res.constants, allocator)
 
 	toks := tokenize_glsl(expanded, allocator)
@@ -718,8 +811,9 @@ parse_glsl_source :: proc(
 	for p_cur(&p).kind != .EOF {
 		has_loc := false
 		loc := -1
+		non_std140_qual := ""
 		if p_cur(&p).kind == .Ident && p_cur(&p).text == "layout" {
-			has_loc, loc, _ = p_parse_layout_qualifiers(&p)
+			has_loc, loc, _, non_std140_qual = p_parse_layout_qualifiers(&p)
 		}
 		p_skip_qualifiers(&p)
 		t := p_cur(&p)
@@ -792,6 +886,10 @@ parse_glsl_source :: proc(
 			}
 			first_id := p_next(&p).text
 			if p_cur(&p).kind == .LBrace {
+				if len(non_std140_qual) > 0 {
+					parsed_shader_destroy(&res, allocator)
+					return {}, fmt.aprintf("%s: UBO '%s' uses unsupported layout(%s); only std140 column-major is supported", file_name, first_id, non_std140_qual, allocator = allocator), false
+				}
 				ubo := GLSL_UBO{
 					block_name  = strings.clone(first_id, allocator),
 					fields      = make([dynamic]GLSL_Field, allocator),
@@ -804,6 +902,10 @@ parse_glsl_source :: proc(
 					append(&res.ubos, ubo)
 				} else {
 					glsl_ubo_destroy(&ubo, allocator)
+					if stage != .Include {
+						parsed_shader_destroy(&res, allocator)
+						return {}, fmt.aprintf("%s: failed to parse UBO '%s' fields (check field syntax and array length constants)", file_name, first_id, allocator = allocator), false
+					}
 				}
 				p_skip_to_semi(&p)
 				continue
@@ -893,19 +995,42 @@ parse_glsl_source :: proc(
 			p_skip_qualifiers(&p)
 			if p_cur(&p).kind == .Ident {
 				type_name := p_next(&p).text
+				if p_cur(&p).kind == .LBrace {
+					p_skip_balanced(&p, .LBrace, .RBrace)
+					p_skip_to_semi(&p)
+					continue
+				}
 				base_kind, _ := glsl_type_from_name(type_name)
-				if p_cur(&p).kind == .Ident {
+				type_arr_len, _ := p_parse_array_len(&p)
+				for p_cur(&p).kind == .Ident {
 					oname := p_next(&p).text
+					arr_len := type_arr_len
+					if p_cur(&p).kind == .LBracket {
+						if al, al_ok := p_parse_array_len(&p); al_ok {
+							arr_len = al
+						}
+					}
 					append(&res.outputs, GLSL_Output{
 						name = strings.clone(oname, allocator),
 						type = GLSL_Type{
 							kind      = base_kind,
 							glsl_name = strings.clone(type_name, allocator),
+							array_len = arr_len,
 						},
 					})
+					if p_cur(&p).kind == .Comma {
+						p.pos += 1
+						continue
+					}
+					break
 				}
 			}
 			p_skip_to_semi(&p)
+			continue
+		}
+
+		if t.kind == .LParen {
+			p_skip_balanced(&p, .LParen, .RParen)
 			continue
 		}
 

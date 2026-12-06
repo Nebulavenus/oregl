@@ -125,6 +125,7 @@ Manifest :: struct {
 	pkg:          string,
 	out:          string,
 	oregl_import: string,
+	defines:      [dynamic]string,
 	links:        [dynamic]Manifest_Link,
 	tf_shaders:   [dynamic]Manifest_TF,
 }
@@ -149,8 +150,9 @@ Shader_Module :: struct {
 	includes:       [dynamic]Parsed_Shader,
 	verts:          [dynamic]Parsed_Shader,
 	frags:          [dynamic]Parsed_Shader,
-	structs:        [dynamic]GLSL_Struct,
-	ubos:           [dynamic]GLSL_UBO,
-	layouts:        [dynamic]Std140_Layout,
-	programs:       [dynamic]Reflected_Program,
+	structs:         [dynamic]GLSL_Struct,
+	ubos:            [dynamic]GLSL_UBO,
+	layouts:         [dynamic]Std140_Layout,
+	uniform_structs: [dynamic]string,
+	programs:        [dynamic]Reflected_Program,
 }

@@ -3020,4 +3020,37 @@ test_uniform_sampler_and_empty_binding_skip_mock :: proc(t: ^testing.T) {
 		ub_tex,
 	})
 	testing.expect_value(t, ms.uniform_calls - u_cp_before, 3)
+
+	b2 := [2][2]bool{{true, false}, {false, true}}
+	b3 := [1][3]bool{{true, true, false}}
+	b4 := [1][4]bool{{true, false, true, false}}
+	m23 := [2]matrix[2, 3]f32{}
+	m32 := [2]matrix[3, 2]f32{}
+	m24 := [2]matrix[2, 4]f32{}
+	m42 := [2]matrix[4, 2]f32{}
+	m34 := [2]matrix[3, 4]f32{}
+	m43 := [2]matrix[4, 3]f32{}
+
+	ext_cmd, ext_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = vert,
+		frag  = frag,
+		count = 3,
+		uniforms = {
+			{name = "u_b2", value = b2[:]},
+			{name = "u_b3", value = b3[:]},
+			{name = "u_b4", value = b4[:]},
+			{name = "u_m23", value = m23[:]},
+			{name = "u_m32", value = m32[:]},
+			{name = "u_m24", value = m24[:]},
+			{name = "u_m42", value = m42[:]},
+			{name = "u_m34", value = m34[:]},
+			{name = "u_m43", value = m43[:]},
+		},
+	})
+	testing.expect(t, ext_ok)
+	defer oregl.command_destroy(ctx, ext_cmd)
+
+	u_ext_before := ms.uniform_calls
+	oregl.draw(ctx, ext_cmd)
+	testing.expect_value(t, ms.uniform_calls - u_ext_before, 9)
 }

@@ -25,9 +25,12 @@ oregl/
 │   ├── vao.odin               # Hardware VAO (incl. matrix_cols) + scratch_vao for zero-alloc dynamic attribute bindings + restore
 │   ├── command.odin           # Compiled Command, pass_begin/pass_end (Pass_Desc), command_reload_shader, hoisted draw_batch, draw_scoped, scope_begin/end, profiling
 │   └── gpgpu.odin             # Compute emulation: Ping_Pong, Ping_Pong_3D, Compute_Pass, Reduction_Pyramid (incl. reduction_run_gpu), Scatter_Pass, Prefix_Scan, TF_Ping_Pong (+ reload), FenceSync Async_Readback
+├── tools/
+│   └── shdc/                  # Optional pure-Odin Sokol-style GLSL ES 3.00 -> Odin reflection & std140 UBO codegen
 ├── tests/                     # Boundary & invariant test suite (`package oregl_tests`)
 │   ├── oregl_unit_test.odin   # Deterministic mock-backend contract & leak tests
-│   └── gl_integration_test.odin # #+build !js — Real SDL3 + OpenGL 3.3 Core GPU verification
+│   ├── gl_integration_test.odin # #+build !js — Real SDL3 + OpenGL 3.3 Core GPU verification
+│   └── render2d_test.odin     # Simulation, fluid & Darkwood gameplay invariant tests
 ├── examples/
 │   ├── demo_shared/           # Cross-platform GPGPU + instanced rendering demo logic
 │   ├── wasm/                  # #+build js — WebGL2 entry point + index.html harness
@@ -35,6 +38,9 @@ oregl/
 │   ├── gothic_rt/             # Cross-platform Hybrid G-Buffer + RT + XPBD showcase
 │   ├── gothic_rt_wasm/        # #+build js — WebGL2 runner + Inspector UI for Gothic RT
 │   ├── gothic_rt_native/      # #+build !js — Native SDL3 + OpenGL runner for Gothic RT
+│   ├── render2d/              # Cross-platform 2D fluid, 4-mode lighting/GI & Darkwood horror showcase
+│   ├── render2d_wasm/         # #+build js — WebGL2 runner for Render2D
+│   ├── render2d_native/       # #+build !js — Native SDL3 + OpenGL runner for Render2D
 │   ├── showcase/              # Cross-platform 11-scene interactive full-library showcase
 │   └── showcase_wasm/         # #+build js — WebGL2 runner + offline lil-gui + technique guides for Showcase
 ├── docs/

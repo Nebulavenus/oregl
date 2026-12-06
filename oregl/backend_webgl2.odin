@@ -735,6 +735,36 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				webgl.UniformMatrix4fv(loc + i32(i), mat)
 			}
 		},
+		uniform_mat2x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 3]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix3x2fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat3x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 2]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix2x3fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat2x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 4]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix4x2fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat4x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 2]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix2x4fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat3x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 4]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix4x3fv(loc + i32(i), mat)
+			}
+		},
+		uniform_mat4x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 3]f32) {
+			for mat, i in m {
+				webgl.UniformMatrix3x4fv(loc + i32(i), mat)
+			}
+		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {
 			webgl.BeginTransformFeedback(webgl.Enum(mode))

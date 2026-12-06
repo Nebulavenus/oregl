@@ -187,6 +187,12 @@ GL_Backend :: struct {
 	uniform_mat2v: proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 2]f32),
 	uniform_mat3v: proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 3]f32),
 	uniform_mat4v: proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 4]f32),
+	uniform_mat2x3v: proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 3]f32),
+	uniform_mat3x2v: proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 2]f32),
+	uniform_mat2x4v: proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 4]f32),
+	uniform_mat4x2v: proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 2]f32),
+	uniform_mat3x4v: proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 4]f32),
+	uniform_mat4x3v: proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 3]f32),
 
 	begin_transform_feedback: proc(b: ^GL_Backend, mode: GL_Enum),
 	end_transform_feedback:   proc(b: ^GL_Backend),

@@ -500,6 +500,192 @@ _ = oregl.shader_register_include(ctx, "camera_ubo.glsl", updated_camera_glsl)
 reloaded, failed := oregl.shader_reload_all_using_includes(ctx)
 ```
 
+### Shader Workflows: Without `tools/shdc` (Manual) vs. With `tools/shdc`
+
+`tools/shdc` is completely optional. All 4 patterns below work with `package oregl` alone (no build-time codegen step):
+
+#### 1. Without `tools/shdc` — Inline GLSL Strings, `draw_u` & `uniform_sampler`
+
+```odin
+VERT :: `#version 300 es
+layout(location = 0) in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+    v_uv = a_pos * 0.5 + 0.5;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`
+
+FRAG :: `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_albedo;
+uniform sampler2D u_scene;
+uniform float u_exposure;
+uniform mat4x3 u_bones[2];
+uniform bvec2 u_flags[2];
+out vec4 o_color;
+void main() {
+    vec3 c = texture(u_albedo, v_uv).rgb + texture(u_scene, v_uv).rgb;
+    float s = u_flags[0].x ? u_bones[0][0][0] : 1.0;
+    o_color = vec4(c * u_exposure * s, 1.0);
+}
+`
+
+cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert     = VERT,
+    frag     = FRAG,
+    vao      = quad_vao,
+    uniforms = {
+        oregl.uniform_sampler("u_albedo", {source = albedo_tex, sampler = linear_sampler}),
+    },
+    label    = "composite",
+})
+defer oregl.command_destroy(ctx, cmd)
+
+// Per-frame draw with variadic draw_u (works directly with Texture_Handle, Framebuffer_Handle, or Framebuffer_Cube_Handle):
+bones := [2]matrix[3, 4]f32{}
+flags := [2][2]bool{{true, false}, {false, true}}
+_ = oregl.draw_u(ctx, cmd,
+    oregl.uniform_sampler("u_scene", {source = hdr_fbo}),
+    {name = "u_exposure", value = f32(1.25)},
+    {name = "u_bones",    value = bones[:]},
+    {name = "u_flags",    value = flags[:]},
+)
+```
+
+#### 2. Without `tools/shdc` — Real `.vert`/`.frag`/`.glsl` Files via `#load` & Manual `std140` UBO
+
+```odin
+INC_COMMON :: #load("shaders/common.glsl", string)
+VERT_MESH  :: #load("shaders/mesh.vert", string)
+FRAG_MESH  :: #load("shaders/mesh.frag", string)
+
+// Match GLSL std140 manually with #align(16) and compile-time layout assertions:
+Camera_UBO :: struct #align(16) {
+    view_proj: matrix[4, 4]f32,
+    cam_pos:   [3]f32,
+    _pad0:     f32,
+}
+#assert(size_of(Camera_UBO) == 80)
+#assert(offset_of(Camera_UBO, cam_pos) == 64)
+
+_ = oregl.shader_register_include(ctx, "common.glsl", INC_COMMON)
+defer oregl.shader_unregister_include(ctx, "common.glsl")
+
+cam := Camera_UBO{view_proj = vp_mat, cam_pos = eye}
+cam_buf, _ := oregl.buffer_create_value(ctx, &cam, .Uniform, .Dynamic_Draw, label = "CameraBlock")
+defer oregl.buffer_destroy(ctx, cam_buf)
+
+mesh_cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert = VERT_MESH,
+    frag = FRAG_MESH,
+    vao  = mesh_vao,
+    ubos = {{block_name = "CameraBlock", buffer = cam_buf}},
+})
+defer oregl.command_destroy(ctx, mesh_cmd)
+
+// Update UBO in place each frame (or stream via transient_alloc_ubo):
+_ = oregl.buffer_subdata_value(ctx, cam_buf, &cam)
+_ = oregl.draw(ctx, mesh_cmd)
+```
+
+#### 3. Without `tools/shdc` — Manual `Shader_Watcher`, Reload Callbacks & Global Defines
+
+```odin
+on_reload :: proc(ctx: ^oregl.Context, ev: oregl.Shader_Reload_Event, user_data: rawptr) {
+    if !ev.ok {
+        fmt.eprintfln("shader reload failed [%s]: %s", ev.label, ev.error_msg)
+    }
+}
+
+watcher := oregl.shader_watcher_init(ctx, poll_interval_s = 0.25)
+defer oregl.shader_watcher_destroy(&watcher)
+
+oregl.shader_watcher_set_base_dir(&watcher, "my_app/shaders")
+oregl.shader_watcher_set_callback(&watcher, on_reload)
+_ = oregl.shader_watcher_watch_includes_dir(&watcher)
+_ = oregl.shader_watcher_watch_batch(&watcher, {
+    {command = mesh_cmd, vert_path = "mesh.vert", frag_path = "mesh.frag"},
+    {compute_pass = sim_pass, frag_path = "sim.frag"},
+    {tf = &particle_tf, vert_path = "particle_tf.vert"},
+})
+
+// Toggle context-wide GLSL #define variants across all live programs atomically:
+_ = oregl.shader_set_global_define(ctx, "DEBUG_NORMALS", "1")
+reloaded, failed := oregl.shader_reload_all_programs(ctx)
+```
+
+#### 4. Without `tools/shdc` — Manual GPGPU (`Compute_Pass` & `TF_Ping_Pong`)
+
+```odin
+sim_pass, _ := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+    frag  = #load("shaders/sim.frag", string),
+    label = "sim",
+})
+defer oregl.compute_pass_destroy(ctx, &sim_pass)
+
+_ = oregl.compute_pass_step(ctx, sim_pass, &pp, "u_state", {
+    {name = "u_texel", value = [2]f32{1.0 / f32(w), 1.0 / f32(h)}},
+    {name = "u_dt",    value = f32(dt)},
+})
+
+tf, _ := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+    vert       = #load("shaders/particle_tf.vert", string),
+    varyings   = {"v_pos", "v_vel"},
+    count      = 512,
+    stride     = size_of(Particle),
+    attributes = particle_attrs[:],
+})
+defer oregl.tf_ping_pong_destroy(ctx, &tf)
+_ = oregl.tf_ping_pong_step(ctx, &tf, {{name = "u_dt", value = f32(dt)}})
+```
+
+#### 5. Same Setup With `tools/shdc` (`.\build.ps1 shdc`)
+
+Compare how `shaders_gen.odin` replaces manual `#load` constants, `std140` padding, raw uniform/varying strings, and watcher path literals with compile-time checked equivalents:
+
+```odin
+shdc_register_includes(ctx)
+defer shdc_unregister_includes(ctx)
+
+// Generated #align(16) std140 UBO + compile-time #assert(size_of/offset_of):
+cam := CameraBlock_UBO{view_proj = vp_mat, cam_pos = {eye.x, eye.y, eye.z}}
+cam_buf, _ := oregl.buffer_create_value(ctx, &cam, .Uniform, .Dynamic_Draw)
+
+// Same zero-alloc mesh_bindings(...) works for static subsets, dynamic subsets, and compute_pass_step:
+static_u := mesh_bindings({u_albedo = {source = albedo_tex, sampler = linear_sampler}})
+mesh_cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert     = SHDC_VERT_MESH,
+    frag     = SHDC_FRAG_MESH,
+    vao      = mesh_vao,
+    ubos     = {{block_name = UB_CAMERA_BLOCK, buffer = cam_buf}},
+    uniforms = static_u[:],
+})
+
+dyn_u := mesh_bindings({u_scene = {source = hdr_fbo}, u_exposure = f32(1.25)})
+_ = oregl.draw(ctx, mesh_cmd, {uniforms = dyn_u[:]})
+
+sim_u := sim_bindings({u_texel = {1.0 / f32(w), 1.0 / f32(h)}, u_dt = f32(dt)})
+_ = oregl.compute_pass_step(ctx, sim_pass, &pp, U_SIM_U_STATE, sim_u[:])
+
+tf_varyings := TF_PARTICLE_TF_VARYINGS
+tf, _ := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+    vert       = SHDC_VERT_PARTICLE_TF,
+    varyings   = tf_varyings[:],
+    count      = 512,
+    stride     = size_of(Particle),
+    attributes = particle_attrs[:],
+})
+
+oregl.shader_watcher_set_base_dir(&watcher, SHDC_SHADER_DIR)
+_ = oregl.shader_watcher_watch_batch(&watcher, {
+    shdc_watch_mesh(mesh_cmd),
+    shdc_watch_sim(sim_pass),
+    shdc_watch_particle_tf(&tf),
+})
+```
+
 ---
 
 ## 7. GPGPU Primitives

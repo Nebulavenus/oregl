@@ -944,6 +944,36 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				gl.UniformMatrix4fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
 			}
 		},
+		uniform_mat2x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 3]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix3x2fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat3x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 2]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix2x3fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat2x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 4]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix4x2fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat4x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 2]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix2x4fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat3x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 4]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix4x3fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
+		uniform_mat4x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 3]f32) {
+			if len(m) > 0 {
+				gl.UniformMatrix3x4fv(loc, i32(len(m)), false, cast([^]f32)raw_data(m))
+			}
+		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {
 			gl.BeginTransformFeedback(u32(mode))

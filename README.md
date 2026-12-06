@@ -11,7 +11,7 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 | **Targets** | WebGL2 (`js_wasm32` via `vendor:wasm/WebGL`), Desktop OpenGL 3.3 Core (`!js` via `vendor:OpenGL` + `vendor:sdl3`), and headless `Mock` backend. |
 | **Safe Handles** | Generational `{id, gen}` handles (`Buffer_Handle`, `Texture_Handle`, `Framebuffer_Handle`, `VAO_Handle`, `Command_Handle`, etc.) prevent use-after-free and tear down cleanly in reverse dependency order on `oregl.destroy`. |
 | **Stateless Pipeline** | Full WebGL2 pipeline state diffing (`Pipeline_State`), `Maybe(T)` `State_Overrides`, scoped `pass_begin`/`pass_end` render passes (`Pass_Desc` with float/i32/u32 clears, MSAA resolve, and TBDR invalidate), composable `scope_begin`/`scope_end`/`scope_call`, invariant-hoisted `draw_batch`, hardware instancing, matrix attributes, and `Transient_Buffer` vertex/index/auto-aligned UBO (`transient_alloc_ubo`) streaming rings. |
-| **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` resolves virtual `#include` modules (`shader_register_include`), adapts to `#version 330 core` on Desktop GL, deduplicates programs, supports `#define` variants, atomic live hot-reload (`command_reload_shader`, `shader_reload_all_using_includes`, `tf_ping_pong_reload_shader`), and binds an internal VAO for attribute-less `gl_VertexID` draws. |
+| **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` resolves virtual `#include` modules (`shader_register_include`), adapts to `#version 330 core` on Desktop GL, maps compile/link errors back to original files/lines, supports context-wide global `Shader_Define`s, atomic live hot-reload (`Shader_Watcher` + callbacks), and optional Sokol-style GLSL→Odin codegen (`tools/shdc` / `.\build.ps1 shdc`) for `std140` UBOs and typed uniforms. |
 | **Textures & FBOs** | 2D, Cube, 2D-Array, 3D, compressed (`ETC2`/`BC1`/`BC3`/`ASTC`), integer/float/depth formats (incl. `.RGBA8UI`/`.RGBA16UI`), hardware `Sampler` objects, LRU texture-unit caching, MRT/MSAA/layered `Framebuffer`s, shared depth renderbuffers (`framebuffer_depth_renderbuffer`), `Framebuffer_Cube`, and PBO unpack uploads. |
 | **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT and non-blocking `reduction_run_gpu`), `Scatter_Pass` (`GL_POINTS` scatter & emulated `.Add`/`.Min`/`.Max` atomics), `Prefix_Scan` (Hillis-Steele parallel inclusive prefix sum), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback + live reload), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
 | **Validation, Profiling & Recovery** | Strict validation (`Validation_Mode`: `.Assert` in `-debug`, `.Strict` in release) with link-time uniform/UBO introspection, FBO feedback-loop detection, `Debug_Callback` / `KHR_debug` / `push_debug_group`, per-command CPU + GPU timer profiling (`EXT_disjoint_timer_query_webgl2` / GL 3.3 `TIME_ELAPSED`), hardware occlusion/TF queries (`query_is_pending`), and automatic WebGL2 context-loss resource recovery. |
@@ -27,9 +27,10 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Build, Test, and Run Demos
 
 ```powershell
-# Typecheck all 18 native + js_wasm32 packages AND validate GLSL shaders (ES 3.00 + GL 330 + linking)
+# Typecheck all 18 native + js_wasm32 packages, verify shdc outputs, and validate GLSL shaders (ES 3.00 + GL 330 + linking)
 .\build.ps1 check
-.\build.ps1 shaders                         # Standalone glslangValidator check
+.\build.ps1 shdc                            # Optional Sokol-style GLSL -> shaders_gen.odin reflection codegen
+.\build.ps1 shaders                         # Run shdc + glslangValidator ES 3.00 / GL 330 / stage-link check
 
 # Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
 .\build.ps1 test

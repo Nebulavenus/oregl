@@ -296,14 +296,22 @@ sprite_mrt_bindings :: proc(u: Sprite_Mrt_Uniforms) -> [8]oregl.Uniform_Binding 
 	return out
 }
 
-shdc_watch_sprite_mrt :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_sprite_mrt_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "sprite_mrt.vert", frag_path = "sprite_mrt.frag"}
 }
+shdc_watch_sprite_mrt_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "sprite_mrt.vert", frag_path = "sprite_mrt.frag"}
+}
+shdc_watch_sprite_mrt :: proc{shdc_watch_sprite_mrt_cmd, shdc_watch_sprite_mrt_scatter}
 
 ATTR_WATER_MASK_A_RECT_UV :: i32(0)
-shdc_watch_water_mask :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_water_mask_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "water_mask.vert", frag_path = "water_mask.frag"}
 }
+shdc_watch_water_mask_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "water_mask.vert", frag_path = "water_mask.frag"}
+}
+shdc_watch_water_mask :: proc{shdc_watch_water_mask_cmd, shdc_watch_water_mask_scatter}
 
 U_SHADOW_PREP_U_ALBEDO :: "u_albedo"
 U_SHADOW_PREP_U_OCCLUDER :: "u_occluder"
@@ -690,9 +698,13 @@ light_quad_bindings :: proc(u: Light_Quad_Uniforms) -> [10]oregl.Uniform_Binding
 	return out
 }
 
-shdc_watch_light_quad :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_light_quad_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "light_quad.vert", frag_path = "light_quad.frag"}
 }
+shdc_watch_light_quad_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "light_quad.vert", frag_path = "light_quad.frag"}
+}
+shdc_watch_light_quad :: proc{shdc_watch_light_quad_cmd, shdc_watch_light_quad_scatter}
 
 U_LIGHTING_RESOLVE_U_FLAGS :: "u_flags"
 U_LIGHTING_RESOLVE_U_LIGHTING_MODE :: "u_lighting_mode"
@@ -860,9 +872,13 @@ water_pool_bindings :: proc(u: Water_Pool_Uniforms) -> [5]oregl.Uniform_Binding 
 	return out
 }
 
-shdc_watch_water_pool :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_water_pool_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "water_pool.vert", frag_path = "water_pool.frag"}
 }
+shdc_watch_water_pool_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "water_pool.vert", frag_path = "water_pool.frag"}
+}
+shdc_watch_water_pool :: proc{shdc_watch_water_pool_cmd, shdc_watch_water_pool_scatter}
 
 U_BLOOM_EXTRACT_U_SCENE :: "u_scene"
 U_BLOOM_EXTRACT_U_EMISSIVE :: "u_emissive"

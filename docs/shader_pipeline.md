@@ -38,7 +38,23 @@ precision highp float;
 
 ## 2. Sokol-Style Shader Reflection Codegen (`tools/shdc`)
 
-`tools/shdc` (`build/oregl_shdc.exe`) parses every `*.glsl`, `*.vert`, `*.frag`, and `shaders.json` in a shader directory and emits a single `shaders_gen.odin` file so GLSL stays the single source of truth:
+`tools/shdc` (`build/oregl_shdc.exe`) is a **pure-Odin, zero-dependency** build-time shader reflection generator inspired by `sokol-shdc`. It parses every `*.glsl`, `*.vert`, `*.frag`, and `shaders.json` in a shader folder and emits a single deterministic `shaders_gen.odin` file so GLSL remains the single source of truth.
+
+> **100% Optional**: `package oregl` has zero dependency on `tools/shdc`. Skip codegen whenever you prefer inline GLSL strings, runtime-assembled shaders, or manual bindings — see [Section 5: Using `oregl` Without `tools/shdc`](#5-using-oregl-without-toolsshdc-100-optional) and the complete cookbook in [`docs/snippets.md`](snippets.md#shader-workflows-without-toolsshdc-manual-vs-with-toolsshdc).
+
+### Pipeline Architecture
+
+```mermaid
+flowchart LR
+    GLSL["shaders/*.glsl, *.vert, *.frag + shaders.json"] --> SHDC["oregl_shdc (tools/shdc)"]
+    GLSL --> VAL["glslangValidator (validate_shaders.ps1)"]
+    SHDC --> GEN["shaders_gen.odin (#load, std140 UBOs, Uniforms, Watchers)"]
+    VAL -->|"ES 3.00 + GL 330 + stage link"| CHECK["build.ps1 check / shaders"]
+    GEN -->|"compile-time #assert(size_of / offset_of)"| ODIN["Odin Compiler (native & js_wasm32)"]
+    ODIN --> APP["Runtime oregl Context + optional Shader_Watcher"]
+```
+
+### CLI Commands
 
 ```powershell
 # Regenerate shaders_gen.odin for all examples/**/shaders directories:
@@ -47,22 +63,97 @@ precision highp float;
 # Regenerate + validate all shaders with glslangValidator:
 .\build.ps1 shaders
 
-# Verify generated files are up to date (also run automatically by .\build.ps1 check):
+# Verify generated files are up to date (CRLF-safe; also run by .\build.ps1 check):
 .\build.ps1 shdc -check
 
 # Target a single custom shader directory:
 .\build.ps1 shdc -dir path/to/shaders -out path/to/shaders_gen.odin -pkg my_pkg -oregl ../../oregl
 ```
 
-What `shaders_gen.odin` generates:
-- **`SHDC_SHADER_DIR`, `SHDC_INC_*`, `SHDC_VERT_*`, `SHDC_FRAG_*`**: `#load` shader source constants (no hand-maintained `shaders.odin`).
-- **`shdc_register_includes(ctx)` / `shdc_unregister_includes(ctx)`**: one-call include registration for all `*.glsl` files in the directory.
-- **Exact `std140` Odin UBO structs (`<Block>_UBO` + `UB_<BLOCK>`) and nested structs (`<Struct>_Std140`)**: resolves `#include`s, `#define`s, and `const int` array sizes, inserts explicit `_padN` fields for GLSL `std140` alignment gaps/tail padding, enforces `#align(16)`, rejects conflicting block definitions across shaders, and emits compile-time `#assert(size_of(...))` and `#assert(offset_of(...))` checks.
-- **Per-program reflection**:
-  - `ATTR_<PROG>_<NAME>` vertex attribute location constants and `U_<PROG>_<NAME>` uniform name constants (ideal for `compute_pass_step` state uniform names).
-  - `TF_<PROG>_VARYINGS :: [K]string{...}` Transform Feedback varying name arrays for unpaired `.vert` TF shaders.
-  - Partial-update `<Prog>_Uniforms` structs with `Maybe(T)` fields (and `Maybe(oregl.Sampled_Texture)` for samplers accepting `Texture_Handle`, `Framebuffer_Handle`, or `Framebuffer_Cube_Handle` + optional `Sampler_Handle`) paired with zero-allocation `<prog>_bindings(u)` returning `[N]oregl.Uniform_Binding` (empty trailing slots are skipped cleanly by `oregl`, so the same helper works for static subsets in `command_create`, per-frame subsets in `draw`, and `extra_uniforms` in `compute_pass_step`).
-  - `shdc_watch_<prog>(...)` helpers for `shader_watcher_watch_batch`.
+### How `tools/shdc` Works
+
+1. **Discovery & Manifest (`shaders.json`)**:
+   - `-all` scans `examples/**/shaders/` directories containing `shaders.json`; `-dir <path>` targets any custom folder directly.
+   - `shaders.json` supports:
+     ```json
+     {
+       "package": "my_renderer",
+       "out": "../shaders_gen.odin",
+       "oregl_import": "../../oregl",
+       "defines": ["MAX_LIGHTS=16"],
+       "links": [
+         { "name": "gbuffer_inst", "vert": "gbuffer_inst.vert", "frag": "gbuffer.frag", "defines": ["USE_INSTANCING=1"] },
+         { "name": "sim", "vert": "@fullscreen", "frag": "sim.frag" }
+       ],
+       "tf_shaders": [
+         { "name": "particle_tf", "vert": "particle_tf.vert" }
+       ]
+     }
+     ```
+   - **Auto-linking parity**: Any matching `<stem>.vert` + `<stem>.frag` pair not listed in `links` is auto-paired as program `<stem>` (matching `validate_shaders.ps1`). Any remaining unpaired `.vert` file with top-level `out` varyings is automatically reflected as a Transform Feedback shader.
+2. **Static Reflection & Hard Validation**:
+   - Strips comments, recursively expands `#include "..."` files from disk (detecting cycles up to depth 16), and evaluates `#define`, `const int`/`uint`, and `shaders.json` `"defines"` integer expressions (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`, hex, parentheses) for array lengths and `layout(location = EXPR)`.
+   - Deduplicates `struct` and `layout(std140) uniform` blocks across stages and **fails loudly** on conflicting definitions, non-`std140` / `row_major` UBO qualifiers, unresolved UBO array constants, duplicate program names, keyword-sanitization collisions, or unknown uniform types.
+   - Computes exact GLSL `std140` alignments/offsets (inserting collision-free `_padN` fields and rounding struct/array strides to 16 bytes) and emits compile-time `#assert(size_of(...))` and `#assert(offset_of(...))` checks verified by the Odin compiler itself.
+3. **Generated Symbols (`shaders_gen.odin`)**:
+
+| Generated Symbol | Purpose |
+| --- | --- |
+| `SHDC_SHADER_DIR` | Forward-slash relative path for `shader_watcher_set_base_dir` |
+| `SHDC_INC_*`, `SHDC_VERT_*`, `SHDC_FRAG_*` | `#load("shaders/...", string)` embedded source constants |
+| `shdc_register_includes(ctx)` / `shdc_unregister_includes(ctx)` | Registers/unregisters every `*.glsl` include in the directory |
+| `UB_<BLOCK>` & `<Block>_UBO` (`<Struct>_Std140`) | Exact `#align(16)` `std140` UBO & nested structs with `#assert(size_of/offset_of)` |
+| `ATTR_<PROG>_<NAME> :: i32(loc)` | Reflected `layout(location = N)` vertex attribute indices |
+| `TF_<PROG>_VARYINGS :: [K]string{...}` | Transform Feedback vertex output varying names (ignoring function `out` params) |
+| `U_<PROG>_<NAME> :: "<glsl_name>"` | Exact GLSL uniform name constants (for `compute_pass_step` / `draw_u`) |
+| `<Prog>_Uniforms` & `<Struct>_Uniforms` | Typed partial-update structs with `Maybe(T)` fields, `Maybe(oregl.Sampled_Texture)` samplers, `[K]Maybe(oregl.Sampled_Texture)` sampler arrays, and nested struct uniforms |
+| `<prog>_bindings(u) -> [N]oregl.Uniform_Binding` | Zero-allocation stack array packing set fields contiguously (flattening `"u_tex[i]"` and `"u_mat.field"` leaf names; unused slots are skipped by `oregl`) |
+| `shdc_watch_<prog>(...)` | Overloaded `Shader_Watch_Entry` builder (`Compute_Pass` / `Command_Handle` for `@fullscreen`, `Command_Handle` / `Scatter_Pass` for vert+frag, `^TF_Ping_Pong` for TF) |
+
+### What `tools/shdc` Simplifies (Before vs. After)
+
+| Boilerplate Eliminated | Without `tools/shdc` (Manual) | With `tools/shdc` (`shaders_gen.odin`) |
+| --- | --- | --- |
+| Shader `#load` boilerplate | Hand-maintained `shaders.odin` list + manual `shader_register_include` per `.glsl` | Auto-generated `SHDC_*` constants + `shdc_register_includes(ctx)` |
+| `std140` UBO layout drift | Manual `#align(16)` structs, `_pad` math, silent GPU misalignment on edit | Auto-generated `<Block>_UBO` with `#assert(size_of/offset_of)` |
+| Uniform name & type typos | Raw `"u_texel"` strings + runtime `Uniform_Value` type mismatches | Typed `<Prog>_Uniforms` (`Maybe(T)`) checked by Odin at compile time |
+| Static vs. dynamic split | Duplicate binding arrays or manual index tracking | Same `<prog>_bindings({...})` for `command_create`, `draw`, and `compute_pass_step` |
+| Sampler / FBO / `Sampler_Handle` | Separate `Texture_Handle` vs `Framebuffer_Handle` + `sampler` field wiring | Unified `Maybe(oregl.Sampled_Texture)` (`{source = fbo, sampler = s}`) |
+| Attribute & TF varyings | Magic `location = 4` integers and `{"v_pos", "v_vel"}` string arrays | `ATTR_<PROG>_*` and `TF_<PROG>_VARYINGS` |
+| Hot-reload wiring | Manual `{command = cmd, vert_path = "...", frag_path = "..."}` entries | `shdc_watch_<prog>(cmd)` |
+
+```odin
+// BEFORE (manual): hand-maintained UBO padding, raw strings, magic locations
+Camera_UBO :: struct #align(16) {
+    view_proj: matrix[4, 4]f32,
+    cam_pos:   [3]f32,
+    _pad0:     f32,
+}
+cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert     = #load("shaders/mesh.vert", string),
+    frag     = #load("shaders/mesh.frag", string),
+    ubos     = {{block_name = "CameraBlock", buffer = cam_buf}},
+    uniforms = {{name = "u_albedo", value = albedo_tex, sampler = lin_samp}},
+})
+_ = oregl.draw_u(ctx, cmd, {name = "u_exposure", value = f32(1.2)}, {name = "u_shadow", value = shadow_fbo})
+
+// AFTER (with tools/shdc): zero raw strings, compile-time checked types & UBO layout
+static_u := mesh_bindings({u_albedo = {source = albedo_tex, sampler = lin_samp}})
+cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+    vert     = SHDC_VERT_MESH,
+    frag     = SHDC_FRAG_MESH,
+    ubos     = {{block_name = UB_CAMERA_BLOCK, buffer = cam_buf}},
+    uniforms = static_u[:],
+})
+dyn_u := mesh_bindings({u_exposure = f32(1.2), u_shadow = {source = shadow_fbo}})
+_ = oregl.draw(ctx, cmd, {uniforms = dyn_u[:]})
+```
+
+### Scope & Trade-Offs
+
+- **Static parser (no `#ifdef` branch evaluation)**: `tools/shdc` parses all top-level declarations in a shader without evaluating `#if`/`#ifdef` guards. Always pair it with `.\build.ps1 shaders` (`glslangValidator`) for full GLSL preprocessing and cross-stage semantic validation.
+- **Fixed stack array return (`[N]oregl.Uniform_Binding`)**: `<prog>_bindings(u)` returns a zero-alloc fixed array sized to the program's total leaf uniform slots; omitted `Maybe(T)` fields leave trailing empty slots that `oregl` skips cleanly (`len(name) == 0`).
+- **Only `std140` column-major UBOs**: `layout(shared)`, `layout(packed)`, and `layout(row_major)` UBO blocks are rejected with a clear error because their offsets are driver-dependent or non-canonical.
 
 ---
 
@@ -137,7 +228,20 @@ shdc_unregister_includes(ctx)
 
 ---
 
-## 5. Editor Highlighting, LSP & Diagnostics Setup
+## 5. Using `oregl` Without `tools/shdc` (100% Optional)
+
+You never need `tools/shdc` to use `oregl`. Skip codegen whenever:
+- You are writing a small single-file prototype or a handful of shaders (`examples/showcase/` uses inline GLSL strings with zero codegen).
+- Your shaders are generated or concatenated dynamically at runtime.
+- You prefer managing `#load(...)`, `Uniform_Binding`, `UBO_Binding`, `Shader_Watcher`, and `#align(16)` structs explicitly in Odin.
+
+Every runtime feature — GLSL ES 3.00 → GL 3.3 Core adaptation, virtual `#include` modules, `#line`-mapped error snippets, global `Shader_Define`s, `Shader_Watcher` live hot-reload, `oregl.uniform_sampler` (`Sampled_Texture`), and link-time uniform/UBO validation — lives inside `package oregl` itself.
+
+See [`docs/snippets.md`](snippets.md#shader-workflows-without-toolsshdc-manual-vs-with-toolsshdc) for complete copy-pasteable no-codegen snippets (inline strings, manual `#load` + `std140` UBOs, manual `Shader_Watcher` + global defines, and manual GPGPU `Compute_Pass` / `TF_Ping_Pong`) alongside their `tools/shdc` equivalents.
+
+---
+
+## 6. Editor Highlighting, LSP & Diagnostics Setup
 
 ### Installing `glsl_analyzer` (Optional Full GLSL LSP)
 `glslangValidator` (from the Vulkan SDK) provides exact Khronos syntax/type/link checking; [`glsl_analyzer`](https://github.com/nolanderc/glsl_analyzer) adds fast LSP autocomplete, hover docs, signature help, and `#include` go-to-definition across all editors below.

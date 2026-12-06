@@ -588,7 +588,7 @@ Uniform_Value :: union {
     f32, [2]f32, [3]f32, [4]f32,
     i32, [2]i32, [3]i32, [4]i32,
     u32, [2]u32, [3]u32, [4]u32,
-    bool, [2]bool, [3]bool, [4]bool, []bool,
+    bool, [2]bool, [3]bool, [4]bool, []bool, [][2]bool, [][3]bool, [][4]bool,
     matrix[2, 2]f32, matrix[3, 3]f32, matrix[4, 4]f32,
     matrix[2, 3]f32, matrix[3, 2]f32,
     matrix[2, 4]f32, matrix[4, 2]f32,
@@ -597,6 +597,9 @@ Uniform_Value :: union {
     []i32, [][2]i32, [][3]i32, [][4]i32,
     []u32, [][2]u32, [][3]u32, [][4]u32,
     []matrix[2, 2]f32, []matrix[3, 3]f32, []matrix[4, 4]f32,
+    []matrix[2, 3]f32, []matrix[3, 2]f32,
+    []matrix[2, 4]f32, []matrix[4, 2]f32,
+    []matrix[3, 4]f32, []matrix[4, 3]f32,
     Texture_Handle, Framebuffer_Handle, Framebuffer_Cube_Handle,
 }
 ```

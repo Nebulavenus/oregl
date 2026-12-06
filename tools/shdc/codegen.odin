@@ -10,9 +10,10 @@ import "core:strings"
 
 @(private="file")
 Manifest_JSON :: struct {
-	pkg:          string          `json:"package"`,
-	out:          string          `json:"out"`,
-	oregl_import: string          `json:"oregl_import"`,
+	pkg:          string               `json:"package"`,
+	out:          string               `json:"out"`,
+	oregl_import: string               `json:"oregl_import"`,
+	defines:      []string             `json:"defines"`,
 	links:        []Manifest_Link_JSON `json:"links"`,
 	tf_shaders:   []Manifest_TF_JSON   `json:"tf_shaders"`,
 }
@@ -90,23 +91,32 @@ to_ada_case :: proc(s: string, allocator: runtime.Allocator) -> string {
 glsl_uniform_odin_type :: proc(t: GLSL_Type) -> (string, bool) {
 	if t.array_len > 0 {
 		switch t.kind {
-		case .Float: return "[]f32", true
-		case .Vec2:  return "[][2]f32", true
-		case .Vec3:  return "[][3]f32", true
-		case .Vec4:  return "[][4]f32", true
-		case .Int:   return "[]i32", true
-		case .IVec2: return "[][2]i32", true
-		case .IVec3: return "[][3]i32", true
-		case .IVec4: return "[][4]i32", true
-		case .Uint:  return "[]u32", true
-		case .UVec2: return "[][2]u32", true
-		case .UVec3: return "[][3]u32", true
-		case .UVec4: return "[][4]u32", true
-		case .Bool:  return "[]bool", true
-		case .Mat2:  return "[]matrix[2, 2]f32", true
-		case .Mat3:  return "[]matrix[3, 3]f32", true
-		case .Mat4:  return "[]matrix[4, 4]f32", true
-		case .Sampler, .BVec2, .BVec3, .BVec4, .Mat2x3, .Mat3x2, .Mat2x4, .Mat4x2, .Mat3x4, .Mat4x3, .Struct, .Unknown:
+		case .Float:  return "[]f32", true
+		case .Vec2:   return "[][2]f32", true
+		case .Vec3:   return "[][3]f32", true
+		case .Vec4:   return "[][4]f32", true
+		case .Int:    return "[]i32", true
+		case .IVec2:  return "[][2]i32", true
+		case .IVec3:  return "[][3]i32", true
+		case .IVec4:  return "[][4]i32", true
+		case .Uint:   return "[]u32", true
+		case .UVec2:  return "[][2]u32", true
+		case .UVec3:  return "[][3]u32", true
+		case .UVec4:  return "[][4]u32", true
+		case .Bool:   return "[]bool", true
+		case .BVec2:  return "[][2]bool", true
+		case .BVec3:  return "[][3]bool", true
+		case .BVec4:  return "[][4]bool", true
+		case .Mat2:   return "[]matrix[2, 2]f32", true
+		case .Mat3:   return "[]matrix[3, 3]f32", true
+		case .Mat4:   return "[]matrix[4, 4]f32", true
+		case .Mat2x3: return "[]matrix[3, 2]f32", true
+		case .Mat3x2: return "[]matrix[2, 3]f32", true
+		case .Mat2x4: return "[]matrix[4, 2]f32", true
+		case .Mat4x2: return "[]matrix[2, 4]f32", true
+		case .Mat3x4: return "[]matrix[4, 3]f32", true
+		case .Mat4x3: return "[]matrix[3, 4]f32", true
+		case .Sampler, .Struct, .Unknown:
 			return "", false
 		}
 	}
@@ -141,6 +151,115 @@ glsl_uniform_odin_type :: proc(t: GLSL_Type) -> (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+@(private="file")
+find_glsl_struct :: proc(all_structs: []GLSL_Struct, name: string) -> (^GLSL_Struct, bool) {
+	for &st in all_structs {
+		if st.name == name {
+			return &st, true
+		}
+	}
+	return nil, false
+}
+
+@(private="file")
+uniform_field_odin_type :: proc(t: GLSL_Type, allocator: runtime.Allocator) -> (string, bool) {
+	if t.kind == .Sampler && t.array_len > 0 {
+		return fmt.aprintf("[%d]Maybe(oregl.Sampled_Texture)", t.array_len, allocator = allocator), true
+	}
+	if t.kind == .Struct {
+		if t.array_len > 0 {
+			return fmt.aprintf("[%d]%s_Uniforms", t.array_len, t.glsl_name, allocator = allocator), true
+		}
+		return fmt.aprintf("%s_Uniforms", t.glsl_name, allocator = allocator), true
+	}
+	if ot, ok := glsl_uniform_odin_type(t); ok {
+		return fmt.aprintf("Maybe(%s)", ot, allocator = allocator), true
+	}
+	return "", false
+}
+
+@(private="file")
+uniform_binding_slot_count :: proc(t: GLSL_Type, all_structs: []GLSL_Struct) -> (int, bool) {
+	if t.kind == .Sampler && t.array_len > 0 {
+		return t.array_len, true
+	}
+	if t.kind == .Struct {
+		st, found := find_glsl_struct(all_structs, t.glsl_name)
+		if !found {
+			return 0, false
+		}
+		sum := 0
+		for f in st.fields {
+			fc, fok := uniform_binding_slot_count(f.type, all_structs)
+			if !fok {
+				return 0, false
+			}
+			sum += fc
+		}
+		if t.array_len > 0 {
+			return sum * t.array_len, true
+		}
+		return sum, true
+	}
+	if _, ok := glsl_uniform_odin_type(t); ok {
+		return 1, true
+	}
+	return 0, false
+}
+
+@(private="file")
+emit_uniform_pack :: proc(
+	b: ^strings.Builder,
+	expr_path: string,
+	glsl_path: string,
+	t: GLSL_Type,
+	all_structs: []GLSL_Struct,
+	allocator: runtime.Allocator,
+) {
+	if t.kind == .Sampler && t.array_len > 0 {
+		for idx in 0 ..< t.array_len {
+			fmt.sbprintf(b, "\tif v, ok := %s[%d].?; ok {{\n", expr_path, idx)
+			fmt.sbprintf(b, "\t\tout[n] = oregl.uniform_sampler(\"%s[%d]\", v)\n", glsl_path, idx)
+			strings.write_string(b, "\t\tn += 1\n\t}\n")
+		}
+		return
+	}
+	if t.kind == .Struct {
+		st, found := find_glsl_struct(all_structs, t.glsl_name)
+		if !found {
+			return
+		}
+		if t.array_len > 0 {
+			for idx in 0 ..< t.array_len {
+				sub_expr := fmt.aprintf("%s[%d]", expr_path, idx, allocator = allocator)
+				sub_glsl := fmt.aprintf("%s[%d]", glsl_path, idx, allocator = allocator)
+				elem_t := GLSL_Type{kind = .Struct, glsl_name = t.glsl_name, array_len = 0}
+				emit_uniform_pack(b, sub_expr, sub_glsl, elem_t, all_structs, allocator)
+				delete(sub_expr, allocator)
+				delete(sub_glsl, allocator)
+			}
+			return
+		}
+		for f in st.fields {
+			fname := sanitize_odin_ident(f.name, allocator)
+			sub_expr := fmt.aprintf("%s.%s", expr_path, fname, allocator = allocator)
+			sub_glsl := fmt.aprintf("%s.%s", glsl_path, f.name, allocator = allocator)
+			emit_uniform_pack(b, sub_expr, sub_glsl, f.type, all_structs, allocator)
+			delete(fname, allocator)
+			delete(sub_expr, allocator)
+			delete(sub_glsl, allocator)
+		}
+		return
+	}
+	fmt.sbprintf(b, "\tif v, ok := %s.?; ok {{\n", expr_path)
+	if t.kind == .Sampler {
+		fmt.sbprintf(b, "\t\tout[n] = oregl.uniform_sampler(\"%s\", v)\n", glsl_path)
+	} else {
+		fmt.sbprintf(b, "\t\tout[n] = {{name = \"%s\", value = v}}\n", glsl_path)
+	}
+	strings.write_string(b, "\t\tn += 1\n\t}\n")
 }
 
 @(private="file")
@@ -237,7 +356,7 @@ merge_program_from_stages :: proc(
 			found := false
 			for ex in dst {
 				if ex.name == u.name {
-					if ex.type.kind != u.type.kind || ex.type.array_len != u.type.array_len {
+					if ex.type.kind != u.type.kind || ex.type.array_len != u.type.array_len || ex.type.glsl_name != u.type.glsl_name {
 						return fmt.aprintf("conflicting uniform '%s' types across stages in program '%s'", u.name, prog_name, allocator = allocator), false
 					}
 					found = true
@@ -349,17 +468,19 @@ load_shader_module :: proc(
 	allocator: runtime.Allocator,
 ) -> (Shader_Module, string, bool) {
 	mod := Shader_Module{
-		shader_dir = strings.clone(shader_dir, allocator),
-		includes   = make([dynamic]Parsed_Shader, allocator),
-		verts      = make([dynamic]Parsed_Shader, allocator),
-		frags      = make([dynamic]Parsed_Shader, allocator),
-		structs    = make([dynamic]GLSL_Struct, allocator),
-		ubos       = make([dynamic]GLSL_UBO, allocator),
-		layouts    = make([dynamic]Std140_Layout, allocator),
-		programs   = make([dynamic]Reflected_Program, allocator),
+		shader_dir      = clone_forward_slashes(shader_dir, allocator),
+		includes        = make([dynamic]Parsed_Shader, allocator),
+		verts           = make([dynamic]Parsed_Shader, allocator),
+		frags           = make([dynamic]Parsed_Shader, allocator),
+		structs         = make([dynamic]GLSL_Struct, allocator),
+		ubos            = make([dynamic]GLSL_UBO, allocator),
+		layouts         = make([dynamic]Std140_Layout, allocator),
+		uniform_structs = make([dynamic]string, allocator),
+		programs        = make([dynamic]Reflected_Program, allocator),
 	}
 
 	manifest := Manifest{
+		defines    = make([dynamic]string, allocator),
 		links      = make([dynamic]Manifest_Link, allocator),
 		tf_shaders = make([dynamic]Manifest_TF, allocator),
 	}
@@ -378,6 +499,10 @@ load_shader_module :: proc(
 			delete(mj.pkg, allocator)
 			delete(mj.out, allocator)
 			delete(mj.oregl_import, allocator)
+			for d in mj.defines {
+				delete(d, allocator)
+			}
+			delete(mj.defines, allocator)
 			for l in mj.links {
 				delete(l.name, allocator)
 				delete(l.vert, allocator)
@@ -397,6 +522,9 @@ load_shader_module :: proc(
 		manifest.pkg = strings.clone(mj.pkg, allocator)
 		manifest.out = strings.clone(mj.out, allocator)
 		manifest.oregl_import = strings.clone(mj.oregl_import, allocator)
+		for d in mj.defines {
+			append(&manifest.defines, strings.clone(d, allocator))
+		}
 		for l in mj.links {
 			ml := Manifest_Link{
 				name    = strings.clone(l.name, allocator),
@@ -464,6 +592,17 @@ load_shader_module :: proc(
 		return a.name < b.name
 	})
 
+	seed_defines := make([dynamic]string, 0, len(manifest.defines), allocator)
+	defer delete(seed_defines)
+	for d in manifest.defines {
+		append(&seed_defines, d)
+	}
+	for l in manifest.links {
+		for d in l.defines {
+			append(&seed_defines, d)
+		}
+	}
+
 	for fi in infos {
 		if fi.type != .Regular {
 			continue
@@ -480,7 +619,7 @@ load_shader_module :: proc(
 		}
 		rel_file := strings.concatenate({mod.rel_shader_dir, "/", fi.name}, allocator)
 		defer delete(rel_file, allocator)
-		ps, perr, pok := parse_glsl_file(fi.fullpath, rel_file, fi.name, stage, shader_dir, allocator)
+		ps, perr, pok := parse_glsl_file(fi.fullpath, rel_file, fi.name, stage, shader_dir, allocator, seed_defines[:])
 		if !pok {
 			shader_module_destroy(&mod, allocator)
 			return {}, perr, false
@@ -583,14 +722,48 @@ load_shader_module :: proc(
 
 	linked_verts := make(map[string]bool, 16, allocator)
 	defer delete(linked_verts)
+	linked_pairs := make(map[string]bool, 16, allocator)
+	defer {
+		for k in linked_pairs {
+			delete(k, allocator)
+		}
+		delete(linked_pairs)
+	}
+	seen_progs := make(map[string]bool, 16, allocator)
+	defer {
+		for k in seen_progs {
+			delete(k, allocator)
+		}
+		delete(seen_progs)
+	}
+
+	register_prog_name := proc(seen: ^map[string]bool, name: string, allocator: runtime.Allocator) -> (string, bool) {
+		key := to_lower_snake(name, allocator)
+		if seen[key] {
+			delete(key, allocator)
+			return fmt.aprintf("duplicate shader program name '%s'", name, allocator = allocator), false
+		}
+		seen[key] = true
+		return "", true
+	}
 
 	for link in manifest.links {
 		prog_name := len(link.name) > 0 ? link.name : link.frag
 		if dot := strings.last_index_byte(prog_name, '.'); len(link.name) == 0 && dot > 0 {
 			prog_name = prog_name[:dot]
 		}
+		if dup_err, dok := register_prog_name(&seen_progs, prog_name, allocator); !dok {
+			shader_module_destroy(&mod, allocator)
+			return {}, dup_err, false
+		}
 		if len(link.vert) > 0 && link.vert != "@fullscreen" {
 			linked_verts[link.vert] = true
+		}
+		pair_key := strings.concatenate({link.vert, "|", link.frag}, allocator)
+		if !linked_pairs[pair_key] {
+			linked_pairs[pair_key] = true
+		} else {
+			delete(pair_key, allocator)
 		}
 		rp, rerr, rok := merge_program_from_stages(prog_name, link.vert, link.frag, false, mod.verts[:], mod.frags[:], allocator)
 		if !rok {
@@ -600,11 +773,40 @@ load_shader_module :: proc(
 		append(&mod.programs, rp)
 	}
 
+	for v in mod.verts {
+		frag_name := strings.concatenate({v.stem, ".frag"}, allocator)
+		pair_key := strings.concatenate({v.file_name, "|", frag_name}, allocator)
+		_, has_frag := find_shader_by_file(mod.frags[:], frag_name)
+		already := linked_pairs[pair_key]
+		delete(pair_key, allocator)
+		if has_frag && !already {
+			if dup_err, dok := register_prog_name(&seen_progs, v.stem, allocator); !dok {
+				delete(frag_name, allocator)
+				shader_module_destroy(&mod, allocator)
+				return {}, dup_err, false
+			}
+			linked_verts[v.file_name] = true
+			rp, rerr, rok := merge_program_from_stages(v.stem, v.file_name, frag_name, false, mod.verts[:], mod.frags[:], allocator)
+			delete(frag_name, allocator)
+			if !rok {
+				shader_module_destroy(&mod, allocator)
+				return {}, rerr, false
+			}
+			append(&mod.programs, rp)
+		} else {
+			delete(frag_name, allocator)
+		}
+	}
+
 	for tf in manifest.tf_shaders {
 		linked_verts[tf.vert] = true
 		prog_name := len(tf.name) > 0 ? tf.name : tf.vert
 		if dot := strings.last_index_byte(prog_name, '.'); len(tf.name) == 0 && dot > 0 {
 			prog_name = prog_name[:dot]
+		}
+		if dup_err, dok := register_prog_name(&seen_progs, prog_name, allocator); !dok {
+			shader_module_destroy(&mod, allocator)
+			return {}, dup_err, false
 		}
 		rp, rerr, rok := merge_program_from_stages(prog_name, tf.vert, "", true, mod.verts[:], mod.frags[:], allocator)
 		if !rok {
@@ -616,6 +818,10 @@ load_shader_module :: proc(
 
 	for v in mod.verts {
 		if !linked_verts[v.file_name] && len(v.outputs) > 0 {
+			if dup_err, dok := register_prog_name(&seen_progs, v.stem, allocator); !dok {
+				shader_module_destroy(&mod, allocator)
+				return {}, dup_err, false
+			}
 			rp, rerr, rok := merge_program_from_stages(v.stem, v.file_name, "", true, mod.verts[:], mod.frags[:], allocator)
 			if !rok {
 				shader_module_destroy(&mod, allocator)
@@ -623,6 +829,72 @@ load_shader_module :: proc(
 			}
 			append(&mod.programs, rp)
 		}
+	}
+
+	needed_u_structs := make(map[string]bool, 8, allocator)
+	defer delete(needed_u_structs)
+	u_struct_order := make([dynamic]string, allocator)
+	defer delete(u_struct_order)
+	u_visiting := make(map[string]bool, 8, allocator)
+	defer delete(u_visiting)
+
+	for p in mod.programs {
+		seen_unames := make(map[string]bool, len(p.uniforms) + 4, allocator)
+		defer {
+			for k in seen_unames {
+				delete(k, allocator)
+			}
+			delete(seen_unames)
+		}
+		for u in p.uniforms {
+			sname := sanitize_odin_ident(u.name, allocator)
+			if seen_unames[sname] {
+				delete(sname, allocator)
+				shader_module_destroy(&mod, allocator)
+				return {}, fmt.aprintf("program '%s': duplicate Odin uniform field name after keyword sanitization for '%s'", p.name, u.name, allocator = allocator), false
+			}
+			seen_unames[sname] = true
+			if u.type.kind == .Struct {
+				tmp_fields := [1]GLSL_Field{{name = u.name, type = u.type}}
+				dep_err, dep_ok := collect_struct_deps(tmp_fields[:], mod.structs[:], &needed_u_structs, &u_struct_order, &u_visiting, allocator)
+				if !dep_ok {
+					shader_module_destroy(&mod, allocator)
+					return {}, dep_err, false
+				}
+			}
+			if _, sok := uniform_binding_slot_count(u.type, mod.structs[:]); !sok {
+				shader_module_destroy(&mod, allocator)
+				return {}, fmt.aprintf("program '%s': unsupported uniform '%s' of type '%s'", p.name, u.name, u.type.glsl_name, allocator = allocator), false
+			}
+		}
+	}
+
+	for sname in u_struct_order {
+		st, found := find_glsl_struct(mod.structs[:], sname)
+		if !found {
+			continue
+		}
+		seen_fnames := make(map[string]bool, len(st.fields) + 4, allocator)
+		defer {
+			for k in seen_fnames {
+				delete(k, allocator)
+			}
+			delete(seen_fnames)
+		}
+		for f in st.fields {
+			fn := sanitize_odin_ident(f.name, allocator)
+			if seen_fnames[fn] {
+				delete(fn, allocator)
+				shader_module_destroy(&mod, allocator)
+				return {}, fmt.aprintf("uniform struct '%s': duplicate Odin field name after keyword sanitization for '%s'", sname, f.name, allocator = allocator), false
+			}
+			seen_fnames[fn] = true
+			if _, sok := uniform_binding_slot_count(f.type, mod.structs[:]); !sok {
+				shader_module_destroy(&mod, allocator)
+				return {}, fmt.aprintf("uniform struct '%s': unsupported field '%s' of type '%s'", sname, f.name, f.type.glsl_name, allocator = allocator), false
+			}
+		}
+		append(&mod.uniform_structs, strings.clone(sname, allocator))
 	}
 
 	return mod, "", true
@@ -633,7 +905,9 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 	b := strings.builder_make(allocator)
 
 	fmt.sbprintf(&b, "package %s\n\n", mod.pkg)
-	fmt.sbprintf(&b, "import oregl \"%s\"\n\n", mod.oregl_import)
+	if len(mod.includes) > 0 || len(mod.programs) > 0 {
+		fmt.sbprintf(&b, "import oregl \"%s\"\n\n", mod.oregl_import)
+	}
 
 	fmt.sbprintf(&b, "SHDC_SHADER_DIR :: \"%s\"\n\n", mod.shader_dir)
 
@@ -697,6 +971,22 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 		strings.write_byte(&b, '\n')
 	}
 
+	for sname in mod.uniform_structs {
+		st, found := find_glsl_struct(mod.structs[:], sname)
+		if !found {
+			continue
+		}
+		fmt.sbprintf(&b, "%s_Uniforms :: struct {{\n", st.name)
+		for f in st.fields {
+			ft, _ := uniform_field_odin_type(f.type, allocator)
+			fname := sanitize_odin_ident(f.name, allocator)
+			fmt.sbprintf(&b, "\t%s: %s,\n", fname, ft)
+			delete(ft, allocator)
+			delete(fname, allocator)
+		}
+		strings.write_string(&b, "}\n\n")
+	}
+
 	for p in mod.programs {
 		p_upper := to_upper_snake(p.name, allocator)
 		p_snake := to_lower_snake(p.name, allocator)
@@ -722,41 +1012,36 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 			strings.write_string(&b, "}\n")
 		}
 
-		valid_uniforms := make([dynamic]GLSL_Uniform, 0, len(p.uniforms), allocator)
-		defer delete(valid_uniforms)
+		total_slots := 0
 		for u in p.uniforms {
-			if _, ok := glsl_uniform_odin_type(u.type); ok {
-				append(&valid_uniforms, u)
-			}
+			sc, _ := uniform_binding_slot_count(u.type, mod.structs[:])
+			total_slots += sc
 		}
 
-		if len(valid_uniforms) > 0 {
-			for u in valid_uniforms {
+		if len(p.uniforms) > 0 && total_slots > 0 {
+			for u in p.uniforms {
 				u_upper := to_upper_snake(u.name, allocator)
 				fmt.sbprintf(&b, "U_%s_%s :: \"%s\"\n", p_upper, u_upper, u.name)
 				delete(u_upper, allocator)
 			}
 			fmt.sbprintf(&b, "%s_Uniforms :: struct {{\n", p_ada)
-			for u in valid_uniforms {
-				ot, _ := glsl_uniform_odin_type(u.type)
+			for u in p.uniforms {
+				ft, _ := uniform_field_odin_type(u.type, allocator)
 				fname := sanitize_odin_ident(u.name, allocator)
-				fmt.sbprintf(&b, "\t%s: Maybe(%s),\n", fname, ot)
+				fmt.sbprintf(&b, "\t%s: %s,\n", fname, ft)
+				delete(ft, allocator)
 				delete(fname, allocator)
 			}
 			strings.write_string(&b, "}\n\n")
 
-			fmt.sbprintf(&b, "%s_bindings :: proc(u: %s_Uniforms) -> [%d]oregl.Uniform_Binding {{\n", p_snake, p_ada, len(valid_uniforms))
-			fmt.sbprintf(&b, "\tout: [%d]oregl.Uniform_Binding\n", len(valid_uniforms))
+			fmt.sbprintf(&b, "%s_bindings :: proc(u: %s_Uniforms) -> [%d]oregl.Uniform_Binding {{\n", p_snake, p_ada, total_slots)
+			fmt.sbprintf(&b, "\tout: [%d]oregl.Uniform_Binding\n", total_slots)
 			strings.write_string(&b, "\tn := 0\n")
-			for u in valid_uniforms {
+			for u in p.uniforms {
 				fname := sanitize_odin_ident(u.name, allocator)
-				fmt.sbprintf(&b, "\tif v, ok := u.%s.?; ok {{\n", fname)
-				if u.is_sampler {
-					fmt.sbprintf(&b, "\t\tout[n] = oregl.uniform_sampler(\"%s\", v)\n", u.name)
-				} else {
-					fmt.sbprintf(&b, "\t\tout[n] = {{name = \"%s\", value = v}}\n", u.name)
-				}
-				strings.write_string(&b, "\t\tn += 1\n\t}\n")
+				expr_path := fmt.aprintf("u.%s", fname, allocator = allocator)
+				emit_uniform_pack(&b, expr_path, u.name, u.type, mod.structs[:], allocator)
+				delete(expr_path, allocator)
 				delete(fname, allocator)
 			}
 			strings.write_string(&b, "\treturn out\n}\n\n")
@@ -772,8 +1057,11 @@ generate_odin_code :: proc(mod: ^Shader_Module, allocator: runtime.Allocator) ->
 			fmt.sbprintf(&b, "\treturn {{command = cmd, frag_path = \"%s\"}}\n}\n", p.frag_file)
 			fmt.sbprintf(&b, "shdc_watch_%s :: proc{{shdc_watch_%s_pass, shdc_watch_%s_cmd}}\n\n", p_snake, p_snake, p_snake)
 		} else {
-			fmt.sbprintf(&b, "shdc_watch_%s :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {{\n", p_snake)
-			fmt.sbprintf(&b, "\treturn {{command = cmd, vert_path = \"%s\", frag_path = \"%s\"}}\n}\n\n", p.vert_file, p.frag_file)
+			fmt.sbprintf(&b, "shdc_watch_%s_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {{\n", p_snake)
+			fmt.sbprintf(&b, "\treturn {{command = cmd, vert_path = \"%s\", frag_path = \"%s\"}}\n}\n", p.vert_file, p.frag_file)
+			fmt.sbprintf(&b, "shdc_watch_%s_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {{\n", p_snake)
+			fmt.sbprintf(&b, "\treturn {{scatter_pass = pass, vert_path = \"%s\", frag_path = \"%s\"}}\n}\n", p.vert_file, p.frag_file)
+			fmt.sbprintf(&b, "shdc_watch_%s :: proc{{shdc_watch_%s_cmd, shdc_watch_%s_scatter}}\n\n", p_snake, p_snake, p_snake)
 		}
 	}
 
@@ -785,6 +1073,10 @@ manifest_destroy :: proc(m: ^Manifest, allocator: runtime.Allocator) {
 	delete(m.pkg, allocator)
 	delete(m.out, allocator)
 	delete(m.oregl_import, allocator)
+	for d in m.defines {
+		delete(d, allocator)
+	}
+	delete(m.defines)
 	for l in m.links {
 		delete(l.name, allocator)
 		delete(l.vert, allocator)
@@ -859,6 +1151,10 @@ shader_module_destroy :: proc(m: ^Shader_Module, allocator: runtime.Allocator) {
 		std140_layout_destroy(&l, allocator)
 	}
 	delete(m.layouts)
+	for s in m.uniform_structs {
+		delete(s, allocator)
+	}
+	delete(m.uniform_structs)
 	for &p in m.programs {
 		reflected_program_destroy(&p, allocator)
 	}

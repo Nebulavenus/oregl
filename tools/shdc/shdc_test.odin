@@ -221,7 +221,7 @@ void main() { v_out = a_in + vec2(u_dt); v_age = u_dt; }
 	testing.expect(t, strings.contains(code, "{name = \"map\", value = v}"))
 	testing.expect(t, strings.contains(code, "TF_TF_VARYINGS :: [2]string{\"v_out\", \"v_age\"}"))
 	testing.expect(t, strings.contains(code, "U_TF_U_DT :: \"u_dt\""))
-	testing.expect(t, strings.contains(code, "shdc_watch_tri :: proc(cmd: oregl.Command_Handle)"))
+	testing.expect(t, strings.contains(code, "shdc_watch_tri :: proc{shdc_watch_tri_cmd, shdc_watch_tri_scatter}"))
 	testing.expect(t, !strings.contains(code, "//"))
 
 	bad_frag := `#version 300 es
@@ -237,4 +237,155 @@ void main() { o = mismatched_field; }
 	testing.expect(t, !conflict_ok)
 	testing.expect(t, strings.contains(conflict_err, "conflicting GLSL UBO 'SceneBlock'"))
 	delete(conflict_err, alloc)
+}
+
+@(test)
+test_shdc_edge_cases_and_uniform_flattening :: proc(t: ^testing.T) {
+	alloc := context.allocator
+	testing.expect(t, same_text_ignoring_crlf("a\r\nb\r\n", "a\nb\n"))
+	testing.expect(t, !same_text_ignoring_crlf("a\r\nc\r\n", "a\nb\n"))
+
+	tdir, td_err := os.temp_dir(alloc)
+	testing.expect(t, td_err == nil)
+	defer delete(tdir, alloc)
+
+	root := fmt.aprintf("%s/oregl_shdc_edge_%d", tdir, time.now()._nsec, allocator = alloc)
+	defer delete(root, alloc)
+	sdir, _ := filepath.join({root, "shaders"}, alloc)
+	defer delete(sdir, alloc)
+	testing.expect(t, os.make_directory(root) == nil)
+	defer os.remove(root)
+	testing.expect(t, os.make_directory(sdir) == nil)
+	defer os.remove(sdir)
+
+	auto_v, _ := filepath.join({sdir, "auto_mesh.vert"}, alloc)
+	auto_f, _ := filepath.join({sdir, "auto_mesh.frag"}, alloc)
+	tf_v, _ := filepath.join({sdir, "sim_tf.vert"}, alloc)
+	mpath, _ := filepath.join({sdir, "shaders.json"}, alloc)
+	defer delete(auto_v, alloc)
+	defer delete(auto_f, alloc)
+	defer delete(tf_v, alloc)
+	defer delete(mpath, alloc)
+	defer os.remove(auto_v)
+	defer os.remove(auto_f)
+	defer os.remove(tf_v)
+	defer os.remove(mpath)
+
+	auto_vert_src := `#version 300 es
+# define LOC_POS (10 % 6 - 4)
+#define SHIFT_N (1 << 1)
+layout(location = LOC_POS) in vec3 a_pos;
+layout(std140) uniform PadBlock {
+	float _pad0;
+	vec3 dir;
+	vec4 items[MANIFEST_N];
+};
+uniform mat4x3 u_bones[SHIFT_N];
+uniform bvec3 u_flags[2];
+void helper(in vec3 a, out vec3 b) { b = a; }
+out vec3 v_pos;
+void main() {
+	vec3 tmp;
+	helper(a_pos, tmp);
+	v_pos = tmp + dir + items[0].xyz;
+	gl_Position = vec4(u_bones[0] * vec4(v_pos, 1.0), 1.0);
+}
+`
+	auto_frag_src := `#version 300 es
+precision highp float;
+struct Material {
+	vec3 albedo;
+	sampler2D tex;
+};
+struct PointLight {
+	vec3 pos;
+	float power;
+};
+in vec3 v_pos;
+uniform sampler2D u_maps[2];
+uniform Material u_mat;
+uniform PointLight u_lights[2];
+out vec4 o;
+void main() {
+	o = vec4(u_mat.albedo + u_lights[0].pos + v_pos, 1.0) * texture(u_mat.tex, vec2(0.0)) * texture(u_maps[0], vec2(0.0));
+}
+`
+	tf_src := `#version 300 es
+layout(location = 0) in vec2 a_p;
+void advect(in vec2 p, out vec2 leaked_param) { leaked_param = p; }
+out vec2 v_a, v_b;
+void main() {
+	vec2 q;
+	advect(a_p, q);
+	v_a = q;
+	v_b = a_p;
+}
+`
+	manifest_src := `{
+  "package": "edge_pkg",
+  "out": "../shaders_gen.odin",
+  "oregl_import": "../../oregl",
+  "defines": ["MANIFEST_N=3"]
+}`
+
+	testing.expect(t, os.write_entire_file_from_string(auto_v, auto_vert_src) == nil)
+	testing.expect(t, os.write_entire_file_from_string(auto_f, auto_frag_src) == nil)
+	testing.expect(t, os.write_entire_file_from_string(tf_v, tf_src) == nil)
+	testing.expect(t, os.write_entire_file_from_string(mpath, manifest_src) == nil)
+
+	mod, err_msg, ok := load_shader_module(sdir, "", "", "", alloc)
+	testing.expect(t, ok, err_msg)
+	if !ok {
+		delete(err_msg, alloc)
+		return
+	}
+	defer shader_module_destroy(&mod, alloc)
+
+	code := generate_odin_code(&mod, alloc)
+	defer delete(code, alloc)
+
+	testing.expect(t, strings.contains(code, "_pad0: f32,"))
+	testing.expect(t, strings.contains(code, "_pad1: [3]u32,"))
+	testing.expect(t, strings.contains(code, "items: [3][4]f32,"))
+	testing.expect(t, strings.contains(code, "ATTR_AUTO_MESH_A_POS :: i32(0)"))
+	testing.expect(t, strings.contains(code, "Material_Uniforms :: struct {"))
+	testing.expect(t, strings.contains(code, "PointLight_Uniforms :: struct {"))
+	testing.expect(t, strings.contains(code, "u_bones: Maybe([]matrix[3, 4]f32),"))
+	testing.expect(t, strings.contains(code, "u_flags: Maybe([][3]bool),"))
+	testing.expect(t, strings.contains(code, "u_maps: [2]Maybe(oregl.Sampled_Texture),"))
+	testing.expect(t, strings.contains(code, "u_mat: Material_Uniforms,"))
+	testing.expect(t, strings.contains(code, "u_lights: [2]PointLight_Uniforms,"))
+	testing.expect(t, strings.contains(code, "oregl.uniform_sampler(\"u_maps[0]\", v)"))
+	testing.expect(t, strings.contains(code, "oregl.uniform_sampler(\"u_maps[1]\", v)"))
+	testing.expect(t, strings.contains(code, "{name = \"u_mat.albedo\", value = v}"))
+	testing.expect(t, strings.contains(code, "oregl.uniform_sampler(\"u_mat.tex\", v)"))
+	testing.expect(t, strings.contains(code, "{name = \"u_lights[0].pos\", value = v}"))
+	testing.expect(t, strings.contains(code, "{name = \"u_lights[1].power\", value = v}"))
+	testing.expect(t, strings.contains(code, "TF_SIM_TF_VARYINGS :: [2]string{\"v_a\", \"v_b\"}"))
+	testing.expect(t, !strings.contains(code, "leaked_param"))
+	testing.expect(t, !strings.contains(code, "//"))
+
+	bad_shared := `#version 300 es
+precision highp float;
+layout(shared) uniform BadBlock { vec4 x; };
+out vec4 o;
+void main() { o = x; }
+`
+	testing.expect(t, os.write_entire_file_from_string(auto_f, bad_shared) == nil)
+	_, sh_err, sh_ok := load_shader_module(sdir, "", "", "", alloc)
+	testing.expect(t, !sh_ok)
+	testing.expect(t, strings.contains(sh_err, "unsupported layout(shared)"))
+	delete(sh_err, alloc)
+
+	bad_unknown := `#version 300 es
+precision highp float;
+uniform MissingStruct u_bad;
+out vec4 o;
+void main() { o = vec4(1.0); }
+`
+	testing.expect(t, os.write_entire_file_from_string(auto_f, bad_unknown) == nil)
+	_, unk_err, unk_ok := load_shader_module(sdir, "", "", "", alloc)
+	testing.expect(t, !unk_ok)
+	testing.expect(t, strings.contains(unk_err, "MissingStruct"))
+	delete(unk_err, alloc)
 }

@@ -58,17 +58,25 @@ ATTR_GBUFFER_INST_A_INST_LOCAL_OFF :: i32(7)
 ATTR_GBUFFER_INST_A_INST_PREV_POS :: i32(8)
 ATTR_GBUFFER_INST_A_INST_PREV_QUAT :: i32(9)
 ATTR_GBUFFER_INST_A_INST_PREV_SCALE :: i32(10)
-shdc_watch_gbuffer_inst :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_gbuffer_inst_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "gbuffer_inst.vert", frag_path = "gbuffer.frag"}
 }
+shdc_watch_gbuffer_inst_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "gbuffer_inst.vert", frag_path = "gbuffer.frag"}
+}
+shdc_watch_gbuffer_inst :: proc{shdc_watch_gbuffer_inst_cmd, shdc_watch_gbuffer_inst_scatter}
 
 ATTR_GBUFFER_CLOTH_A_POS :: i32(0)
 ATTR_GBUFFER_CLOTH_A_NORMAL :: i32(1)
 ATTR_GBUFFER_CLOTH_A_UV :: i32(2)
 ATTR_GBUFFER_CLOTH_A_PREV_POS :: i32(3)
-shdc_watch_gbuffer_cloth :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_gbuffer_cloth_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "gbuffer_cloth.vert", frag_path = "gbuffer.frag"}
 }
+shdc_watch_gbuffer_cloth_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "gbuffer_cloth.vert", frag_path = "gbuffer.frag"}
+}
+shdc_watch_gbuffer_cloth :: proc{shdc_watch_gbuffer_cloth_cmd, shdc_watch_gbuffer_cloth_scatter}
 
 U_RESTIR_TEMP_U_G_POS_DEPTH :: "uGPosDepth"
 U_RESTIR_TEMP_U_G_NORM_ROUGH :: "uGNormRough"
@@ -133,9 +141,13 @@ restir_temp_bindings :: proc(u: Restir_Temp_Uniforms) -> [9]oregl.Uniform_Bindin
 	return out
 }
 
-shdc_watch_restir_temp :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_restir_temp_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "quad.vert", frag_path = "restir_temp.frag"}
 }
+shdc_watch_restir_temp_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "quad.vert", frag_path = "restir_temp.frag"}
+}
+shdc_watch_restir_temp :: proc{shdc_watch_restir_temp_cmd, shdc_watch_restir_temp_scatter}
 
 U_RESTIR_SPATIAL_U_CURR_RESERVOIR :: "uCurrReservoir"
 U_RESTIR_SPATIAL_U_G_POS_DEPTH :: "uGPosDepth"
@@ -200,9 +212,13 @@ restir_spatial_bindings :: proc(u: Restir_Spatial_Uniforms) -> [9]oregl.Uniform_
 	return out
 }
 
-shdc_watch_restir_spatial :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_restir_spatial_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "quad.vert", frag_path = "restir_spatial.frag"}
 }
+shdc_watch_restir_spatial_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "quad.vert", frag_path = "restir_spatial.frag"}
+}
+shdc_watch_restir_spatial :: proc{shdc_watch_restir_spatial_cmd, shdc_watch_restir_spatial_scatter}
 
 U_RT_U_G_POS_DEPTH :: "uGPosDepth"
 U_RT_U_G_NORM_ROUGH :: "uGNormRough"
@@ -501,9 +517,13 @@ rt_bindings :: proc(u: Rt_Uniforms) -> [48]oregl.Uniform_Binding {
 	return out
 }
 
-shdc_watch_rt :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_rt_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "quad.vert", frag_path = "rt.frag"}
 }
+shdc_watch_rt_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "quad.vert", frag_path = "rt.frag"}
+}
+shdc_watch_rt :: proc{shdc_watch_rt_cmd, shdc_watch_rt_scatter}
 
 U_ACCUM_U_CURR_TEX :: "uCurrTex"
 U_ACCUM_U_HIST_TEX :: "uHistTex"
@@ -556,9 +576,13 @@ accum_bindings :: proc(u: Accum_Uniforms) -> [7]oregl.Uniform_Binding {
 	return out
 }
 
-shdc_watch_accum :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_accum_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "quad.vert", frag_path = "accum.frag"}
 }
+shdc_watch_accum_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "quad.vert", frag_path = "accum.frag"}
+}
+shdc_watch_accum :: proc{shdc_watch_accum_cmd, shdc_watch_accum_scatter}
 
 ATTR_SPARK_A_QUAD :: i32(0)
 ATTR_SPARK_A_INST_POS_SIZE :: i32(1)
@@ -584,9 +608,13 @@ spark_bindings :: proc(u: Spark_Uniforms) -> [2]oregl.Uniform_Binding {
 	return out
 }
 
-shdc_watch_spark :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_spark_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "spark.vert", frag_path = "spark.frag"}
 }
+shdc_watch_spark_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "spark.vert", frag_path = "spark.frag"}
+}
+shdc_watch_spark :: proc{shdc_watch_spark_cmd, shdc_watch_spark_scatter}
 
 U_DISPLAY_U_ACCUM_TEX :: "uAccumTex"
 U_DISPLAY_U_HIST_LEN_TEX :: "uHistLenTex"
@@ -645,7 +673,11 @@ display_bindings :: proc(u: Display_Uniforms) -> [8]oregl.Uniform_Binding {
 	return out
 }
 
-shdc_watch_display :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
+shdc_watch_display_cmd :: proc(cmd: oregl.Command_Handle) -> oregl.Shader_Watch_Entry {
 	return {command = cmd, vert_path = "quad.vert", frag_path = "display.frag"}
 }
+shdc_watch_display_scatter :: proc(pass: oregl.Scatter_Pass) -> oregl.Shader_Watch_Entry {
+	return {scatter_pass = pass, vert_path = "quad.vert", frag_path = "display.frag"}
+}
+shdc_watch_display :: proc{shdc_watch_display_cmd, shdc_watch_display_scatter}
 

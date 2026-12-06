@@ -1024,6 +1024,24 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 		uniform_mat4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 4]f32) {
 			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
 		},
+		uniform_mat2x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat3x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 2]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat2x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[2, 4]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat4x2v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 2]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat3x4v = proc(b: ^GL_Backend, loc: i32, m: []matrix[3, 4]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
+		uniform_mat4x3v = proc(b: ^GL_Backend, loc: i32, m: []matrix[4, 3]f32) {
+			(cast(^Mock_Backend_State)b.data).uniform_calls += 1
+		},
 
 		begin_transform_feedback = proc(b: ^GL_Backend, mode: GL_Enum) {
 			s := cast(^Mock_Backend_State)b.data
