@@ -174,4 +174,5 @@ Browse the full **[Documentation Hub](docs/README.md)**, or jump straight to a g
 - **[GPGPU & Pixel Readback Deep Dive](docs/gpgpu_readback.md)** — How WebGL2/Desktop GL `read_pixels`, PBO `Async_Readback`, and format repacking work.
 - **[Limitations & Resolution Log](docs/limitations.md)** — Upstream SDK notes, audit history, and `regl` parity status.
 - **[Hard Platform & Spec Limits](docs/platform_limits.md)** — Non-eliminable WebGL2, OpenGL 3.3 Core, and browser constraints.
+- **[Browser & Backend Compatibility](docs/browser_compatibility.md)** — Tested browser/ANGLE matrix, browser-specific WebGL2 quirks (e.g., Chromium PBO shadow-copy warning, Firefox timer gating), and cross-browser verification checklist.
 - **[Changelog](CHANGELOG.md)** — Notable additions and fixes.

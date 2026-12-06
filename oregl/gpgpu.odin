@@ -1403,10 +1403,11 @@ async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture
 		needs_repack    = xfer.needs_repack,
 	}
 
+	pbo_usage := ctx.limits.is_webgl2 ? Buffer_Usage.Stream_Copy : Buffer_Usage.Stream_Read
 	for i in 0 ..< ASYNC_READBACK_SLOTS {
 		pbo, pok := buffer_create(ctx, Buffer_Desc{
 			target = .Pixel_Pack,
-			usage  = .Stream_Read,
+			usage  = pbo_usage,
 			size   = pbo_byte_size,
 		})
 		if !pok {

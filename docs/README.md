@@ -27,5 +27,6 @@ Welcome to the `oregl` documentation. Choose the path that matches where you are
 
 - **[API Reference](api_reference.md)** — Complete procedure signatures, descriptor structs, `Uniform_Value` union, and `Context` / `Limits` / `Stats` telemetry.
 - **[Hard Platform & Specification Limits](platform_limits.md)** — Non-eliminable WebGL2, OpenGL 3.3 Core, browser privacy, and upstream Odin SDK limits.
+- **[Browser & Backend Compatibility](browser_compatibility.md)** — Tested browser matrix (Chromium, Firefox, Edge, Safari), browser-specific WebGL2 quirks/mitigations, and cross-browser verification checklist.
 - **[Limitations & Resolution Log](limitations.md)** — Upstream SDK tracking, deep-audit history, and `regl` parity notes.
 - **[Repository Architecture](../ARCHITECTURE.md)** & **[Changelog](../CHANGELOG.md)**.

@@ -2,7 +2,7 @@
 
 This document catalogs the **hard platform, browser specification, OpenGL 3.3 Core, and upstream SDK limits** that cannot be eliminated inside `oregl` itself, along with how `oregl` behaves under each limit and the recommended application patterns.
 
-For the tracking log of fixed vs. open issues, see [`docs/limitations.md`](./limitations.md). For GPGPU readback and PBO repacking details, see [`docs/gpgpu_readback.md`](./gpgpu_readback.md).
+For the tracking log of fixed vs. open issues, see [`docs/limitations.md`](./limitations.md). For GPGPU readback and PBO repacking details, see [`docs/gpgpu_readback.md`](./gpgpu_readback.md). For tested browser versions and browser-specific quirks (such as Chromium's `ReadbackBufferShadowTracker` PBO warning), see [`docs/browser_compatibility.md`](./browser_compatibility.md).
 
 ---
 

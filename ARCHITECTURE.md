@@ -47,7 +47,8 @@ oregl/
 │   ├── snippets.md            # Copy-pasteable Odin snippets mirroring `api_reference.md`
 │   ├── gpgpu_readback.md      # Pixel readback & PBO repacking deep dive
 │   ├── limitations.md         # SDK bugs, audit log & regl parity notes
-│   └── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits
+│   ├── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits
+│   └── browser_compatibility.md # Tested browser matrix & browser-specific WebGL2 quirks/mitigations
 ├── build.ps1                  # Unified build, check, test, wasm, native, serve, release, clean script
 ├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document

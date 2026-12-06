@@ -276,7 +276,15 @@ buffer_read :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []byte, src_offse
 		return true
 	}
 	b := &ctx.backend
-	read_target := res.target == .Element_Array ? GL_ELEMENT_ARRAY_BUFFER : GL_COPY_READ_BUFFER
+	read_target: GL_Enum
+	switch res.target {
+	case .Element_Array:
+		read_target = GL_ELEMENT_ARRAY_BUFFER
+	case .Pixel_Pack:
+		read_target = GL_PIXEL_PACK_BUFFER
+	case .Array, .Uniform, .Copy_Read, .Copy_Write, .Pixel_Unpack, .Transform_Feedback:
+		read_target = GL_COPY_READ_BUFFER
+	}
 	guard_element_array_vao(ctx, read_target)
 	b.bind_buffer(b, read_target, res.gl_id)
 	b.get_buffer_sub_data(b, read_target, src_offset, dst)

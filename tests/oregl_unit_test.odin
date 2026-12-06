@@ -1849,6 +1849,24 @@ test_reduction_gpu_and_async_readback_context_loss_mock :: proc(t: ^testing.T) {
 	testing.expect(t, oregl.async_readback_poll(ctx, &rb, slice.to_bytes(out_px[:])))
 	testing.expect_value(t, rb.count, 0)
 
+	if pbo_res, pok := oregl.pool_get(&ctx.buffers, oregl.Handle(rb.pbos[0])); pok {
+		testing.expect_value(t, pbo_res.usage, oregl.Buffer_Usage.Stream_Read)
+	} else {
+		testing.expect(t, false)
+	}
+
+	prev_wgl2 := ctx.limits.is_webgl2
+	ctx.limits.is_webgl2 = true
+	wrb, wrbok := oregl.async_readback_create(ctx, 1, 1, .RGBA32F)
+	testing.expect(t, wrbok)
+	if wpbo_res, wpok := oregl.pool_get(&ctx.buffers, oregl.Handle(wrb.pbos[0])); wpok {
+		testing.expect_value(t, wpbo_res.usage, oregl.Buffer_Usage.Stream_Copy)
+	} else {
+		testing.expect(t, false)
+	}
+	oregl.async_readback_destroy(ctx, &wrb)
+	ctx.limits.is_webgl2 = prev_wgl2
+
 	q, qok := oregl.query_create(ctx, .Any_Samples_Passed_Conservative)
 	testing.expect(t, qok)
 	defer oregl.query_destroy(ctx, q)
