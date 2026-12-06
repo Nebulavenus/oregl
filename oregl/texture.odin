@@ -557,7 +557,7 @@ bind_texture_unit :: proc(ctx: ^Context, handle: Texture_Handle, sampler: Sample
 	slot.target = gl_target
 	slot.bind_count += 1
 	slot.last_used = ctx.tex_use_clock
-	ctx.stats.state_changes += 1
+	record_state_change(ctx)
 	return i32(chosen), true
 }
 

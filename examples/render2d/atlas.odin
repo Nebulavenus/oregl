@@ -2,7 +2,6 @@ package render2d
 
 import "core:math"
 import "core:math/linalg"
-import "core:slice"
 import oregl "../../oregl"
 
 Sprite_ID :: enum {
@@ -378,7 +377,7 @@ destroy_atlas_pixels :: proc(px: ^Atlas_Pixels) {
 }
 
 upload_atlas_texture :: proc(ctx: ^oregl.Context, data: [][4]u8, label: string) -> (oregl.Texture_Handle, bool) {
-	return oregl.texture_create(ctx, oregl.Texture_Desc{
+	return oregl.texture_create_slice(ctx, oregl.Texture_Desc{
 		format     = .RGBA8,
 		width      = ATLAS_W,
 		height     = ATLAS_H,
@@ -387,9 +386,8 @@ upload_atlas_texture :: proc(ctx: ^oregl.Context, data: [][4]u8, label: string) 
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		data       = slice.to_bytes(data),
 		label      = label,
-	})
+	}, data)
 }
 
 bake_and_upload_atlas :: proc(ctx: ^oregl.Context) -> (Sprite_Atlas, bool) {

@@ -122,7 +122,7 @@ vao_destroy            :: proc(ctx: ^Context, handle: VAO_Handle)
 attributes_from_struct :: proc($T: typeid, buffer: Buffer_Handle, start_location: i32 = 0, divisor: u32 = 0, base_offset: uintptr = 0, allocator := context.temp_allocator) -> ([]Attribute_Desc, bool)
 ```
 
-`Attribute_Desc` fields: `name`, `location`, `buffer`, `size`, `type`, `normalized`, `integer`, `stride`, `offset`, `divisor`, `matrix_cols` (`2..4`), `constant` (`Maybe([4]f32)`).
+`Attribute_Desc` fields: `name`, `location`, `buffer`, `size`, `type`, `normalized`, `integer`, `stride`, `offset`, `divisor`, `matrix_cols` (`2..4`), `constant` (`Maybe([4]f32)`). `attributes_from_struct` supports float/integer scalars, typed `enum`/`bit_set` fields, `[1..4]` arrays, tightly-packed column-major `matrix[2..4, 2..4]f32`, and `` `oregl:"skip"` `` / `` `oregl:"-"` `` padding tags.
 
 ---
 
@@ -171,9 +171,12 @@ framebuffer_update              :: proc(ctx: ^Context, fb: Framebuffer_Handle, d
 framebuffer_resize              :: proc(ctx: ^Context, fb: Framebuffer_Handle, width, height: i32) -> bool
 framebuffer_size                :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> (i32, i32)
 framebuffer_color_texture       :: proc(ctx: ^Context, fb: Framebuffer_Handle, index: int = 0) -> Texture_Handle
+framebuffer_generate_mipmaps    :: proc(ctx: ^Context, fb: Framebuffer_Handle, attachment: int = 0) -> bool
 framebuffer_depth_texture       :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> Texture_Handle
 framebuffer_depth_renderbuffer  :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> Renderbuffer_Handle
 framebuffer_destroy             :: proc(ctx: ^Context, fb: Framebuffer_Handle)
+format_is_color_renderable      :: proc(ctx: ^Context, fmt: Texture_Format) -> bool
+choose_color_format             :: proc(ctx: ^Context, candidates: ..Texture_Format) -> (Texture_Format, bool)
 
 framebuffer_cube_create         :: proc(ctx: ^Context, desc: Framebuffer_Cube_Desc) -> (Framebuffer_Cube_Handle, bool)
 framebuffer_cube_update         :: proc(ctx: ^Context, cube: Framebuffer_Cube_Handle, desc: Framebuffer_Cube_Desc) -> bool
@@ -229,7 +232,7 @@ pass_begin                       :: proc(ctx: ^Context, desc: Pass_Desc) -> bool
 pass_end                         :: proc(ctx: ^Context)
 ```
 
-State builders: `depth_state`, `blend_disabled`, `blend_alpha`, `blend_additive`, `blend_premultiplied`, `cull_state`, `scissor_state`, `viewport_state`, `viewport_full_fb`, `polygon_offset_state`, `sample_state`, `stencil_state`.
+State builders: `depth_state`, `blend_state`, `blend_disabled`, `blend_alpha`, `blend_additive`, `blend_additive_one`, `blend_premultiplied`, `cull_state`, `scissor_state`, `viewport_state`, `viewport_full_fb`, `polygon_offset_state`, `sample_state`, `stencil_state`.
 
 ---
 
@@ -393,6 +396,8 @@ Stats :: struct {
     framebuffer_cube_count, vao_count:                          int,
     program_count, command_count, query_count, fence_count:     int,
     draw_calls, state_changes:                                  u64,
+    frame_draw_calls, frame_state_changes:                      u64,
+    last_frame_draw_calls, last_frame_state_changes:            u64,
     warning_count, error_count:                                 u64,
     buffer_bytes, texture_bytes, renderbuffer_bytes:            int,
 }
@@ -487,6 +492,7 @@ Framebuffer_Desc :: struct {
     color_formats:    []Texture_Format,
     color_filter:     Filter_Mode,
     color_wrap:       Wrap_Mode,
+    color_mipmap:     bool,
     colors:           []Framebuffer_Attachment,
     depth, stencil, depth_texture: bool,
     depth_format:     Texture_Format,

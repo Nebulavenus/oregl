@@ -1,6 +1,7 @@
 package oregl
 
 import "base:runtime"
+import "core:reflect"
 
 Const_Attrib_Entry :: struct {
 	loc:   u32,
@@ -37,6 +38,12 @@ VAO_Desc :: struct {
 scalar_type_to_attrib :: proc(ti: ^runtime.Type_Info) -> (Data_Type, bool, bool) {
 	base := runtime.type_info_base(ti)
 	#partial switch info in base.variant {
+	case ^runtime.Type_Info_Enum:
+		return scalar_type_to_attrib(info.base)
+	case ^runtime.Type_Info_Bit_Set:
+		if info.underlying != nil {
+			return scalar_type_to_attrib(info.underlying)
+		}
 	case ^runtime.Type_Info_Float:
 		if base.size == 4 {
 			return .F32, false, true
@@ -73,10 +80,26 @@ attributes_from_struct :: proc(
 		return nil, false
 	}
 	n := int(si.field_count)
-	out := make([]Attribute_Desc, n, allocator)
+	keep_count := 0
+	for i in 0 ..< n {
+		tag := reflect.struct_tag_get(reflect.Struct_Tag(si.tags[i]), "oregl")
+		if tag == "skip" || tag == "-" {
+			continue
+		}
+		keep_count += 1
+	}
+	if keep_count == 0 {
+		return nil, false
+	}
+	out := make([]Attribute_Desc, keep_count, allocator)
+	out_idx := 0
 	loc := start_location
 	stride := i32(size_of(T))
 	for i in 0 ..< n {
+		tag := reflect.struct_tag_get(reflect.Struct_Tag(si.tags[i]), "oregl")
+		if tag == "skip" || tag == "-" {
+			continue
+		}
 		fti := runtime.type_info_base(si.types[i])
 		off := base_offset + si.offsets[i]
 		#partial switch fv in fti.variant {
@@ -90,7 +113,7 @@ attributes_from_struct :: proc(
 				delete(out, allocator)
 				return nil, false
 			}
-			out[i] = Attribute_Desc{
+			out[out_idx] = Attribute_Desc{
 				location = loc,
 				buffer   = buffer,
 				size     = i32(fv.count),
@@ -100,6 +123,7 @@ attributes_from_struct :: proc(
 				offset   = off,
 				divisor  = divisor,
 			}
+			out_idx += 1
 			loc += 1
 		case ^runtime.Type_Info_Matrix:
 			if fv.row_count < 2 || fv.row_count > 4 || fv.column_count < 2 || fv.column_count > 4 {
@@ -115,7 +139,7 @@ attributes_from_struct :: proc(
 				delete(out, allocator)
 				return nil, false
 			}
-			out[i] = Attribute_Desc{
+			out[out_idx] = Attribute_Desc{
 				location    = loc,
 				buffer      = buffer,
 				size        = i32(fv.row_count),
@@ -125,6 +149,7 @@ attributes_from_struct :: proc(
 				divisor     = divisor,
 				matrix_cols = i32(fv.column_count),
 			}
+			out_idx += 1
 			loc += i32(fv.column_count)
 		case:
 			dt, is_int, dt_ok := scalar_type_to_attrib(fti)
@@ -132,7 +157,7 @@ attributes_from_struct :: proc(
 				delete(out, allocator)
 				return nil, false
 			}
-			out[i] = Attribute_Desc{
+			out[out_idx] = Attribute_Desc{
 				location = loc,
 				buffer   = buffer,
 				size     = 1,
@@ -142,6 +167,7 @@ attributes_from_struct :: proc(
 				offset   = off,
 				divisor  = divisor,
 			}
+			out_idx += 1
 			loc += 1
 		}
 	}
@@ -153,7 +179,7 @@ bind_vao_cached :: proc(ctx: ^Context, gl_id: u32) {
 	if ctx.current_vao != gl_id {
 		ctx.backend.bind_vao(&ctx.backend, gl_id)
 		ctx.current_vao = gl_id
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 }
 

@@ -292,7 +292,7 @@ run_render2d_native :: proc(opts: Native_Options) -> int {
 		passed, gl_err := r2d.engine_run_smoke_verification(eng)
 		gl.Finish()
 		fmt.printf(
-			"OREGL_RENDER2D_NATIVE_SMOKE passed=%v gl_err=%d res=%dx%d sprites=%d lights=%d impulses=%d pools=%d passes=%d draws=%d\n",
+			"OREGL_RENDER2D_NATIVE_SMOKE passed=%v gl_err=%d res=%dx%d sprites=%d lights=%d impulses=%d pools=%d passes=%d frame_draws=%d total_draws=%d\n",
 			passed,
 			gl_err,
 			eng.screen_w,
@@ -302,6 +302,7 @@ run_render2d_native :: proc(opts: Native_Options) -> int {
 			eng.state.last_impulses,
 			eng.state.last_pools,
 			eng.state.last_pass_count,
+			ctx.stats.frame_draw_calls,
 			ctx.stats.draw_calls,
 		)
 		if !passed || gl_err != 0 {

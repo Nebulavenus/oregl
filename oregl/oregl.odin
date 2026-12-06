@@ -809,6 +809,18 @@ resize :: proc(ctx: ^Context, width, height: i32) {
 	}
 }
 
+@(private="package")
+record_draw_call :: proc(ctx: ^Context) {
+	ctx.stats.draw_calls += 1
+	ctx.stats.frame_draw_calls += 1
+}
+
+@(private="package")
+record_state_change :: proc(ctx: ^Context) {
+	ctx.stats.state_changes += 1
+	ctx.stats.frame_state_changes += 1
+}
+
 begin_frame :: proc(ctx: ^Context, dt: f64) {
 	if ctx == nil {
 		return
@@ -825,6 +837,10 @@ begin_frame :: proc(ctx: ^Context, dt: f64) {
 			break
 		}
 	}
+	ctx.stats.last_frame_draw_calls = ctx.stats.frame_draw_calls
+	ctx.stats.last_frame_state_changes = ctx.stats.frame_state_changes
+	ctx.stats.frame_draw_calls = 0
+	ctx.stats.frame_state_changes = 0
 	ctx.tick += 1
 	ctx.time += dt
 	if ctx.backend.kind == .WebGL2 && !ctx.context_lost {

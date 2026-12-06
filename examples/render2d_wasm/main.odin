@@ -335,7 +335,7 @@ get_stat :: proc "contextless" (stat_id: i32) -> i32 {
 	case 2:  return i32(st.last_impulses)
 	case 3:  return i32(st.last_pools)
 	case 4:  return i32(st.last_pass_count)
-	case 5:  return i32(g_ctx.stats.draw_calls)
+	case 5:  return i32(g_ctx.stats.frame_draw_calls)
 	case 6:  return i32(oregl.get_error(g_ctx))
 	case 7:  return st.world.is_top_down ? 1 : 0
 	case 8:  return st.darkwood.door_open ? 1 : 0

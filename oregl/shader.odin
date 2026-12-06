@@ -1020,6 +1020,6 @@ use_program_cached :: proc(ctx: ^Context, gl_id: u32) {
 	if ctx.current_program != gl_id {
 		ctx.backend.use_program(&ctx.backend, gl_id)
 		ctx.current_program = gl_id
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 }

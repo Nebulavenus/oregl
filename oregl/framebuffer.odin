@@ -37,6 +37,7 @@ Framebuffer_Desc :: struct {
 	color_formats:    []Texture_Format,
 	color_filter:     Filter_Mode,
 	color_wrap:       Wrap_Mode,
+	color_mipmap:     bool,
 	colors:           []Framebuffer_Attachment,
 	depth:            bool,
 	stencil:          bool,
@@ -106,6 +107,32 @@ validate_renderbuffer_params :: proc(ctx: ^Context, fmt: Texture_Format, w, h, s
 		}
 	}
 	return true
+}
+
+format_is_color_renderable :: proc(ctx: ^Context, fmt: Texture_Format) -> bool {
+	if ctx == nil {
+		return false
+	}
+	info := texture_format_info(fmt)
+	if info.is_compressed || info.is_depth || info.is_stencil {
+		return false
+	}
+	if info.is_float {
+		if fmt == .RGBA16F {
+			return ctx.limits.color_buffer_half_float || ctx.limits.color_buffer_float
+		}
+		return ctx.limits.color_buffer_float
+	}
+	return true
+}
+
+choose_color_format :: proc(ctx: ^Context, candidates: ..Texture_Format) -> (Texture_Format, bool) {
+	for fmt in candidates {
+		if format_is_color_renderable(ctx, fmt) {
+			return fmt, true
+		}
+	}
+	return .RGBA8, false
 }
 
 @(private="package")
@@ -398,6 +425,10 @@ build_framebuffer_resource :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Fr
 		report_misuse(ctx, .Framebuffer, "framebuffer depth_texture cannot be combined with multisampling")
 		return {}, false
 	}
+	if desc.color_mipmap && desc.samples > 0 {
+		report_misuse(ctx, .Framebuffer, "framebuffer color_mipmap cannot be combined with multisampling")
+		return {}, false
+	}
 	if desc.depth_texture && !desc.depth && desc.stencil {
 		report_misuse(ctx, .Framebuffer, "Stencil8 cannot be created as a depth texture")
 		return {}, false
@@ -614,15 +645,33 @@ build_framebuffer_resource :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Fr
 				res.color_rbs[i] = rb_h
 				res.color_owned[i] = true
 			} else {
+				if desc.color_mipmap && texture_format_info(cfmt).is_integer {
+					report_misuse(ctx, .Framebuffer, "framebuffer color_mipmap cannot be used with integer color formats")
+					failed = true
+					break
+				}
+				min_f := desc.color_filter
+				mag_f := desc.color_filter
+				if desc.color_mipmap {
+					if min_f == .Linear {
+						min_f = .Linear_Mipmap_Linear
+					} else if min_f == .Nearest {
+						min_f = .Nearest_Mipmap_Nearest
+					}
+					if mag_f != .Nearest && mag_f != .Linear {
+						mag_f = (mag_f == .Linear_Mipmap_Nearest || mag_f == .Linear_Mipmap_Linear) ? .Linear : .Nearest
+					}
+				}
 				tex_h, tok := texture_create(ctx, Texture_Desc{
 					target     = .Tex_2D,
 					format     = cfmt,
 					width      = w,
 					height     = h,
-					min_filter = desc.color_filter,
-					mag_filter = desc.color_filter,
+					min_filter = min_f,
+					mag_filter = mag_f,
 					wrap_s     = desc.color_wrap,
 					wrap_t     = desc.color_wrap,
+					mipmap     = desc.color_mipmap,
 				})
 				if !tok {
 					failed = true
@@ -884,6 +933,19 @@ framebuffer_color_texture :: proc(ctx: ^Context, fb: Framebuffer_Handle, index: 
 		return {}
 	}
 	return res.color_textures[index]
+}
+
+framebuffer_generate_mipmaps :: proc(ctx: ^Context, fb: Framebuffer_Handle, attachment: int = 0) -> bool {
+	res, ok := pool_get(&ctx.framebuffers, Handle(fb))
+	if !ok {
+		report_misuse(ctx, .Framebuffer, "framebuffer_generate_mipmaps called with invalid framebuffer handle")
+		return false
+	}
+	if attachment < 0 || attachment >= res.color_count || res.color_textures[attachment].id == 0 {
+		report_misuse(ctx, .Framebuffer, "framebuffer_generate_mipmaps color attachment has no texture")
+		return false
+	}
+	return texture_generate_mipmaps(ctx, res.color_textures[attachment])
 }
 
 framebuffer_depth_texture :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> Texture_Handle {

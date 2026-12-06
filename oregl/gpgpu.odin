@@ -1080,7 +1080,7 @@ tf_ping_pong_step :: proc(
 	bind_vao_cached(ctx, ctx.empty_vao)
 
 	tf.current = write_side
-	ctx.stats.draw_calls += 1
+	record_draw_call(ctx)
 	return true
 }
 

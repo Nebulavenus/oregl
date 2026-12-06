@@ -489,7 +489,6 @@
 
             let lastTime = performance.now();
             let fpsAccum = 0, fpsFrames = 0, uiTimer = 0;
-            let lastTotalDraws = ex.get_stat(5);
 
             function frame(now) {
                 if (syncCanvasSize() && ex.resize_canvas) {
@@ -509,11 +508,8 @@
                 if (uiTimer >= 0.25) {
                     const avgDt = fpsAccum / Math.max(fpsFrames, 1);
                     const fps = avgDt > 0.0001 ? 1.0 / avgDt : 60.0;
-                    const totalDraws = ex.get_stat(5);
-                    const drawsPerFrame = Math.round((totalDraws - lastTotalDraws) / Math.max(fpsFrames, 1));
-                    lastTotalDraws = totalDraws;
                     document.getElementById("statFps").textContent = `${fps.toFixed(0)} FPS (${(avgDt * 1000).toFixed(1)} ms)`;
-                    document.getElementById("statPasses").textContent = `${ex.get_stat(4)} passes / ${drawsPerFrame} draws`;
+                    document.getElementById("statPasses").textContent = `${ex.get_stat(4)} passes / ${ex.get_stat(5)} draws`;
                     document.getElementById("statBatches").textContent = `${ex.get_stat(0)}sp ${ex.get_stat(1)}lt ${ex.get_stat(2)}imp ${ex.get_stat(3)}pl`;
                     fpsAccum = 0;
                     fpsFrames = 0;

@@ -42,10 +42,44 @@ blend_alpha :: proc() -> Blend_State {
 	}
 }
 
+blend_state :: proc(
+	enable:    bool = true,
+	src_rgb:   Blend_Factor = .One,
+	dst_rgb:   Blend_Factor = .Zero,
+	src_alpha: Blend_Factor = .One,
+	dst_alpha: Blend_Factor = .Zero,
+	eq_rgb:    Blend_Equation = .Add,
+	eq_alpha:  Blend_Equation = .Add,
+	color:     [4]f32 = {},
+) -> Blend_State {
+	return Blend_State{
+		enable    = enable,
+		src_rgb   = src_rgb,
+		dst_rgb   = dst_rgb,
+		src_alpha = src_alpha,
+		dst_alpha = dst_alpha,
+		eq_rgb    = eq_rgb,
+		eq_alpha  = eq_alpha,
+		color     = color,
+	}
+}
+
 blend_additive :: proc() -> Blend_State {
 	return Blend_State{
 		enable    = true,
 		src_rgb   = .Src_Alpha,
+		dst_rgb   = .One,
+		src_alpha = .One,
+		dst_alpha = .One,
+		eq_rgb    = .Add,
+		eq_alpha  = .Add,
+	}
+}
+
+blend_additive_one :: proc() -> Blend_State {
+	return Blend_State{
+		enable    = true,
+		src_rgb   = .One,
 		dst_rgb   = .One,
 		src_alpha = .One,
 		dst_alpha = .One,
@@ -362,7 +396,7 @@ set_cap :: proc(ctx: ^Context, cap: GL_Enum, enable: bool) {
 	} else {
 		ctx.backend.disable(&ctx.backend, cap)
 	}
-	ctx.stats.state_changes += 1
+	record_state_change(ctx)
 }
 
 @(private="package")
@@ -464,14 +498,14 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 			return false
 		}
 		cur.framebuffer = s.framebuffer
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 
 	if cur.viewport.x != s.viewport.x || cur.viewport.y != s.viewport.y ||
 	   cur.viewport.w != s.viewport.w || cur.viewport.h != s.viewport.h {
 		b.viewport(b, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h)
 		cur.viewport = s.viewport
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 
 	if cur.depth != s.depth {
@@ -480,15 +514,15 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.depth.mask != s.depth.mask {
 			b.depth_mask(b, s.depth.mask)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.depth.func != s.depth.func {
 			b.depth_func(b, compare_to_gl(s.depth.func))
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.depth.range_near != s.depth.range_near || cur.depth.range_far != s.depth.range_far {
 			b.depth_range(b, s.depth.range_near, s.depth.range_far)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.depth = s.depth
 	}
@@ -506,15 +540,15 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 				blend_factor_to_gl(s.blend.src_alpha),
 				blend_factor_to_gl(s.blend.dst_alpha),
 			)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.blend.eq_rgb != s.blend.eq_rgb || cur.blend.eq_alpha != s.blend.eq_alpha {
 			b.blend_equation_separate(b, blend_eq_to_gl(s.blend.eq_rgb), blend_eq_to_gl(s.blend.eq_alpha))
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.blend.color != s.blend.color {
 			b.blend_color(b, s.blend.color[0], s.blend.color[1], s.blend.color[2], s.blend.color[3])
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.blend = s.blend
 	}
@@ -525,27 +559,27 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.stencil.mask_front != s.stencil.mask_front {
 			b.stencil_mask_separate(b, GL_FRONT, s.stencil.mask_front)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.stencil.mask_back != s.stencil.mask_back {
 			b.stencil_mask_separate(b, GL_BACK, s.stencil.mask_back)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.stencil.func_front != s.stencil.func_front {
 			b.stencil_func_separate(b, GL_FRONT, compare_to_gl(s.stencil.func_front.cmp), s.stencil.func_front.ref, s.stencil.func_front.mask)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.stencil.func_back != s.stencil.func_back {
 			b.stencil_func_separate(b, GL_BACK, compare_to_gl(s.stencil.func_back.cmp), s.stencil.func_back.ref, s.stencil.func_back.mask)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.stencil.op_front != s.stencil.op_front {
 			b.stencil_op_separate(b, GL_FRONT, stencil_op_to_gl(s.stencil.op_front.fail), stencil_op_to_gl(s.stencil.op_front.zfail), stencil_op_to_gl(s.stencil.op_front.zpass))
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		if cur.stencil.op_back != s.stencil.op_back {
 			b.stencil_op_separate(b, GL_BACK, stencil_op_to_gl(s.stencil.op_back.fail), stencil_op_to_gl(s.stencil.op_back.zfail), stencil_op_to_gl(s.stencil.op_back.zpass))
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.stencil = s.stencil
 	}
@@ -556,7 +590,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.cull.face != s.cull.face {
 			b.cull_face(b, cull_face_to_gl(s.cull.face))
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.cull = s.cull
 	}
@@ -564,7 +598,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 	if cur.front_face != s.front_face {
 		b.front_face(b, front_face_to_gl(s.front_face))
 		cur.front_face = s.front_face
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 
 	if cur.polygon_offset != s.polygon_offset {
@@ -573,7 +607,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.polygon_offset.factor != s.polygon_offset.factor || cur.polygon_offset.units != s.polygon_offset.units {
 			b.polygon_offset(b, s.polygon_offset.factor, s.polygon_offset.units)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.polygon_offset = s.polygon_offset
 	}
@@ -581,7 +615,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 	if cur.color_mask != s.color_mask {
 		b.color_mask(b, s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
 		cur.color_mask = s.color_mask
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 
 	if cur.dither != s.dither {
@@ -592,7 +626,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 	if cur.line_width != s.line_width {
 		b.line_width(b, s.line_width)
 		cur.line_width = s.line_width
-		ctx.stats.state_changes += 1
+		record_state_change(ctx)
 	}
 
 	if cur.sample != s.sample {
@@ -604,7 +638,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.sample.coverage_value != s.sample.coverage_value || cur.sample.coverage_invert != s.sample.coverage_invert {
 			b.sample_coverage(b, s.sample.coverage_value, s.sample.coverage_invert)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.sample = s.sample
 	}
@@ -615,7 +649,7 @@ sync_pipeline_state :: proc(ctx: ^Context, desired_in: Pipeline_State) -> bool {
 		}
 		if cur.scissor.box != s.scissor.box {
 			b.scissor(b, s.scissor.box.x, s.scissor.box.y, s.scissor.box.w, s.scissor.box.h)
-			ctx.stats.state_changes += 1
+			record_state_change(ctx)
 		}
 		cur.scissor = s.scissor
 	}

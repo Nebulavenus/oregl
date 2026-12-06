@@ -1576,7 +1576,7 @@ issue_resolved_draw :: proc(
 		}
 	}
 
-	ctx.stats.draw_calls += 1
+	record_draw_call(ctx)
 	return true
 }
 

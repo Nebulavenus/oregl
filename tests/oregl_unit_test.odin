@@ -2600,3 +2600,126 @@ test_api_qol_wave2_mock :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, ms.double_delete_count, 0)
 }
+
+@(test)
+test_render2d_retrospective_additions_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend = .Mock,
+		width   = 64,
+		height  = 64,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+	oregl.set_validation_mode(ctx, .Strict)
+
+	b_def := oregl.blend_state()
+	testing.expect(t, b_def.enable && b_def.src_rgb == .One && b_def.dst_rgb == .Zero && b_def.eq_rgb == .Add && b_def.eq_alpha == .Add)
+	b_add1 := oregl.blend_additive_one()
+	testing.expect(t, b_add1.enable && b_add1.src_rgb == .One && b_add1.dst_rgb == .One && b_add1.src_alpha == .One && b_add1.dst_alpha == .One && b_add1.eq_rgb == .Add)
+
+	Test_Kind :: enum u32 { A, B }
+	Test_Flag :: enum u32 { F0, F1 }
+	Test_Flags :: bit_set[Test_Flag; u32]
+	Test_Inst :: struct {
+		pos:   [2]f32,
+		flags: Test_Flags,
+		kind:  Test_Kind,
+		_pad0: u32 `oregl:"skip"`,
+		_pad1: u32 `oregl:"-"`,
+	}
+	Test_All_Skip :: struct {
+		_p: u32 `oregl:"skip"`,
+	}
+
+	vbuf, vb_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Array, usage = .Dynamic_Draw, size = 128})
+	testing.expect(t, vb_ok)
+	defer oregl.buffer_destroy(ctx, vbuf)
+
+	attrs, aok := oregl.attributes_from_struct(Test_Inst, vbuf, 0, 1, 0, ctx.allocator)
+	testing.expect(t, aok)
+	defer delete(attrs, ctx.allocator)
+	testing.expect_value(t, len(attrs), 3)
+	testing.expect(t, attrs[0].location == 0 && attrs[0].type == .F32 && !attrs[0].integer && attrs[0].size == 2 && attrs[0].divisor == 1)
+	testing.expect(t, attrs[1].location == 1 && attrs[1].type == .U32 && attrs[1].integer && attrs[1].size == 1 && attrs[1].offset == offset_of(Test_Inst, flags))
+	testing.expect(t, attrs[2].location == 2 && attrs[2].type == .U32 && attrs[2].integer && attrs[2].size == 1 && attrs[2].offset == offset_of(Test_Inst, kind))
+
+	_, skip_ok := oregl.attributes_from_struct(Test_All_Skip, vbuf, 0, 0, 0, ctx.allocator)
+	testing.expect(t, !skip_ok)
+
+	mip_fb, mip_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 32,
+		height       = 32,
+		color_format = .RGBA8,
+		color_filter = .Linear,
+		color_wrap   = .Clamp_To_Edge,
+		color_mipmap = true,
+	})
+	testing.expect(t, mip_ok)
+	defer oregl.framebuffer_destroy(ctx, mip_fb)
+	testing.expect(t, oregl.framebuffer_generate_mipmaps(ctx, mip_fb))
+	testing.expect(t, !oregl.framebuffer_generate_mipmaps(ctx, mip_fb, 1))
+	testing.expect(t, !oregl.framebuffer_generate_mipmaps(ctx, {}))
+
+	_, bad_int_mip := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8UI,
+		color_mipmap = true,
+	})
+	testing.expect(t, !bad_int_mip)
+
+	_, bad_msaa_mip := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+		samples      = 4,
+		color_mipmap = true,
+	})
+	testing.expect(t, !bad_msaa_mip)
+
+	ctx.limits.color_buffer_float = true
+	ctx.limits.color_buffer_half_float = true
+	testing.expect(t, oregl.format_is_color_renderable(ctx, .RG16F))
+	testing.expect(t, !oregl.format_is_color_renderable(ctx, .Depth24))
+	f0, f0_ok := oregl.choose_color_format(ctx, .RG16F, .RGBA16F, .RGBA8)
+	testing.expect(t, f0_ok && f0 == .RG16F)
+
+	ctx.limits.color_buffer_float = false
+	ctx.limits.color_buffer_half_float = true
+	testing.expect(t, !oregl.format_is_color_renderable(ctx, .RG16F))
+	testing.expect(t, oregl.format_is_color_renderable(ctx, .RGBA16F))
+	f1, f1_ok := oregl.choose_color_format(ctx, .RG16F, .RGBA16F, .RGBA8)
+	testing.expect(t, f1_ok && f1 == .RGBA16F)
+
+	ctx.limits.color_buffer_half_float = false
+	f2, f2_ok := oregl.choose_color_format(ctx, .RG16F, .RGBA16F, .RGBA8)
+	testing.expect(t, f2_ok && f2 == .RGBA8)
+	_, f3_ok := oregl.choose_color_format(ctx, .RG16F, .RGBA16F)
+	testing.expect(t, !f3_ok)
+
+	cmd, cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		state = oregl.State_Overrides{blend = oregl.blend_additive_one()},
+	})
+	testing.expect(t, cmd_ok)
+	defer oregl.command_destroy(ctx, cmd)
+
+	oregl.begin_frame(ctx, 0.016)
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(0))
+	testing.expect(t, oregl.draw(ctx, cmd))
+	testing.expect(t, oregl.draw(ctx, cmd))
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(2))
+	testing.expect(t, ctx.stats.frame_state_changes > 0)
+	f1_states := ctx.stats.frame_state_changes
+
+	oregl.begin_frame(ctx, 0.016)
+	testing.expect_value(t, ctx.stats.last_frame_draw_calls, u64(2))
+	testing.expect_value(t, ctx.stats.last_frame_state_changes, f1_states)
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(0))
+	testing.expect_value(t, ctx.stats.frame_state_changes, u64(0))
+	testing.expect(t, oregl.draw(ctx, cmd))
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(1))
+	testing.expect_value(t, ctx.stats.draw_calls, u64(3))
+}

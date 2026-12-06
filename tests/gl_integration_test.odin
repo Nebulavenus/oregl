@@ -1883,6 +1883,40 @@ void main() { o_color = v_col * u_scale; }
 	testing.expect(t, oregl.compute_pass_reload_shader(ctx, w2_cp, "#version 300 es\nprecision highp float;\nuniform vec4 u_c;\nout vec4 o;\nvoid main() { o = u_c * 0.5; }\n"))
 	testing.expect(t, oregl.compute_pass_present(ctx, w2_cp, w2_cu[:]))
 
+	oregl.begin_frame(ctx, 1.0 / 60.0)
+	r2d_mip_fb, r2d_mip_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = 16,
+		height       = 16,
+		color_format = .RGBA8,
+		color_filter = .Linear,
+		color_wrap   = .Clamp_To_Edge,
+		color_mipmap = true,
+		label        = "r2d_retro_mip",
+	})
+	testing.expect(t, r2d_mip_ok)
+	defer oregl.framebuffer_destroy(ctx, r2d_mip_fb)
+
+	r2d_add_cp, r2d_add_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() { o = vec4(0.3, 0.2, 0.1, 0.0); }\n",
+		blend = oregl.blend_additive_one(),
+	})
+	testing.expect(t, r2d_add_ok)
+	defer oregl.compute_pass_destroy(ctx, &r2d_add_cp)
+
+	oregl.clear_color_attachment_f32(ctx, r2d_mip_fb, 0, {0.1, 0.1, 0.1, 1.0})
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, r2d_add_cp, r2d_mip_fb))
+	testing.expect(t, oregl.compute_pass_dispatch(ctx, r2d_add_cp, r2d_mip_fb))
+	testing.expect(t, oregl.framebuffer_generate_mipmaps(ctx, r2d_mip_fb))
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(2))
+
+	r2d_px: [4]u8
+	testing.expect(t, oregl.read_pixels_slice(ctx, oregl.Read_Options{x = 4, y = 4, width = 1, height = 1, framebuffer = r2d_mip_fb, format = .RGBA8}, r2d_px[:]))
+	testing.expect(t, r2d_px[0] > 165 && r2d_px[0] < 192 && r2d_px[1] > 115 && r2d_px[1] < 140 && r2d_px[2] > 65 && r2d_px[2] < 90)
+
+	oregl.begin_frame(ctx, 1.0 / 60.0)
+	testing.expect_value(t, ctx.stats.last_frame_draw_calls, u64(2))
+	testing.expect_value(t, ctx.stats.frame_draw_calls, u64(0))
+
 	oregl.pop_debug_group(ctx)
 	oregl.pop_debug_group(ctx)
 	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan_qol"), oregl.GL_NO_ERROR)
