@@ -3,9 +3,9 @@
 `oregl` provides a desktop-first, zero-overhead shader authoring workflow that works identically for single-binary **WebGL2 (`js_wasm32`)** and **Desktop OpenGL 3.3 Core** builds:
 
 1. **Author shaders as real `.vert`, `.frag`, and `.glsl` files** for full editor syntax highlighting, LSP completion/navigation, and inline diagnostics.
-2. **Validate early at build time** (`.\build.ps1 shaders` / `.\build.ps1 check`) using Vulkan SDK's **`glslangValidator`** across WebGL2 ES 3.00, Desktop GL 3.30 Core, `#include` resolution, and vertex+fragment stage linking.
-3. **Embed at compile time with Odin `#load`** so WASM and release builds ship with zero runtime file I/O.
-4. **Live hot-reload on file save** on desktop via `oregl.Shader_Watcher` (compiles to a zero-cost no-op stub on `js_wasm32`).
+2. **Generate type-safe Odin bindings (`tools/shdc` / `.\build.ps1 shdc`)** directly from GLSL (Sokol-style single source of truth): `#load` constants, `shdc_register_includes`/`shdc_unregister_includes`, exact `#align(16)` `std140` Odin UBO structs with compile-time `#assert(size_of/offset_of)`, `ATTR_*` / `UB_*` constants, typed `<Program>_Uniforms` + zero-alloc `<program>_bindings` builders, and `shdc_watch_*` helpers.
+3. **Validate early at build time** (`.\build.ps1 shaders` / `.\build.ps1 check`) using `oregl_shdc -check` + Vulkan SDK's **`glslangValidator`** across WebGL2 ES 3.00, Desktop GL 3.30 Core, `#include` resolution, and vertex+fragment stage linking.
+4. **Live hot-reload on file save** on desktop via `oregl.Shader_Watcher` (with reload event callbacks, directory/batch helpers, and zero-cost no-op stubs on `js_wasm32`).
 
 ---
 
@@ -36,7 +36,33 @@ precision highp float;
 
 ---
 
-## 2. Build-Time Validation (`glslangValidator`)
+## 2. Sokol-Style Shader Reflection Codegen (`tools/shdc`)
+
+`tools/shdc` (`build/oregl_shdc.exe`) parses every `*.glsl`, `*.vert`, `*.frag`, and `shaders.json` in a shader directory and emits a single `shaders_gen.odin` file so GLSL stays the single source of truth:
+
+```powershell
+# Regenerate shaders_gen.odin for all examples/**/shaders directories:
+.\build.ps1 shdc
+
+# Regenerate + validate all shaders with glslangValidator:
+.\build.ps1 shaders
+
+# Verify generated files are up to date (also run automatically by .\build.ps1 check):
+.\build.ps1 shdc -check
+
+# Target a single custom shader directory:
+.\build.ps1 shdc -dir path/to/shaders -out path/to/shaders_gen.odin -pkg my_pkg -oregl ../../oregl
+```
+
+What `shaders_gen.odin` generates:
+- **`SHDC_SHADER_DIR`, `SHDC_INC_*`, `SHDC_VERT_*`, `SHDC_FRAG_*`**: `#load` shader source constants (no hand-maintained `shaders.odin`).
+- **`shdc_register_includes(ctx)` / `shdc_unregister_includes(ctx)`**: one-call include registration for all `*.glsl` files in the directory.
+- **Exact `std140` Odin UBO structs (`<Block>_UBO` + `UB_<BLOCK>`) and nested structs (`<Struct>_Std140`)**: resolves `#include`s, `#define`s, and `const int` array sizes, inserts explicit `_padN` fields for GLSL `std140` alignment gaps/tail padding, enforces `#align(16)`, rejects conflicting block definitions across shaders, and emits compile-time `#assert(size_of(...))` and `#assert(offset_of(...))` checks.
+- **Per-program reflection**: `ATTR_<PROG>_<NAME>` vertex attribute location constants, typed `<Prog>_Uniforms` structs + zero-allocation `<prog>_bindings(u)` returning `[N]oregl.Uniform_Binding`, and `shdc_watch_<prog>(...)` helpers for `shader_watcher_watch_batch`.
+
+---
+
+## 3. Build-Time Validation (`glslangValidator`)
 
 ### Why `glslangValidator` Instead of `glslc`?
 Both tools ship with the Vulkan SDK (`%VULKAN_SDK%\Bin\`). `glslc --target-env=opengl` always compiles to SPIR-V, which rejects WebGL2 `#version 300 es` shaders (requiring `#version 310 es`+, explicit `layout(binding=...)` on every UBO/sampler, and `layout(location=...)` on every input/output/uniform). **`glslangValidator`** natively validates WebGL2 `#version 300 es`, Desktop `#version 330 core`, `#include` via `-I`, and vertex+fragment stage linking via `-l` without SPIR-V restrictions.
@@ -73,30 +99,32 @@ Place an optional `shaders.json` inside any `shaders/` folder to validate multi-
 
 ---
 
-## 3. Dual `#load` + Live `Shader_Watcher` Hot-Reload
+## 4. Dual `#load` + Live `Shader_Watcher` Hot-Reload
 
-Embed shaders at compile time with `#load` and attach `oregl.Shader_Watcher` so editing and saving any `.vert`, `.frag`, or `.glsl` file on desktop reloads the running GPU program automatically (while compiling to a zero-overhead no-op on `js_wasm32`):
+Use the generated `shaders_gen.odin` constants and attach `oregl.Shader_Watcher` so editing and saving any `.vert`, `.frag`, or `.glsl` file on desktop reloads the running GPU program automatically (while compiling to a zero-overhead no-op on `js_wasm32`):
 
 ```odin
-MAT_INC   :: #load("shaders/gothic_materials.glsl", string)
-MESH_VERT :: #load("shaders/gbuffer_inst.vert", string)
-MESH_FRAG :: #load("shaders/gbuffer.frag", string)
-
-// Init:
-oregl.shader_register_include(ctx, "gothic_materials.glsl", MAT_INC)
-cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{vert = MESH_VERT, frag = MESH_FRAG, vao = mesh_vao})
+shdc_register_includes(ctx)
+cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
+	vert = SHDC_VERT_GBUFFER_INST,
+	frag = SHDC_FRAG_GBUFFER,
+	vao  = mesh_vao,
+})
 
 watcher := oregl.shader_watcher_init(ctx, poll_interval_s = 0.25)
-oregl.shader_watcher_set_base_dir(&watcher, "examples/gothic_rt/shaders")
-oregl.shader_watcher_watch_include(&watcher, "gothic_materials.glsl", "gothic_materials.glsl")
-oregl.shader_watcher_watch_command(&watcher, cmd, "gbuffer_inst.vert", "gbuffer.frag")
-// Also available: shader_watcher_watch_compute_pass(&watcher, pass, path), shader_watcher_watch_scatter_pass(&watcher, sp, vert_path, frag_path), and shader_watcher_watch_tf(&watcher, &tf, path)
+oregl.shader_watcher_set_base_dir(&watcher, SHDC_SHADER_DIR)
+oregl.shader_watcher_set_callback(&watcher, on_shader_reload)
+_ = oregl.shader_watcher_watch_includes_dir(&watcher)
+_ = oregl.shader_watcher_watch_batch(&watcher, {
+	shdc_watch_gbuffer_inst(cmd),
+})
 
 // Each frame:
 reloaded, failed := oregl.shader_watcher_poll(&watcher, f64(dt))
 
 // Cleanup:
 oregl.shader_watcher_destroy(&watcher)
+shdc_unregister_includes(ctx)
 ```
 
 - When a watched `.glsl` include changes on disk, `shader_watcher_poll` re-registers it and automatically calls `shader_reload_all_using_includes` plus `tf_ping_pong_reload_shader` on any watched `TF_Ping_Pong` referencing `#include`.
@@ -105,7 +133,7 @@ oregl.shader_watcher_destroy(&watcher)
 
 ---
 
-## 4. Editor Highlighting, LSP & Diagnostics Setup
+## 5. Editor Highlighting, LSP & Diagnostics Setup
 
 ### Installing `glsl_analyzer` (Optional Full GLSL LSP)
 `glslangValidator` (from the Vulkan SDK) provides exact Khronos syntax/type/link checking; [`glsl_analyzer`](https://github.com/nolanderc/glsl_analyzer) adds fast LSP autocomplete, hover docs, signature help, and `#include` go-to-definition across all editors below.

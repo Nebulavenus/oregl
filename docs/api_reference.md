@@ -210,12 +210,6 @@ shader_reload_all_programs       :: proc(ctx: ^Context) -> (reloaded: int, faile
 prepare_shader_source            :: proc(src: string, backend_kind: Backend_Kind, allocator: runtime.Allocator, defines: []Shader_Define = nil) -> string
 default_pipeline_state           :: proc(width, height: i32) -> Pipeline_State
 
-// Debug-Time std140 UBO Layout & GPU Member-Offset Verification (oregl/ubo_layout.odin)
-ubo_verify_std140_struct       :: proc($T: typeid, allocator := context.allocator) -> UBO_Layout_Report
-command_verify_ubo_layout      :: proc(ctx: ^Context, handle: Command_Handle, block_name: string, $T: typeid, allocator := context.allocator) -> UBO_Layout_Report
-compute_pass_verify_ubo_layout :: proc(ctx: ^Context, pass: Compute_Pass, block_name: string, $T: typeid, allocator := context.allocator) -> UBO_Layout_Report
-ubo_layout_report_destroy      :: proc(report: ^UBO_Layout_Report)
-
 // Live Disk Shader Hot-Reload Watcher (oregl/shader_watch.odin [!js] / oregl/shader_watch_js.odin [js no-op])
 shader_watcher_init               :: proc(ctx: ^Context, poll_interval_s: f64 = 0.25) -> Shader_Watcher
 shader_watcher_destroy            :: proc(w: ^Shader_Watcher)

@@ -234,13 +234,6 @@ Pass_Timings :: struct {
 	physics_ms:    f32,
 }
 
-Camera_UBO :: struct #align(16) {
-	view_proj:     matrix[4, 4]f32,
-	unjittered_vp: matrix[4, 4]f32,
-	prev_vp:       matrix[4, 4]f32,
-	cam_pos:       [4]f32,
-}
-
 RNG :: struct {
 	state: u32,
 }

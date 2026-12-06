@@ -602,7 +602,8 @@ scene1_init :: proc(sc: ^Showcase) -> bool {
 	}
 
 	sc.s1.pass_light, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag = S1_LIGHT_FRAG,
+		frag  = S1_LIGHT_FRAG,
+		label = "s1_light",
 	})
 	return ok
 }

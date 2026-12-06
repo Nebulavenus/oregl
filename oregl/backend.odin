@@ -2,15 +2,6 @@ package oregl
 
 import "base:runtime"
 
-Active_UBO_Member :: struct {
-	name:          string,
-	offset:        i32,
-	gl_type:       GL_Enum,
-	size:          i32,
-	array_stride:  i32,
-	matrix_stride: i32,
-}
-
 GL_Backend :: struct {
 	kind: Backend_Kind,
 	data: rawptr,
@@ -159,7 +150,6 @@ GL_Backend :: struct {
 	get_program_active_uniform_count: proc(b: ^GL_Backend, prog: u32) -> i32,
 	get_active_uniform:               proc(b: ^GL_Backend, prog: u32, index: u32, name_buf: []byte) -> (name: string, gl_type: GL_Enum, size: i32, ok: bool),
 	get_active_ubo_size:              proc(b: ^GL_Backend, prog: u32, block_index: u32) -> i32,
-	get_active_ubo_members:           proc(b: ^GL_Backend, prog: u32, block_index: u32, allocator: runtime.Allocator) -> ([]Active_UBO_Member, bool),
 
 	uniform_1f:  proc(b: ^GL_Backend, loc: i32, v0: f32),
 	uniform_2f:  proc(b: ^GL_Backend, loc: i32, v0, v1: f32),

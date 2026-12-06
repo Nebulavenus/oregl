@@ -1,6 +1,6 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "sync-odin-js", "debug", "release", "clean")]
+    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "shdc", "sync-odin-js", "debug", "release", "clean")]
     [string]$Action = "build",
 
     [ValidateSet("default", "gothic", "showcase", "render2d")]
@@ -144,6 +144,49 @@ function Invoke-WasmServe {
     python -m http.server $Port --directory $WebDir
 }
 
+function Invoke-Shdc {
+    param(
+        [switch]$Check,
+        [string[]]$ShdcArgs = @()
+    )
+
+    if (-not (Test-Path "tools/shdc")) {
+        return
+    }
+    Ensure-BuildDir
+    $shdcExe = "$BuildDir/oregl_shdc.exe"
+    $needsBuild = -not (Test-Path $shdcExe)
+    if (-not $needsBuild) {
+        $exeTime = (Get-Item $shdcExe).LastWriteTimeUtc
+        $newer = Get-ChildItem -Path "tools/shdc" -Filter "*.odin" | Where-Object { $_.LastWriteTimeUtc -gt $exeTime }
+        if ($newer) {
+            $needsBuild = $true
+        }
+    }
+    if ($needsBuild) {
+        Write-Host "Building tools/shdc -> $shdcExe..." -ForegroundColor Cyan
+        $buildArgs = @("build", "tools/shdc", "-out:$shdcExe") + $linkerArgs
+        odin @buildArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to build tools/shdc"
+        }
+    }
+    $runArgs = @()
+    if ($ShdcArgs.Count -gt 0) {
+        $runArgs += $ShdcArgs
+    } else {
+        $runArgs += "-all"
+    }
+    if ($Check) {
+        $runArgs += "-check"
+    }
+    Write-Host "Running oregl_shdc $($runArgs -join ' ')..." -ForegroundColor Cyan
+    & $shdcExe @runArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "oregl_shdc failed with exit code $LASTEXITCODE"
+    }
+}
+
 function Invoke-ValidateShaders {
     if (Test-Path "scripts/validate_shaders.ps1") {
         Write-Host "Validating GLSL shaders (glslangValidator)..." -ForegroundColor Cyan
@@ -153,6 +196,13 @@ function Invoke-ValidateShaders {
 }
 
 function Invoke-CheckAll {
+    if (Test-Path "tools/shdc") {
+        Write-Host "Checking tools/shdc..." -ForegroundColor Cyan
+        odin check tools/shdc @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: tools/shdc" }
+    }
+
+    Invoke-Shdc -Check
     Invoke-ValidateShaders
 
     Write-Host "Checking oregl (native)..." -ForegroundColor Cyan
@@ -263,7 +313,11 @@ switch ($Action) {
         Invoke-CheckAll
     }
     "shaders" {
+        Invoke-Shdc
         Invoke-ValidateShaders
+    }
+    "shdc" {
+        Invoke-Shdc -ShdcArgs $ExtraArgs
     }
     "sync-odin-js" {
         Write-Host "Syncing & verifying odin.js patch against upstream Odin..." -ForegroundColor Cyan
@@ -278,6 +332,13 @@ switch ($Action) {
         odin test tests -all-packages @ExtraArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Tests failed with exit code $LASTEXITCODE"
+        }
+        if (Test-Path "tools/shdc") {
+            Write-Host "Testing tools/shdc..." -ForegroundColor Cyan
+            odin test tools/shdc @ExtraArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "tools/shdc tests failed with exit code $LASTEXITCODE"
+            }
         }
     }
     "build" {

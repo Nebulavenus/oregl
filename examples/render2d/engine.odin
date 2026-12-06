@@ -329,39 +329,39 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	eng.impulse_ubo, ok = oregl.buffer_create(ctx, oregl.Buffer_Desc{
 		target = .Uniform,
 		usage  = .Dynamic_Draw,
-		size   = MAX_IMPULSES * size_of(Fluid_Impulse),
+		size   = size_of(FluidImpulsesBlock_UBO),
 		label  = "r2d_impulses_ubo",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
-	if !oregl.shader_register_include(ctx, "render2d_common.glsl", GLSL_COMMON) {
+	if !shdc_register_includes(ctx) {
 		engine_destroy(eng)
 		return nil, false
 	}
 
 	eng.fluid_vel_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_FLUID_VELOCITY,
-		ubos  = {{block_name = "FluidImpulsesBlock", buffer = eng.impulse_ubo}},
+		frag  = SHDC_FRAG_FLUID_VELOCITY,
+		ubos  = {{block_name = UB_FLUID_IMPULSES_BLOCK, buffer = eng.impulse_ubo}},
 		label = "r2d_fluid_vel",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.fluid_project_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_FLUID_PROJECT,
+		frag  = SHDC_FRAG_FLUID_PROJECT,
 		label = "r2d_fluid_project",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.fluid_den_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_FLUID_DENSITY,
-		ubos  = {{block_name = "FluidImpulsesBlock", buffer = eng.impulse_ubo}},
+		frag  = SHDC_FRAG_FLUID_DENSITY,
+		ubos  = {{block_name = UB_FLUID_IMPULSES_BLOCK, buffer = eng.impulse_ubo}},
 		label = "r2d_fluid_den",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.sprite_mrt_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_SPRITE_MRT,
-		frag  = FRAG_SPRITE_MRT,
+		vert  = SHDC_VERT_SPRITE_MRT,
+		frag  = SHDC_FRAG_SPRITE_MRT,
 		vao   = eng.sprite_vao,
 		count = 6,
 		uniforms = {
@@ -379,8 +379,8 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.water_mask_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_WATER_MASK,
-		frag  = FRAG_WATER_MASK,
+		vert  = SHDC_VERT_WATER_MASK,
+		frag  = SHDC_FRAG_WATER_MASK,
 		vao   = eng.water_mask_vao,
 		count = 6,
 		state = oregl.State_Overrides{
@@ -396,43 +396,43 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.shadow_prep_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_SHADOW_PREP,
+		frag  = SHDC_FRAG_SHADOW_PREP,
 		label = "r2d_shadow_prep",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.jfa_seed_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_JFA_SEED,
+		frag  = SHDC_FRAG_JFA_SEED,
 		label = "r2d_jfa_seed",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.jfa_step_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_JFA_STEP,
+		frag  = SHDC_FRAG_JFA_STEP,
 		label = "r2d_jfa_step",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.jfa_sdf_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_JFA_SDF,
+		frag  = SHDC_FRAG_JFA_SDF,
 		label = "r2d_jfa_sdf",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.rc_scene_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_RC_SCENE,
+		frag  = SHDC_FRAG_RC_SCENE,
 		label = "r2d_rc_scene",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.rc_cascade_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_RC_CASCADE,
+		frag  = SHDC_FRAG_RC_CASCADE,
 		label = "r2d_rc_cascade",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.rc_resolve_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_RC_RESOLVE,
+		frag  = SHDC_FRAG_RC_RESOLVE,
 		label = "r2d_rc_resolve",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
@@ -441,8 +441,8 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	occluder_tex := oregl.framebuffer_color_texture(ctx, eng.scene_mrt_fbo, 3)
 
 	eng.light_quad_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_LIGHT_QUAD,
-		frag  = FRAG_LIGHT_QUAD,
+		vert  = SHDC_VERT_LIGHT_QUAD,
+		frag  = SHDC_FRAG_LIGHT_QUAD,
 		vao   = eng.light_vao,
 		count = 6,
 		uniforms = {
@@ -461,20 +461,20 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.lighting_resolve_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_LIGHTING_RESOLVE,
+		frag  = SHDC_FRAG_LIGHTING_RESOLVE,
 		label = "r2d_lighting_resolve",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.composite_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_COMPOSITE,
+		frag  = SHDC_FRAG_COMPOSITE,
 		label = "r2d_composite",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.water_pool_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_WATER_POOL,
-		frag  = FRAG_WATER_POOL,
+		vert  = SHDC_VERT_WATER_POOL,
+		frag  = SHDC_FRAG_WATER_POOL,
 		vao   = eng.water_pool_vao,
 		count = 6,
 		uniforms = {
@@ -493,58 +493,55 @@ engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.bloom_extract_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_BLOOM_EXTRACT,
+		frag  = SHDC_FRAG_BLOOM_EXTRACT,
 		label = "r2d_bloom_extract",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.bloom_blur_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_BLOOM_BLUR,
+		frag  = SHDC_FRAG_BLOOM_BLUR,
 		label = "r2d_bloom_blur",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.bloom_combine_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_BLOOM_COMBINE,
+		frag  = SHDC_FRAG_BLOOM_COMBINE,
 		label = "r2d_bloom_combine",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.present_crt_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = FRAG_PRESENT_CRT,
+		frag  = SHDC_FRAG_PRESENT_CRT,
 		label = "r2d_present_crt",
 	})
 	if !ok { engine_destroy(eng); return nil, false }
 
 	eng.watcher = oregl.shader_watcher_init(ctx, 0.25)
-	oregl.shader_watcher_set_base_dir(&eng.watcher, "examples/render2d/shaders")
+	oregl.shader_watcher_set_base_dir(&eng.watcher, SHDC_SHADER_DIR)
 	oregl.shader_watcher_set_callback(&eng.watcher, render2d_on_shader_reload)
 	_ = oregl.shader_watcher_watch_includes_dir(&eng.watcher)
 	_ = oregl.shader_watcher_watch_batch(&eng.watcher, {
-		{compute_pass = eng.fluid_vel_pass, frag_path = "fluid_velocity.frag"},
-		{compute_pass = eng.fluid_project_pass, frag_path = "fluid_project.frag"},
-		{compute_pass = eng.fluid_den_pass, frag_path = "fluid_density.frag"},
-		{command = eng.sprite_mrt_cmd, vert_path = "sprite_mrt.vert", frag_path = "sprite_mrt.frag"},
-		{command = eng.water_mask_cmd, vert_path = "water_mask.vert", frag_path = "water_mask.frag"},
-		{compute_pass = eng.shadow_prep_pass, frag_path = "shadow_prep.frag"},
-		{compute_pass = eng.jfa_seed_pass, frag_path = "jfa_seed.frag"},
-		{compute_pass = eng.jfa_step_pass, frag_path = "jfa_step.frag"},
-		{compute_pass = eng.jfa_sdf_pass, frag_path = "jfa_sdf.frag"},
-		{compute_pass = eng.rc_scene_pass, frag_path = "rc_scene.frag"},
-		{compute_pass = eng.rc_cascade_pass, frag_path = "rc_cascade.frag"},
-		{compute_pass = eng.rc_resolve_pass, frag_path = "rc_resolve.frag"},
-		{command = eng.light_quad_cmd, vert_path = "light_quad.vert", frag_path = "light_quad.frag"},
-		{compute_pass = eng.lighting_resolve_pass, frag_path = "lighting_resolve.frag"},
-		{compute_pass = eng.composite_pass, frag_path = "composite.frag"},
-		{command = eng.water_pool_cmd, vert_path = "water_pool.vert", frag_path = "water_pool.frag"},
-		{compute_pass = eng.bloom_extract_pass, frag_path = "bloom_extract.frag"},
-		{compute_pass = eng.bloom_blur_pass, frag_path = "bloom_blur.frag"},
-		{compute_pass = eng.bloom_combine_pass, frag_path = "bloom_combine.frag"},
-		{compute_pass = eng.present_crt_pass, frag_path = "present_crt.frag"},
+		shdc_watch_fluid_velocity(eng.fluid_vel_pass),
+		shdc_watch_fluid_project(eng.fluid_project_pass),
+		shdc_watch_fluid_density(eng.fluid_den_pass),
+		shdc_watch_sprite_mrt(eng.sprite_mrt_cmd),
+		shdc_watch_water_mask(eng.water_mask_cmd),
+		shdc_watch_shadow_prep(eng.shadow_prep_pass),
+		shdc_watch_jfa_seed(eng.jfa_seed_pass),
+		shdc_watch_jfa_step(eng.jfa_step_pass),
+		shdc_watch_jfa_sdf(eng.jfa_sdf_pass),
+		shdc_watch_rc_scene(eng.rc_scene_pass),
+		shdc_watch_rc_cascade(eng.rc_cascade_pass),
+		shdc_watch_rc_resolve(eng.rc_resolve_pass),
+		shdc_watch_light_quad(eng.light_quad_cmd),
+		shdc_watch_lighting_resolve(eng.lighting_resolve_pass),
+		shdc_watch_composite(eng.composite_pass),
+		shdc_watch_water_pool(eng.water_pool_cmd),
+		shdc_watch_bloom_extract(eng.bloom_extract_pass),
+		shdc_watch_bloom_blur(eng.bloom_blur_pass),
+		shdc_watch_bloom_combine(eng.bloom_combine_pass),
+		shdc_watch_present_crt(eng.present_crt_pass),
 	})
-
-	ubo_rep := oregl.compute_pass_verify_ubo_layout(ctx, eng.fluid_vel_pass, "FluidImpulsesBlock", Fluid_Impulses_UBO)
-	oregl.ubo_layout_report_destroy(&ubo_rep)
 
 	engine_clear_state_textures(eng)
 	return eng, true
@@ -556,8 +553,8 @@ engine_destroy :: proc(eng: ^Engine) {
 	}
 	ctx := eng.ctx
 	oregl.shader_watcher_destroy(&eng.watcher)
-
 	if ctx != nil {
+		shdc_unregister_includes(ctx)
 		oregl.compute_pass_destroy(ctx, &eng.fluid_vel_pass)
 		oregl.compute_pass_destroy(ctx, &eng.fluid_project_pass)
 		oregl.compute_pass_destroy(ctx, &eng.fluid_den_pass)
@@ -667,11 +664,14 @@ run_jfa_passes :: proc(eng: ^Engine, include_emissive: bool) -> (int, bool) {
 	occluder_tex := oregl.framebuffer_color_texture(ctx, eng.scene_mrt_fbo, 3)
 	inc_i := include_emissive ? i32(1) : i32(0)
 
-	if !oregl.compute_pass_dispatch(ctx, eng.jfa_seed_pass, oregl.ping_pong_write_fbo(&eng.jfa), {
-		{name = "u_include_emissive", value = inc_i},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-		{name = "u_emissive", value = emissive_tex, sampler = eng.nearest_smp},
-	}) {
+	seed_u := jfa_seed_bindings({
+		u_include_emissive = inc_i,
+		u_occluder         = occluder_tex,
+		u_occluder_sampler = eng.nearest_smp,
+		u_emissive         = emissive_tex,
+		u_emissive_sampler = eng.nearest_smp,
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.jfa_seed_pass, oregl.ping_pong_write_fbo(&eng.jfa), seed_u[:]) {
 		return 0, false
 	}
 	oregl.ping_pong_swap(&eng.jfa)
@@ -685,10 +685,13 @@ run_jfa_passes :: proc(eng: ^Engine, include_emissive: bool) -> (int, bool) {
 		}
 	}
 
-	if !oregl.compute_pass_dispatch(ctx, eng.jfa_sdf_pass, eng.sdf_fbo, {
-		{name = "u_jfa", value = oregl.ping_pong_read_texture(ctx, &eng.jfa), sampler = eng.nearest_smp},
-		{name = "u_occluder", value = occluder_tex, sampler = eng.nearest_smp},
-	}) {
+	sdf_u := jfa_sdf_bindings({
+		u_jfa              = oregl.ping_pong_read_texture(ctx, &eng.jfa),
+		u_jfa_sampler      = eng.nearest_smp,
+		u_occluder         = occluder_tex,
+		u_occluder_sampler = eng.nearest_smp,
+	})
+	if !oregl.compute_pass_dispatch(ctx, eng.jfa_sdf_pass, eng.sdf_fbo, sdf_u[:]) {
 		return 0, false
 	}
 

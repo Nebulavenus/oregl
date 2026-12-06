@@ -1,5 +1,6 @@
 package gothic_rt
 
+import "core:fmt"
 import "core:math"
 import "core:time"
 import "../../oregl"
@@ -362,6 +363,13 @@ create_cloth_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oreg
 	return vbo, ebo, vao, true
 }
 
+@(private="file")
+gothic_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) {
+	if !ev.ok {
+		fmt.eprintfln("[gothic_rt] shader reload failed (%v %s %s): %s", ev.kind, ev.label, ev.path, ev.error)
+	}
+}
+
 compute_internal_dims :: proc(canvas_w, canvas_h, target_w: i32) -> (i32, i32) {
 	cw := max(i32(1), canvas_w)
 	ch := max(i32(1), canvas_h)
@@ -437,7 +445,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	eng.cam_ubo, ok = oregl.buffer_create(ctx, oregl.Buffer_Desc{
 		target = .Uniform,
 		usage  = .Dynamic_Draw,
-		size   = size_of(Camera_UBO),
+		size   = size_of(CameraBlock_UBO),
 		label  = "gothic_cam_ubo",
 	})
 	if !ok {
@@ -709,14 +717,13 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
-	if !oregl.shader_register_include(ctx, "gothic_materials.glsl", GLSL_GOTHIC_MATERIALS) ||
-	   !oregl.shader_register_include(ctx, "pcg3d.glsl", GLSL_PCG3D) {
+	if !shdc_register_includes(ctx) {
 		engine_destroy(eng)
 		return nil, false
 	}
 
 	eng.gbuf_scope, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		ubos = {{block_name = "CameraBlock", buffer = eng.cam_ubo}},
+		ubos = {{block_name = UB_CAMERA_BLOCK, buffer = eng.cam_ubo}},
 		state = oregl.State_Overrides{
 			framebuffer = eng.gbuf_fbo,
 			depth       = oregl.depth_state(enable = true, mask = true, func = .Less),
@@ -731,8 +738,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_box_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert    = VERT_GBUFFER_INST,
-		frag    = FRAG_GBUFFER,
+		vert    = SHDC_VERT_GBUFFER_INST,
+		frag    = SHDC_FRAG_GBUFFER,
 		vao     = eng.box_vao,
 		profile = false,
 	})
@@ -742,8 +749,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_sphere_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert    = VERT_GBUFFER_INST,
-		frag    = FRAG_GBUFFER,
+		vert    = SHDC_VERT_GBUFFER_INST,
+		frag    = SHDC_FRAG_GBUFFER,
 		vao     = eng.sphere_vao,
 		profile = false,
 	})
@@ -753,8 +760,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_brazier_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert    = VERT_GBUFFER_INST,
-		frag    = FRAG_GBUFFER,
+		vert    = SHDC_VERT_GBUFFER_INST,
+		frag    = SHDC_FRAG_GBUFFER,
 		vao     = eng.brazier_vao,
 		profile = false,
 	})
@@ -764,8 +771,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.gbuf_cloth_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_GBUFFER_CLOTH,
-		frag  = FRAG_GBUFFER,
+		vert  = SHDC_VERT_GBUFFER_CLOTH,
+		frag  = SHDC_FRAG_GBUFFER,
 		vao   = eng.cloth_vao,
 		state = oregl.State_Overrides{
 			cull = oregl.cull_state(enable = false),
@@ -778,8 +785,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.restir_temp_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_RESTIR_TEMP,
+		vert  = SHDC_VERT_QUAD,
+		frag  = SHDC_FRAG_RESTIR_TEMP,
 		count = 3,
 		uniforms = {
 			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
@@ -798,8 +805,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.restir_spatial_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_RESTIR_SPATIAL,
+		vert  = SHDC_VERT_QUAD,
+		frag  = SHDC_FRAG_RESTIR_SPATIAL,
 		count = 3,
 		uniforms = {
 			{name = "uLightTex", value = eng.light_tex, sampler = eng.nearest_clamp},
@@ -817,8 +824,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.rt_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_RT,
+		vert  = SHDC_VERT_QUAD,
+		frag  = SHDC_FRAG_RT,
 		count = 3,
 		uniforms = {
 			{name = "uStaticTex", value = eng.static_tex, sampler = eng.nearest_clamp},
@@ -852,8 +859,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.accum_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_ACCUM,
+		vert  = SHDC_VERT_QUAD,
+		frag  = SHDC_FRAG_ACCUM,
 		count = 3,
 		state = oregl.State_Overrides{
 			depth = oregl.depth_state(enable = false, mask = false),
@@ -868,10 +875,10 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.spark_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_SPARK,
-		frag  = FRAG_SPARK,
+		vert  = SHDC_VERT_SPARK,
+		frag  = SHDC_FRAG_SPARK,
 		count = 6,
-		ubos  = {{block_name = "CameraBlock", buffer = eng.cam_ubo}},
+		ubos  = {{block_name = UB_CAMERA_BLOCK, buffer = eng.cam_ubo}},
 		state = oregl.State_Overrides{
 			framebuffer = eng.vfx_fbo,
 			depth       = oregl.depth_state(enable = true, mask = false, func = .Less),
@@ -886,8 +893,8 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.display_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert  = VERT_QUAD,
-		frag  = FRAG_DISPLAY,
+		vert  = SHDC_VERT_QUAD,
+		frag  = SHDC_FRAG_DISPLAY,
 		count = 3,
 		state = oregl.State_Overrides{
 			framebuffer = oregl.Framebuffer_Handle{},
@@ -903,19 +910,21 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 	}
 
 	eng.watcher = oregl.shader_watcher_init(ctx, 0.25)
-	oregl.shader_watcher_set_base_dir(&eng.watcher, "examples/gothic_rt/shaders")
-	oregl.shader_watcher_watch_include(&eng.watcher, "gothic_materials.glsl", "gothic_materials.glsl")
-	oregl.shader_watcher_watch_include(&eng.watcher, "pcg3d.glsl", "pcg3d.glsl")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_box_cmd, "gbuffer_inst.vert", "gbuffer.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_sphere_cmd, "gbuffer_inst.vert", "gbuffer.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_brazier_cmd, "gbuffer_inst.vert", "gbuffer.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_cloth_cmd, "gbuffer_cloth.vert", "gbuffer.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.restir_temp_cmd, "quad.vert", "restir_temp.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.restir_spatial_cmd, "quad.vert", "restir_spatial.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.rt_cmd, "quad.vert", "rt.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.accum_cmd, "quad.vert", "accum.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.spark_cmd, "spark.vert", "spark.frag")
-	oregl.shader_watcher_watch_command(&eng.watcher, eng.display_cmd, "quad.vert", "display.frag")
+	oregl.shader_watcher_set_base_dir(&eng.watcher, SHDC_SHADER_DIR)
+	oregl.shader_watcher_set_callback(&eng.watcher, gothic_on_shader_reload)
+	_ = oregl.shader_watcher_watch_includes_dir(&eng.watcher)
+	_ = oregl.shader_watcher_watch_batch(&eng.watcher, {
+		shdc_watch_gbuffer_inst(eng.gbuf_box_cmd),
+		shdc_watch_gbuffer_inst(eng.gbuf_sphere_cmd),
+		shdc_watch_gbuffer_inst(eng.gbuf_brazier_cmd),
+		shdc_watch_gbuffer_cloth(eng.gbuf_cloth_cmd),
+		shdc_watch_restir_temp(eng.restir_temp_cmd),
+		shdc_watch_restir_spatial(eng.restir_spatial_cmd),
+		shdc_watch_rt(eng.rt_cmd),
+		shdc_watch_accum(eng.accum_cmd),
+		shdc_watch_spark(eng.spark_cmd),
+		shdc_watch_display(eng.display_cmd),
+	})
 
 	oregl.set_profiling(ctx, true)
 	return eng, true
@@ -931,8 +940,7 @@ engine_destroy :: proc(eng: ^Engine) {
 	}
 	alloc := ctx.allocator
 	oregl.shader_watcher_destroy(&eng.watcher)
-	oregl.shader_unregister_include(ctx, "gothic_materials.glsl")
-	oregl.shader_unregister_include(ctx, "pcg3d.glsl")
+	shdc_unregister_includes(ctx)
 	oregl.command_destroy(ctx, eng.display_cmd)
 	oregl.command_destroy(ctx, eng.spark_cmd)
 	oregl.command_destroy(ctx, eng.accum_cmd)
@@ -1257,11 +1265,11 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		curr_vp = apply_projection_jitter(unjittered_vp, jitter_ndc[0], jitter_ndc[1])
 	}
 
-	cam_ubo_data := Camera_UBO{
-		view_proj     = curr_vp,
-		unjittered_vp = unjittered_vp,
-		prev_vp       = eng.prev_vp,
-		cam_pos       = {eng.cam.pos[0], eng.cam.pos[1], eng.cam.pos[2], 1.0},
+	cam_ubo_data := CameraBlock_UBO{
+		uViewProj     = curr_vp,
+		uUnjitteredVP = unjittered_vp,
+		uPrevViewProj = eng.prev_vp,
+		uCamPos       = {eng.cam.pos[0], eng.cam.pos[1], eng.cam.pos[2], 1.0},
 	}
 	_ = oregl.buffer_subdata_value(ctx, eng.cam_ubo, &cam_ubo_data)
 
@@ -1469,14 +1477,14 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 			}
 		}
 		if s_buf, s_off, s_ok := oregl.transient_alloc_slice(ctx, &eng.spark_ring, eng.spark_insts[:ns], 16); s_ok {
-			spark_u := [2]oregl.Uniform_Binding{
-				{name = "uCamRight", value = eng.cam.right},
-				{name = "uCamUp", value = eng.cam.up},
-			}
+			spark_u := spark_bindings({
+				uCamRight = eng.cam.right,
+				uCamUp    = eng.cam.up,
+			})
 			spark_attrs := [3]oregl.Attribute_Desc{
-				{location = 0, buffer = eng.spark_q_vbo, size = 2, type = .F32, stride = size_of([2]f32)},
-				{location = 1, buffer = s_buf, size = 4, type = .F32, stride = size_of(Spark_Instance), offset = s_off + offset_of(Spark_Instance, pos_size), divisor = 1},
-				{location = 2, buffer = s_buf, size = 4, type = .F32, stride = size_of(Spark_Instance), offset = s_off + offset_of(Spark_Instance, color_alpha), divisor = 1},
+				{location = ATTR_SPARK_A_QUAD, buffer = eng.spark_q_vbo, size = 2, type = .F32, stride = size_of([2]f32)},
+				{location = ATTR_SPARK_A_INST_POS_SIZE, buffer = s_buf, size = 4, type = .F32, stride = size_of(Spark_Instance), offset = s_off + offset_of(Spark_Instance, pos_size), divisor = 1},
+				{location = ATTR_SPARK_A_INST_COLOR_ALPHA, buffer = s_buf, size = 4, type = .F32, stride = size_of(Spark_Instance), offset = s_off + offset_of(Spark_Instance, color_alpha), divisor = 1},
 			}
 			_ = oregl.draw(ctx, eng.spark_cmd, {
 				attributes = spark_attrs[:],
@@ -1487,18 +1495,22 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		final_hdr_tex = oregl.framebuffer_color_texture(ctx, eng.vfx_fbo, 0)
 	}
 
-	_ = oregl.draw_u(
-		ctx,
-		eng.display_cmd,
-		{name = "uAccumTex", value = final_hdr_tex, sampler = eng.nearest_clamp},
-		{name = "uHistLenTex", value = hist_len_out_tex, sampler = eng.nearest_clamp},
-		{name = "uGAlbedoEmiss", value = g_albedo_emiss, sampler = eng.nearest_clamp},
-		{name = "uGNormRough", value = g_norm_rough, sampler = eng.nearest_clamp},
-		{name = "uGMotionMeta", value = g_motion_meta, sampler = eng.nearest_clamp},
-		{name = "uRes", value = res_v},
-		{name = "uViewMode", value = i32(eng.settings.view_mode)},
-		{name = "uDither", value = eng.settings.dither ? i32(1) : i32(0)},
-	)
+	disp_u := display_bindings({
+		uAccumTex             = final_hdr_tex,
+		uAccumTex_sampler     = eng.nearest_clamp,
+		uHistLenTex           = hist_len_out_tex,
+		uHistLenTex_sampler   = eng.nearest_clamp,
+		uGAlbedoEmiss         = g_albedo_emiss,
+		uGAlbedoEmiss_sampler = eng.nearest_clamp,
+		uGNormRough           = g_norm_rough,
+		uGNormRough_sampler   = eng.nearest_clamp,
+		uGMotionMeta          = g_motion_meta,
+		uGMotionMeta_sampler  = eng.nearest_clamp,
+		uRes                  = res_v,
+		uViewMode             = i32(eng.settings.view_mode),
+		uDither               = eng.settings.dither ? i32(1) : i32(0),
+	})
+	_ = oregl.draw(ctx, eng.display_cmd, {uniforms = disp_u[:]})
 
 	eng.prev_vp = unjittered_vp
 	eng.prev_cam_pos = eng.cam.pos

@@ -159,10 +159,6 @@ Fluid_Impulse :: struct #align(16) {
 	_pad2:           u32,
 }
 
-Fluid_Impulses_UBO :: struct {
-	u_impulses: [MAX_IMPULSES]Fluid_Impulse,
-}
-
 Water_Pool :: struct #align(16) {
 	rect_uv:   [4]f32,
 	tint_refl: [4]f32,

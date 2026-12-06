@@ -1955,47 +1955,6 @@ void main() { o_color = v_col * u_scale; }
 	oregl.shader_clear_global_defines(ctx)
 	_, _ = oregl.shader_reload_all_programs(ctx)
 
-	Sqol_UBO_Match :: struct {
-		a: [4]f32,
-		b: [3]f32,
-		c: f32,
-		m: matrix[4, 4]f32,
-	}
-	Sqol_UBO_Shift :: struct {
-		a: [4]f32,
-		c: f32,
-		_p0: f32,
-		_p1: f32,
-		_p2: f32,
-		b: [3]f32,
-		_p3: f32,
-		m: matrix[4, 4]f32,
-	}
-	sqol_ubo_frag := "#version 300 es\nprecision highp float;\nlayout(std140) uniform SqolBlock {\n    vec4 a;\n    vec3 b;\n    float c;\n    mat4 m;\n};\nout vec4 o;\nvoid main() { o = (m * a) + vec4(b, c); }\n"
-	sqol_ubo_cp, sqol_ubo_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag  = sqol_ubo_frag,
-		label = "sqol_ubo_pass",
-	})
-	testing.expect(t, sqol_ubo_ok)
-	defer oregl.compute_pass_destroy(ctx, &sqol_ubo_cp)
-
-	ubo_ok_rep := oregl.compute_pass_verify_ubo_layout(ctx, sqol_ubo_cp, "SqolBlock", Sqol_UBO_Match)
-	defer oregl.ubo_layout_report_destroy(&ubo_ok_rep)
-	testing.expect(t, ubo_ok_rep.ok)
-	testing.expect_value(t, ubo_ok_rep.gpu_members_found, 4)
-	testing.expect_value(t, ubo_ok_rep.gpu_block_size, 96)
-
-	ubo_shift_rep := oregl.compute_pass_verify_ubo_layout(ctx, sqol_ubo_cp, "SqolBlock", Sqol_UBO_Shift)
-	defer oregl.ubo_layout_report_destroy(&ubo_shift_rep)
-	testing.expect(t, !ubo_shift_rep.ok)
-	has_sqol_shift := false
-	for iss in ubo_shift_rep.issues {
-		if iss.kind == .GPU_Member_Offset_Mismatch {
-			has_sqol_shift = true
-		}
-	}
-	testing.expect(t, has_sqol_shift)
-
 	oregl.pop_debug_group(ctx)
 	oregl.pop_debug_group(ctx)
 	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan_qol"), oregl.GL_NO_ERROR)

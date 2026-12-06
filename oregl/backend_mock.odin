@@ -49,7 +49,6 @@ Mock_Backend_State :: struct {
 	uniform_name_map:        map[string]i32,
 	ubo_name_map:            map[string]i32,
 	ubo_block_sizes:         map[i32]i32,
-	ubo_block_members:       map[i32][dynamic]Active_UBO_Member,
 	last_ubo_bindings:       map[u32]u32,
 	mock_active_uniforms:    [dynamic]Mock_Active_Uniform,
 	enable_calls:            int,
@@ -191,54 +190,6 @@ mock_set_ubo_block_size :: proc(ctx: ^Context, block_name: string, data_size: i3
 	s.ubo_block_sizes[idx] = data_size
 }
 
-mock_register_ubo_member :: proc(
-	ctx: ^Context,
-	block_name: string,
-	member_name: string,
-	offset: i32,
-	gl_type: GL_Enum = GL_FLOAT,
-	size: i32 = 1,
-	array_stride: i32 = 0,
-	matrix_stride: i32 = 0,
-) {
-	s := mock_state(ctx)
-	if s == nil || len(block_name) == 0 || len(member_name) == 0 {
-		return
-	}
-	idx, found := s.ubo_name_map[block_name]
-	if !found {
-		idx = i32(len(s.ubo_name_map))
-		s.ubo_name_map[strings.clone(block_name, s.allocator)] = idx
-	}
-	list := s.ubo_block_members[idx]
-	if list == nil {
-		list = make([dynamic]Active_UBO_Member, s.allocator)
-	}
-	append(&list, Active_UBO_Member{
-		name          = strings.clone(member_name, s.allocator),
-		offset        = offset,
-		gl_type       = gl_type,
-		size          = max(size, i32(1)),
-		array_stride  = array_stride,
-		matrix_stride = matrix_stride,
-	})
-	s.ubo_block_members[idx] = list
-}
-
-mock_clear_ubo_members :: proc(ctx: ^Context) {
-	s := mock_state(ctx)
-	if s == nil {
-		return
-	}
-	for _, list in s.ubo_block_members {
-		for m in list {
-			delete(m.name, s.allocator)
-		}
-		delete(list)
-	}
-	runtime.clear_map(&s.ubo_block_members)
-}
-
 @(private="package")
 create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> GL_Backend {
 	state := new(Mock_Backend_State, allocator)
@@ -276,7 +227,6 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.uniform_name_map = make(map[string]i32, 32, allocator)
 	state.ubo_name_map = make(map[string]i32, 8, allocator)
 	state.ubo_block_sizes = make(map[i32]i32, 8, allocator)
-	state.ubo_block_members = make(map[i32][dynamic]Active_UBO_Member, 8, allocator)
 	state.last_ubo_bindings = make(map[u32]u32, 8, allocator)
 	state.mock_active_uniforms = make([dynamic]Mock_Active_Uniform, allocator)
 	state.enabled_caps = make(map[GL_Enum]bool, 16, allocator)
@@ -314,13 +264,6 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				}
 				delete(s.ubo_name_map)
 				delete(s.ubo_block_sizes)
-				for _, list in s.ubo_block_members {
-					for m in list {
-						delete(m.name, s.allocator)
-					}
-					delete(list)
-				}
-				delete(s.ubo_block_members)
 				delete(s.last_ubo_bindings)
 				for u in s.mock_active_uniforms {
 					delete(u.name, s.allocator)
@@ -971,25 +914,6 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 				return sz
 			}
 			return 0
-		},
-		get_active_ubo_members = proc(b: ^GL_Backend, prog: u32, block_index: u32, allocator: runtime.Allocator) -> ([]Active_UBO_Member, bool) {
-			s := cast(^Mock_Backend_State)b.data
-			list, found := s.ubo_block_members[i32(block_index)]
-			if !found || len(list) == 0 {
-				return nil, true
-			}
-			out := make([]Active_UBO_Member, len(list), allocator)
-			for m, i in list {
-				out[i] = Active_UBO_Member{
-					name          = strings.clone(m.name, allocator),
-					offset        = m.offset,
-					gl_type       = m.gl_type,
-					size          = m.size,
-					array_stride  = m.array_stride,
-					matrix_stride = m.matrix_stride,
-				}
-			}
-			return out, true
 		},
 
 		uniform_1f = proc(b: ^GL_Backend, loc: i32, v0: f32) {

@@ -56,13 +56,12 @@ step :: proc "contextless" (dt: f64) -> bool {
 	}
 	if !g_probe_started {
 		g_probe_started = true
+		demo_shared.demo_step(&g_demo, f32(dt))
 		if q, ok := oregl.query_create(g_ctx, .Any_Samples_Passed); ok {
 			g_probe_query = q
 			_ = oregl.query_begin(g_ctx, g_probe_query)
-			demo_shared.demo_step(&g_demo, f32(dt))
+			_ = oregl.draw_u(g_ctx, g_demo.display_cmd, {name = "u_field", value = oregl.ping_pong_read_texture(g_ctx, &g_demo.field, 0)})
 			_ = oregl.query_end(g_ctx, g_probe_query)
-		} else {
-			demo_shared.demo_step(&g_demo, f32(dt))
 		}
 		g_probe_fence = oregl.fence_create(g_ctx)
 		return true

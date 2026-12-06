@@ -1,6 +1,8 @@
 package demo_shared
 
+import "core:fmt"
 import "core:math"
+import "core:strings"
 import "../../oregl"
 
 GRID_SIZE      :: 128
@@ -10,19 +12,6 @@ Particle :: struct {
 	pos: [2]f32,
 	vel: [2]f32,
 }
-
-Frame_UBO :: struct #align(16) {
-	time:       f32,
-	aspect:     f32,
-	attractor:  [2]f32,
-}
-
-SIM_FRAG           :: #load("shaders/sim.frag", string)
-DISPLAY_FRAG       :: #load("shaders/display.frag", string)
-PARTICLE_TF_VERT   :: #load("shaders/particle_tf.vert", string)
-PARTICLE_DRAW_VERT :: #load("shaders/particle_draw.vert", string)
-PARTICLE_DRAW_FRAG :: #load("shaders/particle_draw.frag", string)
-TEST_ADD_FRAG      :: #load("shaders/test_add.frag", string)
 
 Demo :: struct {
 	ctx:             ^oregl.Context,
@@ -94,7 +83,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 	}
 
 	d.sim_pass, ok = oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag = SIM_FRAG,
+		frag = SHDC_FRAG_SIM,
 	})
 	if !ok {
 		demo_destroy(&d)
@@ -103,7 +92,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 
 	d.display_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
 		vert      = oregl.GPGPU_FULLSCREEN_VERT,
-		frag      = DISPLAY_FRAG,
+		frag      = SHDC_FRAG_DISPLAY,
 		primitive = .Triangles,
 		count     = 3,
 		state = oregl.State_Overrides{
@@ -132,7 +121,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 		{name = "a_vel", size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, vel)},
 	}
 	d.particles, ok = oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
-		vert           = PARTICLE_TF_VERT,
+		vert           = SHDC_VERT_PARTICLE_TF,
 		varyings       = varyings[:],
 		attributes     = tf_attrs[:],
 		element_count  = PARTICLE_COUNT,
@@ -156,7 +145,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 		return {}, false
 	}
 
-	ubo_init := Frame_UBO{time = 0, aspect = 1.0, attractor = {0, 0}}
+	ubo_init := FrameParams_UBO{u_time = 0, u_aspect = 1.0, u_attractor = {0, 0}}
 	d.frame_ubo, ok = oregl.buffer_create_value(ctx, &ubo_init, .Uniform, .Dynamic_Draw, label = "demo_frame_ubo")
 	if !ok {
 		demo_destroy(&d)
@@ -165,9 +154,9 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 
 	for i in 0 ..< 2 {
 		inst_attrs := [3]oregl.Attribute_Desc{
-			{location = 0, buffer = d.quad_buf, size = 2, type = .F32, stride = size_of([2]f32), offset = 0, divisor = 0},
-			{location = 1, buffer = d.particles.buffers[i], size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, pos), divisor = 1},
-			{location = 2, buffer = d.particles.buffers[i], size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, vel), divisor = 1},
+			{location = ATTR_PARTICLE_DRAW_A_QUAD, buffer = d.quad_buf, size = 2, type = .F32, stride = size_of([2]f32), offset = 0, divisor = 0},
+			{location = ATTR_PARTICLE_DRAW_A_INST_POS, buffer = d.particles.buffers[i], size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, pos), divisor = 1},
+			{location = ATTR_PARTICLE_DRAW_A_INST_VEL, buffer = d.particles.buffers[i], size = 2, type = .F32, stride = size_of(Particle), offset = offset_of(Particle, vel), divisor = 1},
 		}
 		d.particle_vaos[i], ok = oregl.vao_create(ctx, oregl.VAO_Desc{
 			attributes = inst_attrs[:],
@@ -182,7 +171,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 	}
 
 	ubos := [1]oregl.UBO_Binding{
-		{block_name = "FrameParams", buffer = d.frame_ubo},
+		{block_name = UB_FRAME_PARAMS, buffer = d.frame_ubo},
 	}
 	d.particle_scope, ok = oregl.command_create(ctx, oregl.Command_Desc{
 		ubos = ubos[:],
@@ -205,8 +194,9 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 	}
 
 	d.particle_cmd, ok = oregl.command_create(ctx, oregl.Command_Desc{
-		vert = PARTICLE_DRAW_VERT,
-		frag = PARTICLE_DRAW_FRAG,
+		vert  = SHDC_VERT_PARTICLE_DRAW,
+		frag  = SHDC_FRAG_PARTICLE_DRAW,
+		label = "demo_particles",
 	})
 	if !ok {
 		demo_destroy(&d)
@@ -216,25 +206,35 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 	return d, true
 }
 
+@(private="file")
+demo_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) {
+	if !ev.ok {
+		fmt.eprintfln("[demo] shader reload failed (%v %s %s): %s", ev.kind, ev.label, ev.path, ev.error)
+	}
+}
+
 demo_step :: proc(d: ^Demo, dt: f32) {
 	clamped_dt := clamp(dt, 0.001, 0.05)
 	if !d.watcher_ready {
 		d.watcher = oregl.shader_watcher_init(d.ctx, 0.25)
-		oregl.shader_watcher_set_base_dir(&d.watcher, "examples/demo_shared/shaders")
-		oregl.shader_watcher_watch_compute_pass(&d.watcher, d.sim_pass, "sim.frag")
-		oregl.shader_watcher_watch_command(&d.watcher, d.display_cmd, "", "display.frag")
-		oregl.shader_watcher_watch_command(&d.watcher, d.particle_cmd, "particle_draw.vert", "particle_draw.frag")
-		oregl.shader_watcher_watch_tf(&d.watcher, &d.particles, "particle_tf.vert")
+		oregl.shader_watcher_set_base_dir(&d.watcher, SHDC_SHADER_DIR)
+		oregl.shader_watcher_set_callback(&d.watcher, demo_on_shader_reload)
+		_ = oregl.shader_watcher_watch_batch(&d.watcher, {
+			shdc_watch_sim(d.sim_pass),
+			shdc_watch_display(d.display_cmd),
+			shdc_watch_particle_draw(d.particle_cmd),
+			shdc_watch_particle_tf(&d.particles),
+		})
 		d.watcher_ready = true
 	}
 	_, _ = oregl.shader_watcher_poll(&d.watcher, f64(clamped_dt))
 	d.time += clamped_dt
 	oregl.begin_frame(d.ctx, f64(clamped_dt))
 
-	ubo_data := Frame_UBO{
-		time      = d.time,
-		aspect    = f32(d.ctx.width) / f32(max(d.ctx.height, 1)),
-		attractor = {math.cos(d.time * 0.9) * 0.45, math.sin(d.time * 1.3) * 0.45},
+	ubo_data := FrameParams_UBO{
+		u_time      = d.time,
+		u_aspect    = f32(d.ctx.width) / f32(max(d.ctx.height, 1)),
+		u_attractor = {math.cos(d.time * 0.9) * 0.45, math.sin(d.time * 1.3) * 0.45},
 	}
 	oregl.buffer_subdata_value(d.ctx, d.frame_ubo, &ubo_data)
 
@@ -246,11 +246,9 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		oregl.compute_pass_step(d.ctx, d.sim_pass, &d.field, "u_state", sim_uniforms[:])
 	}
 
-	tf_uniforms := [1]oregl.Uniform_Binding{
-		{name = "u_dt", value = clamped_dt},
-	}
+	tf_uniforms := particle_tf_bindings({u_dt = clamped_dt})
 	tf_ubos := [1]oregl.UBO_Binding{
-		{block_name = "FrameParams", buffer = d.frame_ubo},
+		{block_name = UB_FRAME_PARAMS, buffer = d.frame_ubo},
 	}
 	oregl.tf_ping_pong_step(d.ctx, &d.particles, tf_uniforms[:], tf_ubos[:])
 
@@ -258,7 +256,8 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		color = [4]f32{0.02, 0.03, 0.06, 1.0},
 	})
 
-	oregl.draw_u(d.ctx, d.display_cmd, {name = "u_field", value = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)})
+	disp_u := display_bindings({u_field = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)})
+	oregl.draw(d.ctx, d.display_cmd, {uniforms = disp_u[:]})
 
 	if oregl.scope_begin(d.ctx, d.particle_scope) {
 		defer oregl.scope_end(d.ctx)
@@ -310,7 +309,7 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 	oregl.ping_pong_upload_slice(ctx, &pp, init_data[:])
 
 	add_pass, ok2 := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
-		frag = TEST_ADD_FRAG,
+		frag = SHDC_FRAG_TEST_ADD,
 	})
 	if !ok2 {
 		return false, 0, u32(oregl.get_error(ctx))
@@ -533,11 +532,55 @@ void main() {
 		}
 	}
 
+	shader_qol_ok := false
+	{
+		qol_err_ok := false
+		if oregl.shader_register_include(ctx, "demo_qol_err.glsl", "vec4 qol_fn() {\n    float v = 1.0;\n    return demo_bad_ident;\n}\n") {
+			defer oregl.shader_unregister_include(ctx, "demo_qol_err.glsl")
+			bad_frag := "#version 300 es\nprecision highp float;\n#include \"demo_qol_err.glsl\"\nout vec4 o;\nvoid main() { o = qol_fn(); }\n"
+			_, fail_ok := oregl.command_create(ctx, oregl.Command_Desc{
+				vert  = oregl.GPGPU_FULLSCREEN_VERT,
+				frag  = bad_frag,
+				count = 3,
+				label = "demo_qol_err",
+			})
+			qol_err_ok = !fail_ok &&
+				strings.contains(ctx.last_error, "[demo_qol_err]") &&
+				strings.contains(ctx.last_error, "demo_qol_err.glsl:3") &&
+				strings.contains(ctx.last_error, "demo_bad_ident")
+		}
+
+		qol_gd_ok := false
+		if qfb, qfbok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 2, height = 2, color_format = .RGBA8}); qfbok {
+			defer oregl.framebuffer_destroy(ctx, qfb)
+			gd_frag := "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n#ifdef DEMO_QOL_BLUE\n    o = vec4(0.0, 0.0, 1.0, 1.0);\n#else\n    o = vec4(1.0, 0.0, 0.0, 1.0);\n#endif\n}\n"
+			if gcp, gcpok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = gd_frag, label = "demo_qol_gd"}); gcpok {
+				defer oregl.compute_pass_destroy(ctx, &gcp)
+				p0, p1: [4]u8
+				if oregl.compute_pass_dispatch(ctx, gcp, qfb) &&
+				   oregl.read_pixels_slice(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = qfb, format = .RGBA8}, p0[:]) {
+					if oregl.shader_set_global_define(ctx, "DEMO_QOL_BLUE", "1") {
+						r_cnt, f_cnt := oregl.shader_reload_all_programs(ctx)
+						if r_cnt >= 1 && f_cnt == 0 &&
+						   oregl.compute_pass_dispatch(ctx, gcp, qfb) &&
+						   oregl.read_pixels_slice(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = qfb, format = .RGBA8}, p1[:]) {
+							qol_gd_ok = p0[0] > 240 && p0[2] < 15 && p1[2] > 240 && p1[0] < 15
+						}
+						_ = oregl.shader_unset_global_define(ctx, "DEMO_QOL_BLUE")
+						_, _ = oregl.shader_reload_all_programs(ctx)
+					}
+				}
+			}
+		}
+
+		shader_qol_ok = qol_err_ok && qol_gd_ok
+	}
+
 	gl_err = u32(oregl.get_error(ctx))
 	reduced_sum = sum_vec[0]
 	expected_r := f32(16) * (1.0 + 4.0 * 0.5)
 	expected_g := f32(16) * (2.0 + 4.0 * 1.0)
 	ok_r := abs(sum_vec[0] - expected_r) < 0.01
 	ok_g := abs(sum_vec[1] - expected_g) < 0.01
-	return ok4 && pbo_ok && unpack_ok && query_ok && sync_ok && sampler_ok && ext_feat_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
+	return ok4 && pbo_ok && unpack_ok && query_ok && sync_ok && sampler_ok && ext_feat_ok && shader_qol_ok && ok_r && ok_g && gl_err == 0, reduced_sum, gl_err
 }
