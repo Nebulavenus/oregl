@@ -13,7 +13,7 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 | **Stateless Pipeline** | Full WebGL2 pipeline state diffing (`Pipeline_State`), `Maybe(T)` `State_Overrides`, composable `scope_begin`/`scope_end`/`scope_call`, invariant-hoisted `draw_batch`, hardware instancing, matrix attributes, and `Transient_Buffer` streaming rings. |
 | **Portable Shaders** | Write canonical GLSL ES 3.00 (`#version 300 es`) once — `oregl` automatically adapts it to `#version 330 core` on Desktop GL, deduplicates programs, supports `#define` variants, and binds an internal VAO for attribute-less `gl_VertexID` draws. |
 | **Textures & FBOs** | 2D, Cube, 2D-Array, 3D, compressed (`ETC2`/`BC1`/`BC3`/`ASTC`), integer/float/depth formats, hardware `Sampler` objects, LRU texture-unit caching, MRT/MSAA/layered `Framebuffer`s, `Framebuffer_Cube`, and PBO unpack uploads. |
-| **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
+| **GPGPU Toolkit** | `Ping_Pong` (2D / MRT), `Ping_Pong_3D` (layered 3D / 2D-Array), `Compute_Pass`, `Reduction_Pyramid` (`Sum`/`Min`/`Max`/`Avg` incl. NPOT), `Scatter_Pass` (`GL_POINTS` scatter & emulated `.Add`/`.Min`/`.Max` atomics), `Prefix_Scan` (Hillis-Steele parallel inclusive prefix sum), `TF_Ping_Pong` (Interleaved & SOA Transform Feedback), and `Fence_Sync`-backed `Async_Readback` PBO rings. |
 | **Profiling & Recovery** | Per-command CPU + GPU timer profiling (`EXT_disjoint_timer_query_webgl2` / GL 3.3 `TIME_ELAPSED`), hardware occlusion/TF queries, debug FBO feedback-loop detection, and automatic WebGL2 context-loss resource restoration. |
 
 ---
@@ -27,11 +27,15 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Build, Test, and Run Demos
 
 ```powershell
-# Typecheck all 11 native + js_wasm32 packages
+# Typecheck all 14 native + js_wasm32 packages
 .\build.ps1 check
 
 # Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
 .\build.ps1 test
+
+# Full-Library Interactive WebGL2 Showcase (11 scenes + lil-gui + embedded technique guides)
+.\build.ps1 run-wasm -Demo showcase -Port 8080
+.\build.ps1 serve -Demo showcase -Port 8080
 
 # Default demo (Gray-Scott reaction-diffusion GPGPU + Transform Feedback particles)
 .\build.ps1 run-native                      # Native SDL3 + OpenGL 3.3 Core

@@ -3,7 +3,7 @@ param (
     [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "debug", "release", "clean")]
     [string]$Action = "build",
 
-    [ValidateSet("default", "gothic")]
+    [ValidateSet("default", "gothic", "showcase")]
     [string]$Demo = "default",
 
     [int]$Port = 8080,
@@ -26,6 +26,13 @@ if ($Demo -eq "gothic") {
     $WebDir = "$BuildDir/web_gothic"
     $OutExe = "$BuildDir/oregl_gothic.exe"
     $OutWasm = "$WebDir/oregl_gothic.wasm"
+} elseif ($Demo -eq "showcase") {
+    $NativePkg = "examples/native"
+    $WasmPkg = "examples/showcase_wasm"
+    $WasmHtml = "examples/showcase_wasm/index.html"
+    $WebDir = "$BuildDir/web_showcase"
+    $OutExe = "$BuildDir/oregl_demo.exe"
+    $OutWasm = "$WebDir/oregl_showcase.wasm"
 } else {
     $NativePkg = "examples/native"
     $WasmPkg = "examples/wasm"
@@ -82,6 +89,10 @@ function Ensure-WebDir {
     }
     if (Test-Path $WasmHtml) {
         Copy-Item $WasmHtml "$WebDir/index.html" -Force
+    }
+    $lilGui = Join-Path $WasmPkg "lil-gui.umd.min.js"
+    if (Test-Path $lilGui) {
+        Copy-Item $lilGui "$WebDir/lil-gui.umd.min.js" -Force
     }
 }
 
@@ -172,6 +183,22 @@ function Invoke-CheckAll {
         Write-Host "Checking examples/gothic_rt_wasm (js_wasm32)..." -ForegroundColor Cyan
         odin check examples/gothic_rt_wasm -target:js_wasm32 @ExtraArgs
         if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/gothic_rt_wasm (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/showcase") {
+        Write-Host "Checking examples/showcase (native)..." -ForegroundColor Cyan
+        odin check examples/showcase -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/showcase (native)" }
+
+        Write-Host "Checking examples/showcase (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/showcase -target:js_wasm32 -no-entry-point @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/showcase (js_wasm32)" }
+    }
+
+    if (Test-Path "examples/showcase_wasm") {
+        Write-Host "Checking examples/showcase_wasm (js_wasm32)..." -ForegroundColor Cyan
+        odin check examples/showcase_wasm -target:js_wasm32 @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Check failed: examples/showcase_wasm (js_wasm32)" }
     }
 
     if (Test-Path "tests") {

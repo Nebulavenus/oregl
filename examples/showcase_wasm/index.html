@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>oregl — Full-Library Interactive WebGL2 Showcase (Odin + lil-gui)</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #070a12;
+            color: #e2e8f0;
+            font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+        .glass {
+            background: rgba(8, 13, 25, 0.86);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(71, 85, 105, 0.55);
+            border-radius: 12px;
+            box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+        }
+        #topBar {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 30;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            flex-wrap: wrap;
+            max-width: calc(100vw - 320px);
+        }
+        .brand {
+            font-weight: 800;
+            font-size: 13px;
+            letter-spacing: 0.04em;
+            color: #38bdf8;
+        }
+        .nav-btn {
+            cursor: pointer;
+            background: rgba(30, 41, 59, 0.9);
+            color: #e2e8f0;
+            border: 1px solid #334155;
+            border-radius: 7px;
+            padding: 4px 9px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .nav-btn:hover { background: #334155; border-color: #64748b; }
+        .nav-btn.active {
+            background: rgba(56, 189, 248, 0.22);
+            border-color: rgba(56, 189, 248, 0.7);
+            color: #bae6fd;
+        }
+        .pill {
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            padding: 2px 7px;
+            border-radius: 999px;
+            border: 1px solid;
+        }
+        .pill-render { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+        .pill-gpgpu  { background: rgba(168, 85, 247, 0.18); border-color: rgba(192, 132, 252, 0.55); color: #d8b4fe; }
+        .pill-ok     { background: rgba(16, 185, 129, 0.16); border-color: rgba(52, 211, 153, 0.5); color: #6ee7b7; }
+        .pill-err    { background: rgba(239, 68, 68, 0.18); border-color: rgba(248, 113, 113, 0.6); color: #fca5a5; }
+        #sceneCounter {
+            font-size: 12px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+        #guideDrawer {
+            position: fixed;
+            top: 66px;
+            left: 12px;
+            bottom: 14px;
+            width: 390px;
+            max-width: calc(100vw - 24px);
+            z-index: 25;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: transform 0.2s ease, opacity 0.2s ease;
+        }
+        #guideDrawer.collapsed {
+            transform: translateX(-420px);
+            opacity: 0;
+            pointer-events: none;
+        }
+        #guideHeader {
+            padding: 12px 14px;
+            background: rgba(15, 23, 42, 0.9);
+            border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        #guideTitleRow {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        #guideTitle {
+            margin: 0;
+            font-size: 15px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+        #guideSubtitle {
+            font-size: 12px;
+            color: #94a3b8;
+            line-height: 1.4;
+        }
+        #guideBody {
+            padding: 12px 14px 16px 14px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            font-size: 12.5px;
+            line-height: 1.5;
+            color: #cbd5e1;
+            user-select: text;
+            -webkit-user-select: text;
+        }
+        .guide-sec h3 {
+            margin: 0 0 5px 0;
+            font-size: 10.5px;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #38bdf8;
+        }
+        .guide-sec p { margin: 0; }
+        .guide-sec ul {
+            margin: 4px 0 0 0;
+            padding-left: 17px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .api-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            margin-top: 4px;
+        }
+        .api-chip {
+            font-size: 11px;
+            padding: 2px 7px;
+            border-radius: 6px;
+            background: rgba(15, 23, 42, 0.95);
+            border: 1px solid rgba(71, 85, 105, 0.7);
+            color: #fde68a;
+        }
+        .pipeline-box {
+            background: rgba(2, 6, 23, 0.75);
+            border: 1px solid rgba(51, 65, 85, 0.7);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 11.5px;
+            color: #a5f3fc;
+            white-space: pre-line;
+            line-height: 1.45;
+        }
+        #hintBar {
+            position: fixed;
+            bottom: 12px;
+            right: 12px;
+            z-index: 20;
+            padding: 6px 11px;
+            font-size: 11px;
+            color: #94a3b8;
+            pointer-events: none;
+        }
+        .lil-gui.root {
+            --width: 286px;
+            --background-color: rgba(9, 14, 26, 0.90);
+            --title-background-color: rgba(15, 23, 42, 0.95);
+            --widget-color: #1e293b;
+            --hover-color: #334155;
+            --focus-color: #475569;
+            --number-color: #38bdf8;
+            --string-color: #34d399;
+            position: fixed !important;
+            top: 12px !important;
+            right: 12px !important;
+            max-height: calc(100vh - 54px);
+            z-index: 35 !important;
+            border: 1px solid rgba(71, 85, 105, 0.55);
+            border-radius: 10px;
+            overflow-y: auto;
+            backdrop-filter: blur(10px);
+        }
+        #errorOverlay {
+            position: fixed;
+            inset: 0;
+            z-index: 60;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(2, 6, 23, 0.88);
+            padding: 20px;
+        }
+        #errorOverlay.visible { display: flex; }
+    </style>
+</head>
+<body>
+    <canvas id="glCanvas"></canvas>
+
+    <div id="topBar" class="glass">
+        <span class="brand mono">OREGL SHOWCASE</span>
+        <button id="btnPrev" class="nav-btn" title="Previous Scene (Left Arrow)">&lsaquo; Prev</button>
+        <span id="sceneCounter" class="mono">1 / 11</span>
+        <button id="btnNext" class="nav-btn" title="Next Scene (Right Arrow)">Next &rsaquo;</button>
+        <button id="btnGuide" class="nav-btn active" title="Toggle Technique Guide (G)">Guide</button>
+        <span id="badgeCat" class="pill pill-render mono">Rendering</span>
+        <span id="badgeStatus" class="pill pill-ok mono">Booting...</span>
+    </div>
+
+    <aside id="guideDrawer" class="glass">
+        <div id="guideHeader">
+            <div id="guideTitleRow">
+                <h2 id="guideTitle">Loading...</h2>
+                <span id="guideTag" class="pill pill-render mono">Scene 1</span>
+            </div>
+            <div id="guideSubtitle"></div>
+        </div>
+        <div id="guideBody">
+            <div class="guide-sec">
+                <h3>What It Is &amp; Why It Exists</h3>
+                <p id="guideWhat"></p>
+            </div>
+            <div class="guide-sec">
+                <h3>Real-World Uses</h3>
+                <ul id="guideUses"></ul>
+            </div>
+            <div class="guide-sec">
+                <h3>oregl APIs Demonstrated</h3>
+                <div id="guideApis" class="api-chips mono"></div>
+            </div>
+            <div class="guide-sec">
+                <h3>Under the Hood Pipeline</h3>
+                <div id="guidePipeline" class="pipeline-box mono"></div>
+            </div>
+            <div class="guide-sec">
+                <h3>Try in lil-gui</h3>
+                <ul id="guideTry"></ul>
+            </div>
+        </div>
+    </aside>
+
+    <div id="hintBar" class="glass mono">
+        Drag: Orbit / Paint &bull; Scroll: Zoom &bull; &larr;/&rarr;: Scene &bull; Space: Pause &bull; G: Guide
+    </div>
+
+    <div id="errorOverlay">
+        <div class="glass" style="max-width: 480px; padding: 20px; border-color: #ef4444;">
+            <h2 style="margin: 0 0 8px 0; color: #f87171; font-size: 16px;">oregl WebGL2 Showcase Error</h2>
+            <p id="errorMsg" style="margin: 0; font-size: 13px; color: #cbd5e1;"></p>
+        </div>
+    </div>
+
+    <script src="odin.js"></script>
+    <script src="lil-gui.umd.min.js"></script>
+    <script>
+    const SCENES = [
+        {
+            id: 0,
+            name: "01. Instanced PBR, Scopes & Sort",
+            category: "Rendering",
+            interaction: "orbit",
+            subtitle: "Hardware instancing, Transient_Buffer ring streaming, state scopes, UBOs, draw_batch, Shader_Define permutations, and transparent sorting.",
+            what: "Demonstrates oregl's stateless declarative command model. Instead of manually tracking GL state, you declare pipeline state on commands and scopes; oregl diffs only what changed. Up to 4,096 crystals stream per-frame instance attributes through Transient_Buffer without allocating GPU memory every frame.",
+            uses: [
+                "Foliage, crowds, cityscapes, bullet hells, and instanced voxel worlds.",
+                "Sharing camera/frame UBOs across passes cleanly via scope_begin / scope_end.",
+                "Depth-sorted translucent VFX (glass, smoke, holograms) using a lightweight frame-local render queue."
+            ],
+            apis: ["command_create", "Shader_Define", "scope_begin/end", "draw_scoped", "UBO_Binding", "Transient_Buffer", "draw_batch", "Attribute_Desc.matrix_cols"],
+            pipeline: "1. Update CameraUBO once per frame.\n2. Stream N instances into Transient_Buffer (optional back-to-front sort).\n3. scope_begin binds CameraUBO + shared depth/blend defaults.\n4. Draw grid floor + draw_batch(4 corner beacons) + 1 instanced draw call.",
+            tryIt: [
+                "Enable Transparent, then toggle Sort Back-to-Front off/on to see classic alpha-sorting artifacts vanish.",
+                "Crank Instances up to 4096 while watching Draw Calls stay constant (only 6 draws!).",
+                "Switch Shading to Wireframe Overlay to see Shader_Define program permutations + Polygon_Offset."
+            ],
+            readbackLabel: "Mode"
+        },
+        {
+            id: 1,
+            name: "02. MRT Deferred & Post-Process",
+            category: "Rendering",
+            interaction: "orbit",
+            subtitle: "3-attachment G-Buffer (RGBA8 + 2x RGBA16F + Depth24), fullscreen Compute_Pass lighting, ACES tonemapping, and framebuffer_invalidate.",
+            what: "Deferred shading separates geometry rasterization from lighting evaluation. Pass 1 writes surface properties (Albedo+Metallic, World Normal+Roughness, World Position+Emissive, Depth) into a Multiple Render Target (MRT) framebuffer in one pass. Pass 2 evaluates all point lights in screen space in O(Pixels * Lights) instead of O(Meshes * Lights).",
+            uses: [
+                "Modern 3D engines with dozens/hundreds of dynamic point & spot lights.",
+                "Screen-space effects (SSAO, SSR, decals, fog) that need normals and depth.",
+                "Tile-based mobile GPUs using framebuffer_invalidate to avoid writing transient depth back to RAM."
+            ],
+            apis: ["Framebuffer_Desc.color_formats", "framebuffer_color_texture", "framebuffer_depth_texture", "framebuffer_resize", "framebuffer_invalidate", "Compute_Pass", "draw_batch"],
+            pipeline: "1. Geometry Pass -> 3 color attachments (RT0..RT2) + Depth24 texture.\n2. Deferred Lighting Pass -> fullscreen triangle reads RT0..RT2 + Depth.\n3. ACES filmic tonemapping + gamma output.\n4. framebuffer_invalidate(depth) hints tile GPUs to discard depth.",
+            tryIt: [
+                "Switch View Mode to G-Buffer 2x2 Split to inspect Albedo, Normals, Depth, and Final Lit simultaneously.",
+                "Increase Light Count from 1 to 8 — notice Draw Calls never increase!"
+            ],
+            readbackLabel: "G-Buffer"
+        },
+        {
+            id: 2,
+            name: "03. PCF Shadow Map & Samplers",
+            category: "Rendering",
+            interaction: "orbit",
+            subtitle: "Depth-only shadow FBO, decoupled Sampler_Handle with hardware PCF compare_mode, Tex_2D_Array material atlas, and live anisotropy/LOD.",
+            what: "Decoupled Sampler_Handle objects let you sample the exact same Depth24 shadow texture in two incompatible ways simultaneously: as a hardware 2x2 PCF sampler2DShadow (compare_mode = true, Linear) AND as a raw sampler2D (compare_mode = false, Nearest) for the corner PiP preview. Surface materials live in a single Tex_2D_Array with mipmaps and live anisotropic filtering.",
+            uses: [
+                "Directional sun shadows & Cascaded Shadow Maps (CSM) in outdoor 3D scenes.",
+                "Pseudo-bindless material arrays via Tex_2D_Array without texture-unit thrashing.",
+                "Crisp oblique floor/road textures using hardware anisotropic filtering and LOD clamping."
+            ],
+            apis: ["Framebuffer_Desc.no_color", "Sampler_Desc.compare_mode", "Uniform_Binding.sampler", "sampler_update", "Texture_Target.Tex_2D_Array", "polygon_offset_state"],
+            pipeline: "1. Shadow Pass -> Depth24 FBO (front-face culled + polygon_offset).\n2. Main Pass -> binds Depth24 with 2 samplers (PCF compare + raw) + Tex_2D_Array.\n3. PiP Pass -> renders raw depth map into bottom-right viewport.",
+            tryIt: [
+                "Compare Hard 1-Tap vs HW PCF 2x2 vs PCF 3x3 to see hardware bilinear shadow filtering.",
+                "Drag Sampler Min LOD up to 4.0 to see hardware mipmap clamping live on the floor.",
+                "Cycle Material Array Layer (Marble, Brick, Metal, Cyber Grid) with zero re-uploads."
+            ],
+            readbackLabel: "Shadow"
+        },
+        {
+            id: 3,
+            name: "04. Cubemap, Stencil Portal & Occ",
+            category: "Rendering",
+            interaction: "orbit",
+            subtitle: "Dynamic 6-face Framebuffer_Cube reflections, two-pass Stencil_State portal into an alternate dimension, and async conservative Occlusion Query.",
+            what: "Combines three advanced fixed-function GPU features: (1) Framebuffer_Cube renders all 6 faces of a live environment map each frame for glossy reflections; (2) Stencil_State masks a floating portal quad to reveal an alternate neon dimension inside while rendering the outer world around it; (3) Query_Handle polls whether an orbiting probe behind the gray monolith passed any pixels — completely asynchronously without stalling WebGL2.",
+            uses: [
+                "Dynamic reflections on vehicles, chrome, water, and PBR light probes.",
+                "Portals, mirrors, X-ray silhouettes, and UI clip masks via Stencil_State.",
+                "Frustum/occlusion culling and lens-flare visibility via conservative occlusion queries."
+            ],
+            apis: ["framebuffer_cube_create", "framebuffer_cube_face", "attrib_locations", "stencil_state", "query_create", "query_is_pending", "query_result_available"],
+            pipeline: "1. Render 6 faces into Framebuffer_Cube (128x128x6).\n2. Draw sky + reflective metallic sphere + orbiting orbs.\n3. Stencil Pass 1: write ref=1 on portal quad (color_mask=false).\n4. Stencil Pass 2: draw cyber dimension where stencil==1, rim where !=1.\n5. Poll previous frame's Occlusion Query; issue new query on probe.",
+            tryIt: [
+                "Watch the Telemetry 'Scene Readback' switch between VISIBLE and OCCLUDED as the probe slides behind the monolith!",
+                "Toggle Occluder Wall off to see the probe stay permanently VISIBLE.",
+                "Orbit around the portal to peek into the alternate dimension from different angles."
+            ],
+            readbackLabel: "Probe Occlusion"
+        },
+        {
+            id: 4,
+            name: "05. Vertex Pulling & Wide Lines",
+            category: "Rendering",
+            interaction: "orbit",
+            subtitle: "Zero-VBO attribute-less drawing (empty_vao), RGBA32F vertex + R32UI index textures, procedural wide wireframes/ribbons, and an R32UI Integer Visibility Buffer.",
+            what: "Programmable Vertex Pulling (PVP) binds ZERO vertex buffers and ZERO element buffers! Instead, mesh positions/normals live in RGBA32F textures and triangle indices live in an R32UI integer texture. The vertex shader pulls vertices using gl_VertexID + texelFetch. This also unlocks Geometry-Shader-free procedural anti-aliased wide lines, ribbons, and an R32UI Integer Visibility Buffer cleared with clear_color_attachment_u32.",
+            uses: [
+                "AZDO-lite mega-batching of heterogeneous meshes without VAO layout switches.",
+                "CAD / architectural anti-aliased wide lines and glowing spline ribbons in WebGL2 (which lacks Geometry Shaders and clamps glLineWidth to 1px).",
+                "Modern deferred Visibility Buffers (writing flat out uint v_tri_id into an R32UI FBO, then shading via texelFetch)."
+            ],
+            apis: ["Command_Desc (attribute-less)", "Texture_Format.RGBA32F", "Texture_Format.R32UI", "clear_color_attachment_u32", "texture_subimage", "UBO_Binding"],
+            pipeline: "1. Pack torus-knot vertices into RGBA32F textures & indices into R32UI texture.\n2. Issue non-indexed draw with zero VBOs (oregl binds internal empty_vao).\n3. Mode 0: texelFetch(u_idx_tex) -> texelFetch(u_pos_tex).\n4. Mode 1/2: screen-space AA quad expansion; Mode 3: R32UI Visibility Buffer + edge-detect shading.",
+            tryIt: [
+                "Switch Mode to Visibility Buffer (R32UI) to see an integer FBO cleared with clear_color_attachment_u32 and shaded via usampler2D!",
+                "Switch Mode to Procedural Wide Wireframe or Neon Ribbon Trail and drag Line Width from 1px to 10px.",
+                "Change Torus P / Q integers to regenerate and stream new vertex textures via texture_subimage."
+            ],
+            readbackLabel: "Topology"
+        },
+        {
+            id: 5,
+            name: "06. 2D Ping-Pong Reaction-Diffusion",
+            category: "GPGPU",
+            interaction: "paint",
+            subtitle: "Gray-Scott PDE simulation via Ping_Pong + Compute_Pass, interactive GPU mouse brush, smooth display Sampler_Handle, and zero-stall reduction_run_gpu + Async_Readback.",
+            what: "WebGL2 and OpenGL 3.3 lack compute shaders, so 2D grid PDEs run via fragment-shader Ping-Pong double-buffering: read from texture A, write next timestep to FBO B, then swap. Multiple substeps run per frame entirely on the GPU. Each frame, reduction_run_gpu hierarchically halves the 256x256 grid down to 1x1 on the GPU and streams that 1x1 texel via Async_Readback (PBO + Fence) with zero pipeline stalls.",
+            uses: [
+                "Eulerian 2D fluid dynamics (Navier-Stokes), cloth, shallow-water waves, and reaction-diffusion.",
+                "Cellular automata, Game of Life, heat/diffusion PDEs, and procedural texture synthesis.",
+                "Zero-stall GPU luminance averaging (auto-exposure) via reduction_run_gpu + Async_Readback."
+            ],
+            apis: ["Ping_Pong", "Compute_Pass", "reduction_run_gpu", "Async_Readback", "Sampler_Handle (Linear)"],
+            pipeline: "1. Substeps (1..16x): Compute_Pass reads pp.read_tex (.Nearest) -> 9-point Laplacian PDE -> writes pp.write_fbo -> swap.\n2. Every frame: reduction_run_gpu halves 256x256 -> 1x1 FBO -> Async_Readback streams sum non-blockingly.\n3. Display Pass: binds optional .Linear Sampler_Handle + color-maps chemical V with bump lighting.",
+            tryIt: [
+                "Click and drag directly on the canvas to paint live chemical seeds into the simulation!",
+                "Toggle Smooth Display (Linear Sampler) to compare raw nearest PDE texels vs bilinear display filtering.",
+                "Try Presets (Coral, Mitosis, Waves, Maze, Solitons) and watch zero-stall GPU Reduction update live."
+            ],
+            readbackLabel: "GPU Reduction"
+        },
+        {
+            id: 6,
+            name: "07. 3D Volumetric Ping-Pong Raymarch",
+            category: "GPGPU",
+            interaction: "orbit",
+            subtitle: "32x32x32 Tex_3D voxel simulation via Ping_Pong_3D + compute_pass_step_3d, rendered with trilinear volumetric raymarching.",
+            what: "Extends fragment GPGPU into 3D volumes! Ping_Pong_3D allocates two 3D textures and attaches each Z-slice via framebufferTextureLayer. compute_pass_step_3d automatically loops layers 0..31 injecting u_layer, advecting swirling 3D plasma through the voxel grid. The display shader raymarches the resulting sampler3D using hardware trilinear filtering.",
+            uses: [
+                "Real-time 3D volumetric smoke, fire, clouds, and fluid nebulae.",
+                "3D signed distance fields (SDF), voxel GI cascades, and volumetric fog froxels.",
+                "Medical/scientific 3D CT/MRI scalar field filtering and slicing."
+            ],
+            apis: ["Ping_Pong_3D", "Texture_Target.Tex_3D", "compute_pass_step_3d", "ping_pong_3d_read_texture", "Compute_Pass"],
+            pipeline: "1. compute_pass_step_3d loops z = 0..31 writing 3D advection + emitters into write_fbo[z], then swaps.\n2. Raymarch Pass casts view rays through [-1,1]^3 cube, sampling sampler3D with Beer-Lambert transmittance.\n3. Optional Slice Inspector displays a raw 2D Z-slice directly.",
+            tryIt: [
+                "Orbit around the 3D nebula with mouse drag + scroll zoom.",
+                "Enable 2D Z-Slice Inspector and scrub Slice Z from 0.0 to 1.0 to see the raw voxel layers.",
+                "Switch Palette (Nebula, Plasma Fire, Toxic Mist) and adjust Swirl & Decay."
+            ],
+            readbackLabel: "Voxel Grid"
+        },
+        {
+            id: 7,
+            name: "08. Transform Feedback GPU Particles",
+            category: "GPGPU",
+            interaction: "attract",
+            subtitle: "Up to 65,536 3D curl-field particles simulated purely in the vertex shader via TF_Ping_Pong (.Separate SOA buffers) with RASTERIZER_DISCARD.",
+            what: "Transform Feedback captures vertex shader outputs directly back into GPU vertex buffers while RASTERIZER_DISCARD skips rasterization and fragment shaders completely. Here TF_Ping_Pong runs in .Separate (Structure-of-Arrays) mode with distinct position and velocity buffers (while Scene 9 uses .Interleaved AOS mode), updating 65,536 particles with zero CPU loop.",
+            uses: [
+                "Massive GPU particle systems (sparks, snow, galaxies, magic trails, rain).",
+                "Boids / flocking agents, GPU skinning bake, and vertex-buffer stream transforms.",
+                "Any Lagrangian (particle-based) simulation where data lives naturally in vertex structs."
+            ],
+            apis: ["TF_Ping_Pong", "tf_ping_pong_create", "tf_ping_pong_step", "tf_ping_pong_read_vao", "blend_additive"],
+            pipeline: "1. Update Pass (TF_Ping_Pong): RASTERIZER_DISCARD=true -> vertex shader integrates curl + attractor -> writes back buffer -> swaps.\n2. Render Pass: binds tf_ping_pong_read_vao directly, draws N GL_POINTS with additive glow.",
+            tryIt: [
+                "Click & drag on the canvas to pull the particle swarm with a live 3D gravity attractor!",
+                "Push Particle Count to 65,536 — still just 1 TF pass + 1 draw call.",
+                "Tune Curl Turbulence vs Attractor Strength and switch Color Mode."
+            ],
+            readbackLabel: "Particles"
+        },
+        {
+            id: 8,
+            name: "09. Scatter Atomics: Physarum & Hist",
+            category: "GPGPU",
+            interaction: "attract",
+            subtitle: "Emulated GPU atomicAdd & atomicMax via Scatter_Pass (GL_POINTS ROP blending), hybrid TF+Grid Physarum slime mold, and live 64-bin GPU histogram.",
+            what: "Fragment shaders can only gather (read anywhere, write to gl_FragCoord). Scatter_Pass inverts this using Scheuermann & Hensley's GL_POINTS scatter pattern: each agent/sample computes any destination texel in the vertex shader, and the GPU's ROP blending unit serializes colliding writes atomically (.Add, .Min, .Max). Here 16,384 Physarum agents steer via TF_Ping_Pong, deposit trails via Scatter_Pass(.Add), diffuse on a grid, AND a second Scatter_Pass(.Add) computes a live 64-bin luminance histogram at the bottom!",
+            uses: [
+                "Real-time HDR auto-exposure histograms and tone-curve equalization.",
+                "Physarum slime-mold networks and FLIP/PIC/MPM particle-to-grid (P2G) fluid splatting.",
+                "Crowd density heatmaps, depth tile min/max bounds, and splat rendering."
+            ],
+            apis: ["Scatter_Pass", "scatter_pass_create", "scatter_pass_dispatch", "Scatter_Op.Add/Max", "Limits.float_blend", "TF_Ping_Pong", "Ping_Pong"],
+            pipeline: "1. TF_Ping_Pong: 16,384 agents sense trail texture left/front/right & steer.\n2. Scatter_Pass(.Add): splats agent deposits atomically into float FBO.\n3. Compute_Pass: 3x3 diffusion + decay into trail Ping_Pong.\n4. Scatter_Pass(.Add): scatters 4,096 samples into 64x1 GPU histogram FBO.",
+            tryIt: [
+                "Click & drag on the canvas to lure the slime mold network toward your cursor!",
+                "Switch Mode to Atomic Max Height Splat to see Scatter_Op.Max (GL_MAX) in action.",
+                "Watch the live 64-bin GPU Histogram bars at the bottom shift as trails brighten or decay."
+            ],
+            readbackLabel: "Blend Fmt"
+        },
+        {
+            id: 9,
+            name: "10. Prefix Scan & Stream Compaction",
+            category: "GPGPU",
+            interaction: "none",
+            subtitle: "Hillis-Steele parallel inclusive prefix sum (Prefix_Scan), collision-free Scatter_Pass(.Overwrite) compaction, and non-blocking 1x1 Async_Readback.",
+            what: "Stream compaction takes a sparse array of elements (some alive, some culled) and packs all survivors into a dense contiguous output array with zero gaps — 100% on the GPU! First, Prefix_Scan computes the inclusive running sum of the 0/1 mask in ceil(log2(512)) = 9 GPU passes. Second, Scatter_Pass(.Overwrite) writes each surviving element to dst = inclusive_sum - 1 (clipping dead elements via gl_Position = vec4(2,2,0,1)). Third, Async_Readback reads ONLY the final 1x1 texel (total alive count) back to CPU via a PBO + Fence without stalling.",
+            uses: [
+                "GPU frustum/occlusion culling (compacting visible instances before drawing).",
+                "Dead particle removal & sparse active-tile lists for deferred/fluid solvers.",
+                "Radix sort building blocks and sparse voxel octree (SVO) construction."
+            ],
+            apis: ["Prefix_Scan", "prefix_scan_create/run", "prefix_scan_result_fbo", "Scatter_Pass(.Overwrite)", "Async_Readback", "async_readback_begin/poll"],
+            pipeline: "1. Top Band: Compute_Pass evaluates animated field + 0/1 threshold mask (32x16 = 512).\n2. Middle Band: Prefix_Scan runs 9 Hillis-Steele passes -> dense destination offsets.\n3. Bottom Band: Scatter_Pass(.Overwrite) packs survivors contiguously with zero gaps.\n4. Async_Readback: streams the 1x1 bottom-right texel (alive_count) to CPU.",
+            tryIt: [
+                "Slide Threshold from 0.0 to 1.0 and watch the Bottom Band smoothly pack/shrink with zero holes!",
+                "Check Telemetry 'Scene Readback' for the exact GPU-computed Alive / 512 count via Async_Readback.",
+                "Switch Pattern (Sine Waves, Radial Pulse, Noise, Sparse Spikes) or Zoom Compacted Output."
+            ],
+            readbackLabel: "GPU Alive Count"
+        },
+        {
+            id: 10,
+            name: "11. MSAA, PBO, Compressed & Recovery",
+            category: "Rendering",
+            interaction: "none",
+            subtitle: "Hardware 4x MSAA renderbuffer resolve via blit_framebuffer, PIXEL_UNPACK_BUFFER streaming, runtime BC1/ETC2/ASTC compressed textures, and live WebGL2 context-loss recovery.",
+            what: "Demonstrates four production-critical GPU memory & resilience features in one split view: (1) Hardware MSAA renders thin rotating diagonal geometry into a multisample Renderbuffer FBO and resolves it via blit_framebuffer (left: 1x aliased, right: 4x MSAA resolved); (2) PIXEL_UNPACK_BUFFER streams animated procedural frames into a texture via texture_subimage_from_buffer (cyan inset); (3) Hardware block-compressed texture (BC1_RGBA / ETC2_RGB8 / ASTC_4x4 auto-selected via Limits) encoded directly into GPU blocks (magenta inset); (4) Live WEBGL_lose_context triggers a real browser context loss & full automatic oregl resource recovery!",
+            uses: [
+                "Hardware anti-aliasing on offscreen post-process pipelines via MSAA FBO + blit_framebuffer.",
+                "Async video / procedural texture streaming via Pixel_Unpack PBOs.",
+                "4x-8x VRAM savings with hardware-decoded BC1/BC3 (S3TC), ETC2, and ASTC block compression.",
+                "Bulletproof WebGL2 browser recovery after GPU driver resets or tab background eviction."
+            ],
+            apis: ["Framebuffer_Desc.samples", "blit_framebuffer", "texture_copy_from_framebuffer", "buffer_copy", "texture_subimage_from_buffer", "BC1_RGBA/ETC2/ASTC_4x4", "notify_context_lost/restored"],
+            pipeline: "1. Render rotating spokes into 1x alias_fb AND 4x msaa_fb -> blit_framebuffer resolves msaa_fb -> resolve_fb.\n2. texture_copy_from_framebuffer copies resolve_fb center into green inset.\n3. buffer_copy stages CPU plasma into Pixel_Unpack PBO -> texture_subimage_from_buffer (cyan inset).\n4. Hardware BC1/ETC2/ASTC block-compressed persistent texture (magenta inset).",
+            tryIt: [
+                "Slide Split X left/right and Zoom up to 4x to inspect jagged 1x edges vs smooth 4x MSAA resolve!",
+                "Click 'Simulate Context Loss (1.2s)' to trigger a real WebGL2 context loss and watch oregl restore every shader, buffer, FBO, and persistent compressed texture automatically!"
+            ],
+            readbackLabel: "MSAA / Comp"
+        }
+    ];
+
+    (async () => {
+        const canvas = document.getElementById("glCanvas");
+        const btnPrev = document.getElementById("btnPrev");
+        const btnNext = document.getElementById("btnNext");
+        const btnGuide = document.getElementById("btnGuide");
+        const sceneCounter = document.getElementById("sceneCounter");
+        const badgeCat = document.getElementById("badgeCat");
+        const badgeStatus = document.getElementById("badgeStatus");
+        const guideDrawer = document.getElementById("guideDrawer");
+
+        window.__OREGL_SHOWCASE__ = {
+            ready: false,
+            selfTestPassed: false,
+            scene: 0,
+            frames: 0,
+            glError: 0,
+            drawCalls: 0,
+            stateChanges: 0,
+            readbackA: 0,
+            readbackB: 0,
+            error: null,
+            contextRestoredCount: 0,
+            setScene: null,
+            simulateContextLoss: null,
+            gui: null
+        };
+
+        function showError(msg) {
+            window.__OREGL_SHOWCASE__.error = String(msg);
+            document.getElementById("errorMsg").textContent = String(msg);
+            document.getElementById("errorOverlay").classList.add("visible");
+            badgeStatus.textContent = "ERROR";
+            badgeStatus.className = "pill pill-err mono";
+        }
+
+        function syncCanvasSize() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+            const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                return true;
+            }
+            return false;
+        }
+        syncCanvasSize();
+
+        function updateGuideUI(idx) {
+            const s = SCENES[idx];
+            sceneCounter.textContent = `${idx + 1} / ${SCENES.length}`;
+            badgeCat.textContent = s.category;
+            badgeCat.className = "pill mono " + (s.category === "GPGPU" ? "pill-gpgpu" : "pill-render");
+            document.getElementById("guideTitle").textContent = s.name;
+            document.getElementById("guideTag").textContent = s.category;
+            document.getElementById("guideTag").className = "pill mono " + (s.category === "GPGPU" ? "pill-gpgpu" : "pill-render");
+            document.getElementById("guideSubtitle").textContent = s.subtitle;
+            document.getElementById("guideWhat").textContent = s.what;
+            document.getElementById("guidePipeline").textContent = s.pipeline;
+
+            const usesEl = document.getElementById("guideUses");
+            usesEl.innerHTML = "";
+            s.uses.forEach((u) => {
+                const li = document.createElement("li");
+                li.textContent = u;
+                usesEl.appendChild(li);
+            });
+
+            const apisEl = document.getElementById("guideApis");
+            apisEl.innerHTML = "";
+            s.apis.forEach((a) => {
+                const span = document.createElement("span");
+                span.className = "api-chip";
+                span.textContent = a;
+                apisEl.appendChild(span);
+            });
+
+            const tryEl = document.getElementById("guideTry");
+            tryEl.innerHTML = "";
+            s.tryIt.forEach((t) => {
+                const li = document.createElement("li");
+                li.textContent = t;
+                tryEl.appendChild(li);
+            });
+        }
+
+        try {
+            const mem = new odin.WasmMemoryInterface();
+            await odin.runWasm("oregl_showcase.wasm", null, {}, mem);
+            const ex = mem.exports;
+
+            const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
+            window.__OREGL_SHOWCASE__.ready = true;
+            window.__OREGL_SHOWCASE__.selfTestPassed = passed;
+            badgeStatus.textContent = passed ? "11/11 PASS" : "CHECK LOG";
+            badgeStatus.className = "pill mono " + (passed ? "pill-ok" : "pill-err");
+
+            canvas.addEventListener("webglcontextlost", (e) => {
+                e.preventDefault();
+                if (ex.on_context_lost) ex.on_context_lost();
+                badgeStatus.textContent = "CTX LOST";
+                badgeStatus.className = "pill pill-err mono";
+            });
+            canvas.addEventListener("webglcontextrestored", () => {
+                if (ex.on_context_restored) ex.on_context_restored();
+                window.__OREGL_SHOWCASE__.contextRestoredCount += 1;
+                badgeStatus.textContent = "RESTORED";
+                badgeStatus.className = "pill pill-ok mono";
+            });
+
+            function simulateContextLoss(durationMs = 1200) {
+                const gl = canvas.getContext("webgl2");
+                if (!gl) return false;
+                const ext = gl.getExtension("WEBGL_lose_context");
+                if (!ext) return false;
+                ext.loseContext();
+                setTimeout(() => { ext.restoreContext(); }, durationMs);
+                return true;
+            }
+            window.__OREGL_SHOWCASE__.simulateContextLoss = simulateContextLoss;
+
+            const state = {
+                scene: 0,
+                paused: false,
+                timeScale: 1.0,
+                resetCamera: () => ex.trigger_action(0),
+
+                s0_instances: 1024,
+                s0_speed: 1.0,
+                s0_wave: 0.85,
+                s0_shading: 0,
+                s0_transparent: false,
+                s0_sort_alpha: true,
+                s0_cull_mode: 0,
+
+                s1_view_mode: 0,
+                s1_light_count: 6,
+                s1_exposure: 1.15,
+                s1_specular: 1.0,
+                s1_emissive: 1.35,
+
+                s2_sun_angle: 0.65,
+                s2_sun_elev: 0.78,
+                s2_pcf_mode: 2,
+                s2_bias: 0.0025,
+                s2_show_pip: true,
+                s2_tex_layer: 0,
+                s2_anisotropy: Math.min(8, Math.max(1, ex.get_limit_i32 ? ex.get_limit_i32(5) : 1)),
+                s2_min_lod: 0.0,
+
+                s3_metallic: 0.92,
+                s3_portal_size: 0.52,
+                s3_show_portal: true,
+                s3_live_cubemap: true,
+                s3_show_occluder: true,
+
+                s4_mode: 0,
+                s4_line_width: 3.5,
+                s4_twist_p: 3,
+                s4_twist_q: 5,
+                s4_morph_speed: 0.65,
+                s4_palette: 0,
+
+                s5_preset: 0,
+                s5_feed: 0.0545,
+                s5_kill: 0.062,
+                s5_substeps: 8,
+                s5_brush_radius: 0.045,
+                s5_colormap: 0,
+                s5_smooth_display: true,
+                s5_reset: () => ex.trigger_action(1),
+
+                s6_swirl: 1.15,
+                s6_decay: 0.965,
+                s6_emission: 1.45,
+                s6_steps: 56,
+                s6_palette: 0,
+                s6_slice_view: false,
+                s6_slice_z: 0.5,
+                s6_reset: () => ex.trigger_action(2),
+
+                s7_count: 32768,
+                s7_curl: 1.25,
+                s7_attractor: 1.1,
+                s7_damping: 0.985,
+                s7_point_size: 3.0,
+                s7_color_mode: 0,
+                s7_reset: () => ex.trigger_action(3),
+
+                s8_mode: 0,
+                s8_speed: 1.1,
+                s8_sensor_angle: 0.45,
+                s8_decay: 0.90,
+                s8_deposit: 0.09,
+                s8_show_hist: true,
+                s8_reset: () => ex.trigger_action(4),
+
+                s9_threshold: 0.48,
+                s9_anim_speed: 0.85,
+                s9_pattern: 0,
+                s9_zoom_compacted: false,
+
+                s10_split: 0.5,
+                s10_zoom: 2.2,
+                s10_spin_speed: 0.35,
+                s10_show_insets: true,
+                s10_pbo_animate: true,
+                s10_lose_ctx: () => simulateContextLoss(1200)
+            };
+
+            const telemetry = {
+                fps: "--",
+                draws: "0",
+                stateChanges: "0",
+                readback: "--",
+                glError: "GL_NO_ERROR"
+            };
+
+            const limits = {
+                floatFBO: ex.get_limit_i32(0) ? "Yes (32F)" : "No",
+                halfFloatFBO: ex.get_limit_i32(1) ? "Yes (16F)" : "No",
+                floatBlend: ex.get_limit_i32(2) ? "Yes (32F)" : "No (16F)",
+                floatLinear: ex.get_limit_i32(3) ? "Yes" : "No",
+                timerQuery: ex.get_limit_i32(4) ? "Yes" : "No",
+                maxAniso: `${ex.get_limit_i32(5)}x`,
+                compressed: [
+                    ex.get_limit_i32(6) ? "S3TC" : null,
+                    ex.get_limit_i32(7) ? "ETC2" : null,
+                    ex.get_limit_i32(8) ? "ASTC" : null
+                ].filter(Boolean).join(", ") || "None",
+                maxTexSize: `${ex.get_limit_i32(9)}px`,
+                maxMRT: `${ex.get_limit_i32(10)} RTs`,
+                maxUBO: `${ex.get_limit_i32(11)} slots`
+            };
+
+            const gui = new lil.GUI({ title: "oregl Interactive Inspector" });
+            window.__OREGL_SHOWCASE__.gui = gui;
+
+            const sceneMap = {};
+            SCENES.forEach((s) => { sceneMap[s.name] = s.id; });
+            const sceneCtrl = gui.add(state, "scene", sceneMap).name("Scene").onChange((v) => selectScene(v));
+            gui.add(state, "paused").name("Pause").onChange((v) => ex.set_param_i32(0, v ? 1 : 0));
+            gui.add(state, "timeScale", 0.0, 2.5, 0.05).name("Time Scale").onChange((v) => ex.set_param_f32(1, v));
+            gui.add(state, "resetCamera").name("Reset Camera");
+
+            let sceneFolder = null;
+            let readbackCtrl = null;
+
+            function buildSceneControls(idx) {
+                if (sceneFolder) {
+                    sceneFolder.destroy();
+                    sceneFolder = null;
+                }
+                const info = SCENES[idx];
+                sceneFolder = gui.addFolder(`Controls — ${info.name}`);
+
+                if (idx === 0) {
+                    sceneFolder.add(state, "s0_instances", 64, 4096, 64).name("Instances").onChange((v) => ex.set_param_i32(100, v));
+                    sceneFolder.add(state, "s0_speed", 0.0, 3.0, 0.05).name("Wave Speed").onChange((v) => ex.set_param_f32(101, v));
+                    sceneFolder.add(state, "s0_wave", 0.0, 2.0, 0.05).name("Wave Height").onChange((v) => ex.set_param_f32(102, v));
+                    sceneFolder.add(state, "s0_shading", { "PBR Lit": 0, "Normals": 1, "Wireframe Overlay": 2 }).name("Shading").onChange((v) => ex.set_param_i32(103, v));
+                    sceneFolder.add(state, "s0_transparent").name("Transparent").onChange((v) => ex.set_param_i32(104, v ? 1 : 0));
+                    sceneFolder.add(state, "s0_sort_alpha").name("Sort Back-to-Front").onChange((v) => ex.set_param_i32(105, v ? 1 : 0));
+                    sceneFolder.add(state, "s0_cull_mode", { "Back": 0, "Front": 1, "None": 2 }).name("Face Cull").onChange((v) => ex.set_param_i32(106, v));
+                } else if (idx === 1) {
+                    sceneFolder.add(state, "s1_view_mode", {
+                        "Final Deferred": 0,
+                        "G-Buffer 2x2 Split": 1,
+                        "RT0: Albedo": 2,
+                        "RT1: World Normals": 3,
+                        "RT2: Emissive": 4,
+                        "Depth24 Linear": 5
+                    }).name("View Mode").onChange((v) => ex.set_param_i32(200, v));
+                    sceneFolder.add(state, "s1_light_count", 1, 8, 1).name("Point Lights").onChange((v) => ex.set_param_i32(204, v));
+                    sceneFolder.add(state, "s1_exposure", 0.3, 2.5, 0.05).name("Exposure").onChange((v) => ex.set_param_f32(201, v));
+                    sceneFolder.add(state, "s1_specular", 0.0, 2.5, 0.05).name("Specular").onChange((v) => ex.set_param_f32(202, v));
+                    sceneFolder.add(state, "s1_emissive", 0.0, 3.0, 0.05).name("Emissive Glow").onChange((v) => ex.set_param_f32(203, v));
+                } else if (idx === 2) {
+                    sceneFolder.add(state, "s2_sun_angle", 0.0, 6.28, 0.02).name("Sun Azimuth").onChange((v) => ex.set_param_f32(301, v));
+                    sceneFolder.add(state, "s2_sun_elev", 0.25, 1.38, 0.02).name("Sun Elevation").onChange((v) => ex.set_param_f32(302, v));
+                    sceneFolder.add(state, "s2_pcf_mode", { "Hard 1-Tap": 0, "HW PCF 2x2": 1, "PCF 3x3 Soft": 2 }).name("Shadow Filter").onChange((v) => ex.set_param_i32(300, v));
+                    sceneFolder.add(state, "s2_bias", 0.0, 0.012, 0.0002).name("Depth Bias").onChange((v) => ex.set_param_f32(303, v));
+                    sceneFolder.add(state, "s2_tex_layer", { "0: Marble Checker": 0, "1: Brick": 1, "2: Brushed Metal": 2, "3: Cyber Grid": 3 }).name("Tex2DArray Layer").onChange((v) => ex.set_param_i32(307, v));
+                    const maxAniso = Math.max(1, ex.get_limit_i32(5));
+                    sceneFolder.add(state, "s2_anisotropy", 1, maxAniso, 1).name("Anisotropy").onChange((v) => ex.set_param_f32(304, v));
+                    sceneFolder.add(state, "s2_min_lod", 0.0, 5.0, 0.1).name("Sampler Min LOD").onChange((v) => ex.set_param_f32(305, v));
+                    sceneFolder.add(state, "s2_show_pip").name("Shadow Map PiP").onChange((v) => ex.set_param_i32(306, v ? 1 : 0));
+                } else if (idx === 3) {
+                    sceneFolder.add(state, "s3_metallic", 0.0, 1.0, 0.02).name("Reflectivity").onChange((v) => ex.set_param_f32(401, v));
+                    sceneFolder.add(state, "s3_portal_size", 0.2, 0.9, 0.02).name("Portal Size").onChange((v) => ex.set_param_f32(402, v));
+                    sceneFolder.add(state, "s3_show_portal").name("Stencil Portal").onChange((v) => ex.set_param_i32(400, v ? 1 : 0));
+                    sceneFolder.add(state, "s3_live_cubemap").name("Live Cubemap").onChange((v) => ex.set_param_i32(403, v ? 1 : 0));
+                    sceneFolder.add(state, "s3_show_occluder").name("Occluder Wall").onChange((v) => ex.set_param_i32(404, v ? 1 : 0));
+                } else if (idx === 4) {
+                    sceneFolder.add(state, "s4_mode", {
+                        "Indexed Triangle Pull": 0,
+                        "Procedural Wide Wire": 1,
+                        "Neon Ribbon Trail": 2,
+                        "Visibility Buffer (R32UI)": 3
+                    }).name("Pull Mode").onChange((v) => ex.set_param_i32(500, v));
+                    sceneFolder.add(state, "s4_line_width", 1.0, 10.0, 0.25).name("Line/Ribbon px").onChange((v) => ex.set_param_f32(501, v));
+                    sceneFolder.add(state, "s4_twist_p", 1, 7, 1).name("Knot P").onChange((v) => ex.set_param_i32(503, v));
+                    sceneFolder.add(state, "s4_twist_q", 1, 9, 1).name("Knot Q").onChange((v) => ex.set_param_i32(504, v));
+                    sceneFolder.add(state, "s4_morph_speed", 0.0, 2.0, 0.05).name("Spin Speed").onChange((v) => ex.set_param_f32(502, v));
+                    sceneFolder.add(state, "s4_palette", { "Spectrum": 0, "Triangle ID": 1, "Synthwave": 2 }).name("Palette").onChange((v) => ex.set_param_i32(505, v));
+                } else if (idx === 5) {
+                    const fCtrl = sceneFolder.add(state, "s5_feed", 0.01, 0.08, 0.0005).name("Feed Rate (f)").onChange((v) => ex.set_param_f32(601, v));
+                    const kCtrl = sceneFolder.add(state, "s5_kill", 0.04, 0.075, 0.0005).name("Kill Rate (k)").onChange((v) => ex.set_param_f32(602, v));
+                    const presetVals = [[0.0545, 0.062], [0.0367, 0.0649], [0.014, 0.045], [0.029, 0.057], [0.030, 0.062]];
+                    sceneFolder.add(state, "s5_preset", { "Coral": 0, "Mitosis": 1, "Waves": 2, "Maze": 3, "Solitons": 4 }).name("Pattern Preset").onChange((v) => {
+                        state.s5_feed = presetVals[v][0];
+                        state.s5_kill = presetVals[v][1];
+                        fCtrl.updateDisplay();
+                        kCtrl.updateDisplay();
+                        ex.set_param_i32(600, v);
+                    });
+                    sceneFolder.add(state, "s5_substeps", 1, 16, 1).name("Substeps / Frame").onChange((v) => ex.set_param_i32(604, v));
+                    sceneFolder.add(state, "s5_brush_radius", 0.015, 0.12, 0.005).name("Brush Radius").onChange((v) => ex.set_param_f32(603, v));
+                    sceneFolder.add(state, "s5_colormap", { "Bioluminescent": 0, "Thermal": 1, "Ink": 2, "Neon": 3 }).name("Color Map").onChange((v) => ex.set_param_i32(605, v));
+                    sceneFolder.add(state, "s5_smooth_display").name("Smooth Display (Linear)").onChange((v) => ex.set_param_i32(606, v ? 1 : 0));
+                    sceneFolder.add(state, "s5_reset").name("Reset / Re-seed");
+                } else if (idx === 6) {
+                    sceneFolder.add(state, "s6_swirl", 0.0, 2.5, 0.05).name("Vortex Swirl").onChange((v) => ex.set_param_f32(701, v));
+                    sceneFolder.add(state, "s6_decay", 0.88, 0.992, 0.002).name("Decay").onChange((v) => ex.set_param_f32(702, v));
+                    sceneFolder.add(state, "s6_emission", 0.4, 3.0, 0.05).name("Emission").onChange((v) => ex.set_param_f32(703, v));
+                    sceneFolder.add(state, "s6_steps", 24, 96, 4).name("Raymarch Steps").onChange((v) => ex.set_param_i32(700, v));
+                    sceneFolder.add(state, "s6_palette", { "Nebula": 0, "Plasma Fire": 1, "Toxic Mist": 2 }).name("Palette").onChange((v) => ex.set_param_i32(705, v));
+                    sceneFolder.add(state, "s6_slice_view").name("2D Z-Slice Inspector").onChange((v) => ex.set_param_i32(706, v ? 1 : 0));
+                    sceneFolder.add(state, "s6_slice_z", 0.0, 1.0, 0.02).name("Slice Z").onChange((v) => ex.set_param_f32(704, v));
+                    sceneFolder.add(state, "s6_reset").name("Reset Volume");
+                } else if (idx === 7) {
+                    sceneFolder.add(state, "s7_count", 4096, 65536, 4096).name("Particles").onChange((v) => ex.set_param_i32(800, v));
+                    sceneFolder.add(state, "s7_curl", 0.0, 3.0, 0.05).name("Curl Turbulence").onChange((v) => ex.set_param_f32(801, v));
+                    sceneFolder.add(state, "s7_attractor", 0.0, 3.0, 0.05).name("Attractor Pull").onChange((v) => ex.set_param_f32(802, v));
+                    sceneFolder.add(state, "s7_damping", 0.94, 0.998, 0.002).name("Damping").onChange((v) => ex.set_param_f32(803, v));
+                    sceneFolder.add(state, "s7_point_size", 1.5, 8.0, 0.25).name("Point Size").onChange((v) => ex.set_param_f32(804, v));
+                    sceneFolder.add(state, "s7_color_mode", { "Velocity": 0, "Heat": 1, "Galaxy": 2 }).name("Color Mode").onChange((v) => ex.set_param_i32(805, v));
+                    sceneFolder.add(state, "s7_reset").name("Respawn Swarm");
+                } else if (idx === 8) {
+                    sceneFolder.add(state, "s8_mode", {
+                        "Physarum Trails (.Add)": 0,
+                        "Raw Deposit (.Add)": 1,
+                        "Height Splat (.Max)": 2
+                    }).name("Scatter Mode").onChange((v) => ex.set_param_i32(900, v));
+                    sceneFolder.add(state, "s8_speed", 0.2, 2.5, 0.05).name("Agent Speed").onChange((v) => ex.set_param_f32(901, v));
+                    sceneFolder.add(state, "s8_sensor_angle", 0.1, 1.2, 0.02).name("Sensor Angle").onChange((v) => ex.set_param_f32(902, v));
+                    sceneFolder.add(state, "s8_decay", 0.85, 0.985, 0.005).name("Trail Decay").onChange((v) => ex.set_param_f32(903, v));
+                    sceneFolder.add(state, "s8_deposit", 0.05, 0.8, 0.02).name("Deposit Weight").onChange((v) => ex.set_param_f32(904, v));
+                    sceneFolder.add(state, "s8_show_hist").name("GPU Histogram").onChange((v) => ex.set_param_i32(905, v ? 1 : 0));
+                    sceneFolder.add(state, "s8_reset").name("Reset Agents");
+                } else if (idx === 9) {
+                    sceneFolder.add(state, "s9_threshold", 0.02, 0.98, 0.01).name("Threshold").onChange((v) => ex.set_param_f32(1001, v));
+                    sceneFolder.add(state, "s9_anim_speed", 0.0, 2.5, 0.05).name("Anim Speed").onChange((v) => ex.set_param_f32(1002, v));
+                    sceneFolder.add(state, "s9_pattern", {
+                        "Sine Waves": 0,
+                        "Radial Pulse": 1,
+                        "Hash Noise": 2,
+                        "Sparse Spikes": 3
+                    }).name("Input Pattern").onChange((v) => ex.set_param_i32(1000, v));
+                    sceneFolder.add(state, "s9_zoom_compacted").name("Zoom Compacted").onChange((v) => ex.set_param_i32(1003, v ? 1 : 0));
+                } else if (idx === 10) {
+                    sceneFolder.add(state, "s10_split", 0.0, 1.0, 0.01).name("Split (1x | MSAA)").onChange((v) => ex.set_param_f32(1101, v));
+                    sceneFolder.add(state, "s10_zoom", 1.0, 4.0, 0.05).name("Edge Zoom").onChange((v) => ex.set_param_f32(1102, v));
+                    sceneFolder.add(state, "s10_spin_speed", 0.0, 1.5, 0.05).name("Spin Speed").onChange((v) => ex.set_param_f32(1103, v));
+                    sceneFolder.add(state, "s10_show_insets").name("PBO & Compressed Insets").onChange((v) => ex.set_param_i32(1100, v ? 1 : 0));
+                    sceneFolder.add(state, "s10_pbo_animate").name("Animate PBO Stream").onChange((v) => ex.set_param_i32(1104, v ? 1 : 0));
+                    sceneFolder.add(state, "s10_lose_ctx").name("Simulate Context Loss (1.2s)");
+                }
+
+                if (readbackCtrl) {
+                    readbackCtrl.name(info.readbackLabel);
+                }
+            }
+
+            const telFolder = gui.addFolder("Live Telemetry");
+            const cFps = telFolder.add(telemetry, "fps").name("FPS / Frame").disable();
+            const cDraws = telFolder.add(telemetry, "draws").name("Draw Calls").disable();
+            const cState = telFolder.add(telemetry, "stateChanges").name("State Changes").disable();
+            readbackCtrl = telFolder.add(telemetry, "readback").name("Mode").disable();
+            const cErr = telFolder.add(telemetry, "glError").name("GL Error").disable();
+
+            const capFolder = gui.addFolder("WebGL2 Limits & Extensions");
+            capFolder.add(limits, "floatFBO").name("color_buffer_float").disable();
+            capFolder.add(limits, "halfFloatFBO").name("color_buffer_half_float").disable();
+            capFolder.add(limits, "floatBlend").name("float_blend").disable();
+            capFolder.add(limits, "floatLinear").name("texture_float_linear").disable();
+            capFolder.add(limits, "timerQuery").name("timer_query").disable();
+            capFolder.add(limits, "maxAniso").name("max_anisotropy").disable();
+            capFolder.add(limits, "compressed").name("compressed_tex").disable();
+            capFolder.add(limits, "maxTexSize").name("max_texture_size").disable();
+            capFolder.add(limits, "maxMRT").name("max_color_attach").disable();
+            capFolder.add(limits, "maxUBO").name("max_ubo_bindings").disable();
+            capFolder.close();
+
+            function selectScene(idx) {
+                const clamped = ((idx % SCENES.length) + SCENES.length) % SCENES.length;
+                state.scene = clamped;
+                window.__OREGL_SHOWCASE__.scene = clamped;
+                sceneCtrl.updateDisplay();
+                if (ex.set_scene) ex.set_scene(clamped);
+                updateGuideUI(clamped);
+                buildSceneControls(clamped);
+            }
+            window.__OREGL_SHOWCASE__.setScene = selectScene;
+            selectScene(0);
+
+            btnPrev.addEventListener("click", () => selectScene(state.scene - 1));
+            btnNext.addEventListener("click", () => selectScene(state.scene + 1));
+            btnGuide.addEventListener("click", () => {
+                const collapsed = guideDrawer.classList.toggle("collapsed");
+                btnGuide.classList.toggle("active", !collapsed);
+            });
+
+            window.addEventListener("keydown", (e) => {
+                if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+                if (e.code === "ArrowRight") selectScene(state.scene + 1);
+                else if (e.code === "ArrowLeft") selectScene(state.scene - 1);
+                else if (e.code === "KeyG") btnGuide.click();
+                else if (e.code === "KeyR") ex.trigger_action(0);
+                else if (e.code === "Space") {
+                    e.preventDefault();
+                    state.paused = !state.paused;
+                    ex.set_param_i32(0, state.paused ? 1 : 0);
+                    gui.controllersRecursive().forEach((c) => c.updateDisplay());
+                }
+            });
+
+            let dragging = false, lastX = 0, lastY = 0;
+            canvas.addEventListener("pointerdown", (e) => {
+                dragging = true;
+                lastX = e.clientX;
+                lastY = e.clientY;
+                canvas.setPointerCapture(e.pointerId);
+                const rect = canvas.getBoundingClientRect();
+                ex.set_pointer((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height, 1);
+            });
+            canvas.addEventListener("pointermove", (e) => {
+                const rect = canvas.getBoundingClientRect();
+                ex.set_pointer((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height, dragging ? 1 : 0);
+                if (!dragging) return;
+                const mode = SCENES[state.scene].interaction;
+                if (mode === "orbit" || mode === "attract") {
+                    const dx = e.clientX - lastX;
+                    const dy = e.clientY - lastY;
+                    if (mode === "orbit") {
+                        ex.orbit_camera(dx, dy);
+                    }
+                }
+                lastX = e.clientX;
+                lastY = e.clientY;
+            });
+            canvas.addEventListener("pointerup", (e) => {
+                dragging = false;
+                if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+                const rect = canvas.getBoundingClientRect();
+                ex.set_pointer((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height, 0);
+            });
+            canvas.addEventListener("wheel", (e) => {
+                e.preventDefault();
+                ex.zoom_camera(e.deltaY);
+            }, { passive: false });
+
+            let lastTime = performance.now(), fpsAccum = 0, fpsFrames = 0;
+            function frame(now) {
+                const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+                lastTime = now;
+
+                if (syncCanvasSize() && ex.resize_canvas) {
+                    ex.resize_canvas(canvas.width, canvas.height);
+                }
+
+                if (ex.step) ex.step(dt);
+                window.__OREGL_SHOWCASE__.frames += 1;
+
+                fpsAccum += dt;
+                fpsFrames += 1;
+                if (fpsAccum >= 0.25) {
+                    const fps = Math.round(fpsFrames / fpsAccum);
+                    const ms = ((fpsAccum / fpsFrames) * 1000).toFixed(1);
+                    const dc = ex.get_draw_calls();
+                    const sc = ex.get_state_changes();
+                    const err = ex.get_gl_error();
+                    const ra = ex.get_readback_a();
+                    const rb = ex.get_readback_b();
+
+                    telemetry.fps = `${fps} (${ms} ms)`;
+                    telemetry.draws = String(dc);
+                    telemetry.stateChanges = String(sc);
+                    telemetry.glError = err === 0 ? "GL_NO_ERROR" : `0x${err.toString(16)}`;
+
+                    if (state.scene === 3) {
+                        telemetry.readback = ra > 0.5 ? "VISIBLE" : "OCCLUDED";
+                    } else if (state.scene === 5) {
+                        telemetry.readback = `${ra.toFixed(0)} (${rb.toFixed(1)}%)`;
+                    } else if (state.scene === 9) {
+                        telemetry.readback = `${Math.round(ra)} / ${Math.round(rb || 512)} alive`;
+                    } else if (state.scene === 10) {
+                        const cnames = ["RGBA8", "BC1_RGBA", "ETC2_RGB8", "ASTC_4x4"];
+                        telemetry.readback = `${Math.round(rb)}x MSAA | ${cnames[Math.round(ra)] || "RGBA8"}`;
+                    } else if (state.scene === 8) {
+                        telemetry.readback = limits.floatBlend.startsWith("Yes") ? "RGBA32F ROP" : "RGBA16F ROP";
+                    } else if (state.scene === 7) {
+                        telemetry.readback = `${state.s7_count} GPU TF`;
+                    } else if (state.scene === 6) {
+                        telemetry.readback = "32x32x32 Tex3D";
+                    } else if (state.scene === 0) {
+                        telemetry.readback = state.s0_transparent ? (state.s0_sort_alpha ? "Alpha Sorted" : "Unsorted") : "Opaque Inst";
+                    } else if (state.scene === 1) {
+                        telemetry.readback = "3 RTs + Depth24";
+                    } else if (state.scene === 2) {
+                        telemetry.readback = ["Hard", "HW PCF 2x2", "PCF 3x3"][state.s2_pcf_mode] || "PCF";
+                    } else {
+                        telemetry.readback = ["Tri Pull", "Wide Wire", "Ribbon", "R32UI VisBuf"][state.s4_mode] || "PVP";
+                    }
+
+                    window.__OREGL_SHOWCASE__.drawCalls = dc;
+                    window.__OREGL_SHOWCASE__.stateChanges = sc;
+                    window.__OREGL_SHOWCASE__.glError = err;
+                    window.__OREGL_SHOWCASE__.readbackA = ra;
+                    window.__OREGL_SHOWCASE__.readbackB = rb;
+
+                    cFps.updateDisplay();
+                    cDraws.updateDisplay();
+                    cState.updateDisplay();
+                    readbackCtrl.updateDisplay();
+                    cErr.updateDisplay();
+
+                    fpsAccum = 0;
+                    fpsFrames = 0;
+                }
+                requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+        } catch (err) {
+            showError(err);
+            console.error(err);
+        }
+    })();
+    </script>
+</body>
+</html>

@@ -233,9 +233,12 @@ ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32
 ping_pong_3d_destroy        :: proc(ctx: ^Context, pp: ^Ping_Pong_3D)
 
 // Reduction Pyramid
-reduction_create  :: proc(ctx: ^Context, width, height: i32, op: Reduction_Op = .Sum, format: Texture_Format = .RGBA32F) -> (Reduction_Pyramid, bool)
-reduction_run     :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> ([4]f32, bool)
-reduction_destroy :: proc(ctx: ^Context, red: ^Reduction_Pyramid)
+reduction_create         :: proc(ctx: ^Context, width, height: i32, op: Reduction_Op = .Sum, format: Texture_Format = .RGBA32F) -> (Reduction_Pyramid, bool)
+reduction_run_gpu        :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> (Framebuffer_Handle, bool)
+reduction_result_fbo     :: proc(red: ^Reduction_Pyramid) -> Framebuffer_Handle
+reduction_result_texture :: proc(ctx: ^Context, red: ^Reduction_Pyramid) -> Texture_Handle
+reduction_run            :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> ([4]f32, bool)
+reduction_destroy        :: proc(ctx: ^Context, red: ^Reduction_Pyramid)
 
 // Transform Feedback Ping-Pong
 tf_ping_pong_create         :: proc(ctx: ^Context, desc: TF_Ping_Pong_Desc) -> (TF_Ping_Pong, bool)
@@ -281,6 +284,7 @@ fence_destroy          :: proc(ctx: ^Context, id: Sync_Id)
 query_create           :: proc(ctx: ^Context, target: Query_Target = .Any_Samples_Passed) -> (Query_Handle, bool)
 query_begin            :: proc(ctx: ^Context, handle: Query_Handle) -> bool
 query_end              :: proc(ctx: ^Context, handle: Query_Handle) -> bool
+query_is_pending       :: proc(ctx: ^Context, handle: Query_Handle) -> bool
 query_result_available :: proc(ctx: ^Context, handle: Query_Handle) -> bool
 query_result           :: proc(ctx: ^Context, handle: Query_Handle) -> (u32, bool)
 query_result_u64       :: proc(ctx: ^Context, handle: Query_Handle) -> (u64, bool)

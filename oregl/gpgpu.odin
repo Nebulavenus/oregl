@@ -647,33 +647,33 @@ reduction_create :: proc(
 	}, true
 }
 
-reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> ([4]f32, bool) {
+reduction_run_gpu :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> (Framebuffer_Handle, bool) {
 	if ctx.context_lost {
 		return {}, false
 	}
 	if red == nil || len(red.levels) == 0 {
-		report_misuse(ctx, .GPGPU, "reduction_run called with invalid Reduction_Pyramid")
+		report_misuse(ctx, .GPGPU, "reduction_run_gpu called with invalid Reduction_Pyramid")
 		return {}, false
 	}
 	tres, tok := pool_get(&ctx.textures, Handle(input_tex))
 	if !tok {
-		report_misuse(ctx, .GPGPU, "reduction_run called with invalid input texture handle")
+		report_misuse(ctx, .GPGPU, "reduction_run_gpu called with invalid input texture handle")
 		return {}, false
 	}
 	if tres.target != .Tex_2D {
-		report_misuse(ctx, .GPGPU, "reduction_run requires a Tex_2D input texture")
+		report_misuse(ctx, .GPGPU, "reduction_run_gpu requires a Tex_2D input texture")
 		return {}, false
 	}
 	tinfo := texture_format_info(tres.format)
 	if tinfo.is_integer || tinfo.is_depth || tinfo.is_stencil || tinfo.is_compressed {
-		report_misuse(ctx, .GPGPU, "reduction_run requires a non-integer, non-depth, uncompressed color texture")
+		report_misuse(ctx, .GPGPU, "reduction_run_gpu requires a non-integer, non-depth, uncompressed color texture")
 		return {}, false
 	}
 
 	cur_tex := input_tex
 	cur_w, cur_h := tres.width, tres.height
 	if cur_w <= 0 || cur_h <= 0 || cur_w != red.width || cur_h != red.height {
-		report_misuse(ctx, .GPGPU, "reduction_run input texture size does not match pyramid dimensions")
+		report_misuse(ctx, .GPGPU, "reduction_run_gpu input texture size does not match pyramid dimensions")
 		return {}, false
 	}
 
@@ -689,7 +689,29 @@ reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture
 		cur_w, cur_h = framebuffer_dimensions(ctx, fb)
 	}
 
-	last_fb := red.levels[len(red.levels) - 1]
+	return red.levels[len(red.levels) - 1], true
+}
+
+reduction_result_fbo :: proc(red: ^Reduction_Pyramid) -> Framebuffer_Handle {
+	if red == nil || len(red.levels) == 0 {
+		return {}
+	}
+	return red.levels[len(red.levels) - 1]
+}
+
+reduction_result_texture :: proc(ctx: ^Context, red: ^Reduction_Pyramid) -> Texture_Handle {
+	fb := reduction_result_fbo(red)
+	if fb.id == 0 {
+		return {}
+	}
+	return framebuffer_color_texture(ctx, fb, 0)
+}
+
+reduction_run :: proc(ctx: ^Context, red: ^Reduction_Pyramid, input_tex: Texture_Handle) -> ([4]f32, bool) {
+	last_fb, gok := reduction_run_gpu(ctx, red, input_tex)
+	if !gok {
+		return {}, false
+	}
 	result: [4]f32
 	rinfo := texture_format_info(red.format)
 	if rinfo.is_float {
@@ -1285,6 +1307,29 @@ async_readback_create :: proc(ctx: ^Context, width, height: i32, format: Texture
 	return rb, true
 }
 
+@(private="package")
+async_readback_discard_lost_fences :: proc(ctx: ^Context, rb: ^Async_Readback) {
+	if ctx == nil || rb == nil {
+		return
+	}
+	for rb.count > 0 {
+		fence := rb.fences[rb.head]
+		if fence == 0 {
+			break
+		}
+		res, ok := pool_get(&ctx.fences, sync_id_to_handle(fence))
+		if ok && res.gl_sync != 0 {
+			break
+		}
+		if ok {
+			fence_destroy(ctx, fence)
+		}
+		rb.fences[rb.head] = 0
+		rb.head = (rb.head + 1) % ASYNC_READBACK_SLOTS
+		rb.count -= 1
+	}
+}
+
 async_readback_begin :: proc(
 	ctx: ^Context,
 	rb: ^Async_Readback,
@@ -1301,6 +1346,7 @@ async_readback_begin :: proc(
 		report_misuse(ctx, .GPGPU, "async_readback_begin called with invalid Async_Readback")
 		return false
 	}
+	async_readback_discard_lost_fences(ctx, rb)
 	if rb.count >= ASYNC_READBACK_SLOTS {
 		report_misuse(ctx, .GPGPU, "async_readback ring buffer is full; drain with async_readback_poll or async_readback_read first")
 		return false
@@ -1391,7 +1437,11 @@ async_readback_ready_count :: proc(rb: ^Async_Readback) -> int {
 }
 
 async_readback_is_ready :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool {
-	if ctx.context_lost || rb == nil || rb.count <= 0 {
+	if ctx.context_lost || rb == nil {
+		return false
+	}
+	async_readback_discard_lost_fences(ctx, rb)
+	if rb.count <= 0 {
 		return false
 	}
 	fence := rb.fences[rb.head]
@@ -1411,6 +1461,9 @@ async_readback_poll :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> 
 async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
 	if ctx.context_lost {
 		return false
+	}
+	if rb != nil {
+		async_readback_discard_lost_fences(ctx, rb)
 	}
 	if rb == nil || rb.count <= 0 {
 		report_misuse(ctx, .GPGPU, "async_readback_read called with empty or nil Async_Readback")

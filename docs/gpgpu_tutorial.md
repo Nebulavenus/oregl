@@ -126,7 +126,7 @@ defer oregl.reduction_destroy(ctx, &red)
 total, ok := oregl.reduction_run(ctx, &red, oregl.ping_pong_read_texture(ctx, &pp))
 ```
 
-`reduction_run` executes `ceil(log2(max(w, h)))` halving passes on the GPU and reads back only the final `1x1` pixel.
+`reduction_run` executes `ceil(log2(max(w, h)))` halving passes on the GPU and synchronously reads back the final `1x1` pixel. For zero-stall per-frame readbacks (especially on WebGL2), call `reduction_run_gpu(ctx, &red, tex)` and pipe the returned `1x1` `Framebuffer_Handle` into an `Async_Readback` ring (or sample `reduction_result_texture(ctx, &red)` directly in another shader pass).
 
 ---
 

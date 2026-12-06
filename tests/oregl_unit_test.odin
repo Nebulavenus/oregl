@@ -1798,3 +1798,82 @@ test_half_float_and_compressed_extension_limits_mock :: proc(t: ^testing.T) {
 	testing.expect(t, !astc_denied)
 	ctx.limits.compressed_texture_astc = true
 }
+
+@(test)
+test_reduction_gpu_and_async_readback_context_loss_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	red, rok := oregl.reduction_create(ctx, 8, 8, .Sum, .RGBA32F)
+	tex, tok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 8, height = 8, format = .RGBA32F})
+	rb, rbok := oregl.async_readback_create(ctx, 1, 1, .RGBA32F)
+	testing.expect(t, rok && tok && rbok)
+	defer oregl.reduction_destroy(ctx, &red)
+	defer oregl.texture_destroy(ctx, tex)
+	defer oregl.async_readback_destroy(ctx, &rb)
+
+	d0 := ms.draw_arrays_calls
+	res_fbo, gok := oregl.reduction_run_gpu(ctx, &red, tex)
+	testing.expect(t, gok && res_fbo.id != 0)
+	testing.expect_value(t, res_fbo, oregl.reduction_result_fbo(&red))
+	testing.expect(t, oregl.reduction_result_texture(ctx, &red).id != 0)
+	testing.expect(t, ms.draw_arrays_calls > d0)
+
+	testing.expect(t, oregl.async_readback_begin(ctx, &rb, res_fbo))
+	testing.expect(t, oregl.async_readback_begin(ctx, &rb, res_fbo))
+	testing.expect_value(t, rb.count, 2)
+
+	errs_before := ctx.stats.error_count
+	warns_before := ctx.stats.warning_count
+
+	oregl.notify_context_lost(ctx)
+	oregl.notify_context_restored(ctx)
+
+	out_px: [4]f32
+	testing.expect(t, !oregl.async_readback_poll(ctx, &rb, slice.to_bytes(out_px[:])))
+	testing.expect_value(t, rb.count, 0)
+	testing.expect_value(t, ctx.stats.error_count, errs_before)
+	testing.expect_value(t, ctx.stats.warning_count, warns_before)
+	testing.expect_value(t, ctx.stats.fence_count, 0)
+
+	testing.expect(t, oregl.async_readback_begin(ctx, &rb, res_fbo))
+	testing.expect(t, oregl.async_readback_poll(ctx, &rb, slice.to_bytes(out_px[:])))
+	testing.expect_value(t, rb.count, 0)
+
+	q, qok := oregl.query_create(ctx, .Any_Samples_Passed_Conservative)
+	testing.expect(t, qok)
+	defer oregl.query_destroy(ctx, q)
+	testing.expect(t, !oregl.query_is_pending(ctx, q))
+	testing.expect(t, oregl.query_begin(ctx, q))
+	testing.expect(t, oregl.query_is_pending(ctx, q))
+	testing.expect(t, oregl.query_end(ctx, q))
+	testing.expect(t, oregl.query_is_pending(ctx, q))
+	qval, qvok := oregl.query_result(ctx, q)
+	testing.expect(t, qvok && qval == 1)
+	testing.expect(t, !oregl.query_is_pending(ctx, q))
+
+	testing.expect(t, oregl.query_begin(ctx, q))
+	testing.expect(t, oregl.query_end(ctx, q))
+	testing.expect(t, oregl.query_is_pending(ctx, q))
+	oregl.notify_context_lost(ctx)
+	testing.expect(t, !oregl.query_is_pending(ctx, q))
+	oregl.notify_context_restored(ctx)
+	testing.expect(t, !oregl.query_is_pending(ctx, q))
+	testing.expect(t, oregl.query_begin(ctx, q))
+	testing.expect(t, oregl.query_end(ctx, q))
+	testing.expect(t, oregl.query_is_pending(ctx, q))
+	_, qvok2 := oregl.query_result(ctx, q)
+	testing.expect(t, qvok2)
+	testing.expect(t, !oregl.query_is_pending(ctx, q))
+
+	testing.expect_value(t, ms.double_delete_count, 0)
+}

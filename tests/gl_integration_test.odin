@@ -1651,6 +1651,19 @@ void main() {
 	testing.expect(t, math.abs(comp_out[2][0] - 40.0) < 0.001)
 	testing.expect(t, math.abs(comp_out[3][0] - 70.0) < 0.001)
 
+	rgpu, rgpu_ok := oregl.reduction_create(ctx, 4, 2, .Sum, .RGBA32F)
+	rgpu_rb, rgpu_rb_ok := oregl.async_readback_create(ctx, 1, 1, .RGBA32F)
+	testing.expect(t, rgpu_ok && rgpu_rb_ok)
+	defer oregl.reduction_destroy(ctx, &rgpu)
+	defer oregl.async_readback_destroy(ctx, &rgpu_rb)
+	rgpu_fbo, rgpu_run_ok := oregl.reduction_run_gpu(ctx, &rgpu, cd_tex)
+	testing.expect(t, rgpu_run_ok && rgpu_fbo == oregl.reduction_result_fbo(&rgpu))
+	testing.expect(t, oregl.reduction_result_texture(ctx, &rgpu).id != 0)
+	testing.expect(t, oregl.async_readback_begin(ctx, &rgpu_rb, rgpu_fbo))
+	rgpu_sum: [4]f32
+	testing.expect(t, oregl.async_readback_read(ctx, &rgpu_rb, slice.to_bytes(rgpu_sum[:])))
+	testing.expect(t, math.abs(rgpu_sum[0] - 360.0) < 0.01)
+
 	oregl.pop_debug_group(ctx)
 	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan"), oregl.GL_NO_ERROR)
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)

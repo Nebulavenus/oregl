@@ -12,6 +12,7 @@ Query_Resource :: struct {
 	target:    Query_Target,
 	active:    bool,
 	has_ended: bool,
+	pending:   bool,
 }
 
 Fence_Resource :: struct {
@@ -898,6 +899,7 @@ notify_context_lost :: proc(ctx: ^Context) {
 			slot.item.gl_id = 0
 			slot.item.active = false
 			slot.item.has_ended = false
+			slot.item.pending = false
 		}
 	}
 	for &slot in ctx.fences.slots {
@@ -1217,6 +1219,7 @@ query_begin :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
 	ctx.backend.begin_query(&ctx.backend, query_target_to_gl(res.target), res.gl_id)
 	res.active = true
 	res.has_ended = false
+	res.pending = true
 	ctx.active_query_targets[slot] = true
 	return true
 }
@@ -1242,6 +1245,17 @@ query_end :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
 		ctx.timer.gpu_query_active = false
 	}
 	return true
+}
+
+query_is_pending :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
+	if ctx == nil || ctx.context_lost {
+		return false
+	}
+	res, ok := pool_get(&ctx.queries, Handle(handle))
+	if !ok {
+		return false
+	}
+	return res.pending
 }
 
 query_result_available :: proc(ctx: ^Context, handle: Query_Handle) -> bool {
@@ -1273,6 +1287,7 @@ query_result :: proc(ctx: ^Context, handle: Query_Handle) -> (u32, bool) {
 		report_misuse(ctx, .Resource, "query_result called before query_begin/query_end completed")
 		return 0, false
 	}
+	res.pending = false
 	return ctx.backend.get_query_result(&ctx.backend, res.gl_id), true
 }
 
@@ -1289,6 +1304,7 @@ query_result_u64 :: proc(ctx: ^Context, handle: Query_Handle) -> (u64, bool) {
 		report_misuse(ctx, .Resource, "query_result_u64 called before query_begin/query_end completed")
 		return 0, false
 	}
+	res.pending = false
 	return ctx.backend.get_query_result_u64(&ctx.backend, res.gl_id), true
 }
 
@@ -1471,6 +1487,7 @@ restore_queries :: proc(ctx: ^Context) {
 		slot.item.gl_id = b.create_query(b)
 		slot.item.active = false
 		slot.item.has_ended = false
+		slot.item.pending = false
 	}
 }
 
