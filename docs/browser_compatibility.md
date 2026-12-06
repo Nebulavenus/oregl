@@ -61,6 +61,17 @@ For hard WebGL2 / OpenGL 3.3 Core / Odin SDK specification limits, see [`docs/pl
 - **Behavior:** Some devices expose `EXT_color_buffer_half_float` without `EXT_color_buffer_float`, or omit `EXT_float_blend` (forbidding hardware blending on 32-bit float FBOs).
 - **`oregl` Mitigation:** `oregl` probes and enables `EXT_color_buffer_half_float` (`ctx.limits.color_buffer_half_float`) and `EXT_float_blend` (`ctx.limits.float_blend`), allows `.RGBA16F` FBOs/renderbuffers when `color_buffer_half_float` is true, and validates blending against active FBO attachment formats.
 
+### 2.4 Chrome & Firefox: `requestAnimationFrame` Timestamps, Mixed Refresh Rates & `preserveDrawingBuffer`
+
+- **Affected Browsers:** Chrome / Edge / Firefox across 60 Hz, 120 Hz, and 144 Hz displays (and dual-GPU Windows laptops where browsers default to the integrated GPU under ANGLE D3D11).
+- **Root Causes of Web Speed-Up / Slow-Down & FPS Drops:**
+  1. **`odin.js` `exports.step` double-`requestAnimationFrame` trap**: `odin.runWasm(...)` automatically starts an internal `requestAnimationFrame` loop calling `exports.step(dt, odin_ctx)` whenever a WASM module exports `step` (and calls `exports._end()`, tearing down Odin's runtime, if `step` is omitted). Combining `odin.runWasm` + `@(export) step` with a manual JS `requestAnimationFrame` loop invokes simulation and rendering **twice per vsync** — running gameplay at **2.00× speed** and cutting GPU frame rate in half. Always export a non-`step` entrypoint (e.g., `frame_step`) and instantiate via `odin.setupDefaultImports` + `WebAssembly.instantiate` + `ex._start()` when driving `requestAnimationFrame` from JS.
+  2. **Mixing `performance.now()` and `rAF(now)`**: Initializing `lastTime = performance.now()` before `requestAnimationFrame(frame)` can produce a negative or skewed frame-0 delta in Chrome/Firefox because `rAF`'s `now` is the vsync paint timestamp. Always initialize `lastTime = null`, compute `wallDt` strictly from `now - lastTime`, and reset `lastTime = null` on `visibilitychange` when hidden.
+  3. **Over-tight `dt` clamp & HUD FPS distortion**: Clamping `dt` to `0.04–0.05s` (20–25 FPS) slows games into slow-motion whenever a frame exceeds 40–50 ms and makes FPS counters lie if they accumulate the clamped `dt`. Keep unclamped `wallDt` for FPS/ms telemetry and clamp simulation `simDt` to `0.10s` (10 FPS spiral-of-death cap) feeding a fixed 60 Hz accumulator.
+  4. **Per-frame GPU/CPU passes**: Stepping fluid, Gray-Scott, or Euler physics once per rendered frame runs 2.4× faster on a 144 Hz Chrome tab than on a 60 Hz Firefox/native window. Step gameplay and iterative GPGPU passes on a fixed-timestep accumulator (`1/60s`).
+  5. **`preserveDrawingBuffer: true` on ANGLE D3D11**: Forces extra backbuffer copies and compositor synchronization stalls; keep `preserve_drawing = false` unless post-frame `toDataURL()` outside `rAF` is explicitly required.
+  6. **Dual-GPU Laptops & Nested Raymarch Loops under ANGLE D3D11**: Browsers frequently run WebGL2 on the integrated GPU (e.g. AMD Radeon iGPU) while native OpenGL runs on the discrete GPU (e.g. GTX 1660 Ti), amplifying heavy nested raymarching shaders (such as 16-ray bilinear-fix Radiance Cascades). `examples/render2d/shaders/rc_cascade.frag` exposes both modes via `u_rc_quality` (`rc_bilinear_fix`): **2-Level Fast (4-ray)** as the high-FPS default and **4-Level Bilinear (16-ray)** selectable at runtime (`Q` / Inspector dropdown / `--set rc_bilinear_fix=1`).
+
 ---
 
 ## 3. Cross-Browser Verification Checklist

@@ -69,7 +69,8 @@ Engine :: struct {
 	bloom_combine_pass:    oregl.Compute_Pass,
 	present_crt_pass:      oregl.Compute_Pass,
 
-	watcher: oregl.Shader_Watcher,
+	fluid_accum: f32,
+	watcher:     oregl.Shader_Watcher,
 }
 
 @(private="file")
@@ -118,6 +119,7 @@ engine_clear_state_textures :: proc(eng: ^Engine) {
 	oregl.clear_color_attachment_f32(ctx, eng.composite_fbo, 0, zero_clr)
 	oregl.clear_color_attachment_f32(ctx, eng.water_fbo, 0, zero_clr)
 	oregl.clear_color_attachment_f32(ctx, eng.shadow_map_fbo, 0, zero_clr)
+	eng.fluid_accum = 0.0
 }
 
 engine_init :: proc(ctx: ^oregl.Context, width, height: i32, room_id := 0) -> (^Engine, bool) {
@@ -769,48 +771,65 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 	init_frame_i := st.frame_count == 0 ? i32(1) : i32(0)
 	impulse_count_u := u32(len(st.batch_impulses))
 
-	vel_u := fluid_velocity_bindings({
-		u_time          = st.time,
-		u_dt            = dt,
-		u_flags         = flags_u32,
-		u_init_frame    = init_frame_i,
-		u_impulse_count = impulse_count_u,
-		u_prev_vel      = {oregl.ping_pong_read_texture(ctx, &eng.vel), eng.linear_smp},
-		u_occluder      = {occluder_tex, eng.nearest_smp},
-	})
-	if !oregl.compute_pass_dispatch(ctx, eng.fluid_vel_pass, eng.vel_tmp_fbo, vel_u[:]) {
-		return false
+	fluid_steps := 0
+	if st.frame_count == 0 {
+		fluid_steps = 1
+		eng.fluid_accum = 0.0
+	} else {
+		eng.fluid_accum = min(eng.fluid_accum + dt, SIM_FIXED_DT * f32(MAX_FLUID_STEPS))
+		for eng.fluid_accum >= SIM_FIXED_DT && fluid_steps < MAX_FLUID_STEPS {
+			eng.fluid_accum -= SIM_FIXED_DT
+			fluid_steps += 1
+		}
 	}
-	if capture_trace { push_trace_line(st, "01A FluidVelocity (160x90) -> FluidVel_Tmp") }
 
-	proj_u := fluid_project_bindings({
-		u_dt         = dt,
-		u_flags      = flags_u32,
-		u_init_frame = init_frame_i,
-		u_vel        = {eng.vel_tmp_fbo, eng.linear_smp},
-		u_occluder   = {occluder_tex, eng.nearest_smp},
-	})
-	if !oregl.compute_pass_dispatch(ctx, eng.fluid_project_pass, oregl.ping_pong_write_fbo(&eng.vel), proj_u[:]) {
-		return false
+	fluid_pass_count := 0
+	for fs in 0 ..< fluid_steps {
+		step_init_i := (init_frame_i != 0 && fs == 0) ? i32(1) : i32(0)
+		vel_u := fluid_velocity_bindings({
+			u_time          = st.time,
+			u_dt            = SIM_FIXED_DT,
+			u_flags         = flags_u32,
+			u_init_frame    = step_init_i,
+			u_impulse_count = impulse_count_u,
+			u_prev_vel      = {oregl.ping_pong_read_texture(ctx, &eng.vel), eng.linear_smp},
+			u_occluder      = {occluder_tex, eng.nearest_smp},
+		})
+		if !oregl.compute_pass_dispatch(ctx, eng.fluid_vel_pass, eng.vel_tmp_fbo, vel_u[:]) {
+			return false
+		}
+
+		proj_u := fluid_project_bindings({
+			u_dt         = SIM_FIXED_DT,
+			u_flags      = flags_u32,
+			u_init_frame = step_init_i,
+			u_vel        = {eng.vel_tmp_fbo, eng.linear_smp},
+			u_occluder   = {occluder_tex, eng.nearest_smp},
+		})
+		if !oregl.compute_pass_dispatch(ctx, eng.fluid_project_pass, oregl.ping_pong_write_fbo(&eng.vel), proj_u[:]) {
+			return false
+		}
+		oregl.ping_pong_swap(&eng.vel)
+
+		den_u := fluid_density_bindings({
+			u_dt            = SIM_FIXED_DT,
+			u_dissipation   = cfg.smoke_dissipation,
+			u_flags         = flags_u32,
+			u_init_frame    = step_init_i,
+			u_impulse_count = impulse_count_u,
+			u_vel           = {oregl.ping_pong_read_texture(ctx, &eng.vel), eng.linear_smp},
+			u_occluder      = {occluder_tex, eng.nearest_smp},
+		})
+		if !oregl.compute_pass_step(ctx, eng.fluid_den_pass, &eng.den, U_FLUID_DENSITY_U_PREV_DEN, den_u[:], nil, eng.linear_smp) {
+			return false
+		}
+		fluid_pass_count += 3
 	}
-	oregl.ping_pong_swap(&eng.vel)
 	vel_tex := oregl.ping_pong_read_texture(ctx, &eng.vel)
-	if capture_trace { push_trace_line(st, "01B FluidProject  (160x90) -> FluidVel") }
-
-	den_u := fluid_density_bindings({
-		u_dt            = dt,
-		u_dissipation   = cfg.smoke_dissipation,
-		u_flags         = flags_u32,
-		u_init_frame    = init_frame_i,
-		u_impulse_count = impulse_count_u,
-		u_vel           = {vel_tex, eng.linear_smp},
-		u_occluder      = {occluder_tex, eng.nearest_smp},
-	})
-	if !oregl.compute_pass_step(ctx, eng.fluid_den_pass, &eng.den, U_FLUID_DENSITY_U_PREV_DEN, den_u[:], nil, eng.linear_smp) {
-		return false
-	}
 	den_tex := oregl.ping_pong_read_texture(ctx, &eng.den)
-	if capture_trace { push_trace_line(st, "01C FluidDensity  (160x90) -> FluidDen") }
+	if capture_trace {
+		push_trace_line(st, "01  FluidFixed60  (%d steps, 160x90) -> FluidVel/Den", fluid_steps)
+	}
 
 	mrt_clears := [4]Maybe([4]f32){
 		[4]f32{0.055, 0.075, 0.115, 1.0},
@@ -854,7 +873,7 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 	}
 	if capture_trace { push_trace_line(st, "02  SceneMRT x4   (%d sprites + %d pools)", len(st.batch_sprites), len(st.batch_pools)) }
 
-	pass_count := 4
+	pass_count := fluid_pass_count + 1
 
 	need_shadow_map := cfg.lighting_mode == .Generic_Raymarch || cfg.inspect_pass == .Shadow_Map
 	if need_shadow_map {
@@ -911,6 +930,7 @@ engine_render_frame :: proc(eng: ^Engine, dt: f32) -> bool {
 				u_cascade_count = u32(RC_CASCADES),
 				u_probe_step    = u32(1) << c,
 				u_angle_dim     = u32(2) << c,
+				u_rc_quality    = cfg.rc_bilinear_fix ? u32(1) : u32(0),
 				u_t_start       = t_start,
 				u_t_end         = t_end,
 				u_up_t_start    = up_t_start,
@@ -1090,8 +1110,8 @@ engine_step_and_render :: proc(eng: ^Engine, dt: f32) -> bool {
 	if eng == nil || eng.ctx == nil || eng.ctx.context_lost {
 		return false
 	}
-	clamped_dt := clamp(dt, f32(0.0005), f32(0.05))
-	update_simulation(&eng.state, clamped_dt)
+	clamped_dt := clamp(dt, f32(0.0), MAX_FRAME_DT)
+	_ = step_simulation_fixed(&eng.state, clamped_dt)
 	return engine_render_frame(eng, clamped_dt)
 }
 
@@ -1102,6 +1122,7 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (passed: bool, gl_err: u3
 	saved_room := eng.state.config.room_id
 	saved_mode := eng.state.config.lighting_mode
 	saved_pass := eng.state.config.inspect_pass
+	saved_rc_bilinear := eng.state.config.rc_bilinear_fix
 	dt := f32(1.0 / 60.0)
 
 	modes := [4]Lighting_Mode{.Raymarch_28, .JFA_SDF, .Radiance_Cascades, .Generic_Raymarch}
@@ -1111,11 +1132,19 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (passed: bool, gl_err: u3
 	for room in 0 ..< ROOM_COUNT {
 		switch_room(&eng.state, eng, room)
 		eng.state.config.lighting_mode = modes[room]
+		eng.state.config.rc_bilinear_fix = false
 		for _ in 0 ..< 4 {
 			if !engine_step_and_render(eng, dt) {
 				all_ok = false
 				break
 			}
+		}
+		if all_ok && modes[room] == .Radiance_Cascades {
+			eng.state.config.rc_bilinear_fix = true
+			if !engine_step_and_render(eng, dt) {
+				all_ok = false
+			}
+			eng.state.config.rc_bilinear_fix = false
 		}
 		if !all_ok {
 			break
@@ -1155,6 +1184,7 @@ engine_run_smoke_verification :: proc(eng: ^Engine) -> (passed: bool, gl_err: u3
 	switch_room(&eng.state, eng, saved_room)
 	eng.state.config.lighting_mode = saved_mode
 	eng.state.config.inspect_pass = saved_pass
+	eng.state.config.rc_bilinear_fix = saved_rc_bilinear
 	_ = engine_step_and_render(eng, dt)
 
 	gl_err = u32(oregl.get_error(eng.ctx))

@@ -131,7 +131,7 @@ run_demo :: proc(smoke_mode: bool) -> int {
 		}
 
 		now := sdl.GetTicksNS()
-		dt := f32(f64(now - prev_ticks) / 1e9)
+		dt := clamp(f32(f64(now - prev_ticks) * 1e-9), f32(0.0), f32(0.1))
 		prev_ticks = now
 
 		demo_shared.demo_step(&demo, dt)

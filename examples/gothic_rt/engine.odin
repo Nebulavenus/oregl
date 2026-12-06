@@ -1231,7 +1231,7 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 		return
 	}
 
-	dt := clamp(raw_dt, f32(0.001), f32(0.04))
+	dt := clamp(raw_dt, f32(0.0), f32(0.1))
 	sim_dt := eng.settings.slow_mo ? dt * 0.25 : dt
 
 	oregl.begin_frame(ctx, f64(dt))

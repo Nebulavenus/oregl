@@ -853,7 +853,7 @@ step_physics :: proc(pw: ^Physics_World, dt, wind_strength: f32, guard_enable: b
 		pw.guard.bones[i].prev_quat = pw.guard.bones[i].quat
 	}
 
-	pw.accum_dt = min(pw.accum_dt + dt, FIXED_PHYSICS_DT * 3.0)
+	pw.accum_dt = min(pw.accum_dt + dt, FIXED_PHYSICS_DT * 6.0)
 	for pw.accum_dt >= FIXED_PHYSICS_DT {
 		step_physics_one_fixed(pw, FIXED_PHYSICS_DT, wind_strength, guard_enable)
 		pw.accum_dt -= FIXED_PHYSICS_DT

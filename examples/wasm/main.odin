@@ -49,7 +49,7 @@ main :: proc() {
 }
 
 @(export)
-step :: proc "contextless" (dt: f64) -> bool {
+frame_step :: proc "contextless" (dt: f64) -> bool {
 	context = runtime.default_context()
 	if !g_ready {
 		return false

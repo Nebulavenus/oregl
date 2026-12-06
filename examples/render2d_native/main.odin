@@ -71,10 +71,14 @@ parse_options :: proc() -> Native_Options {
 update_window_title :: proc(window: ^sdl.Window, eng: ^r2d.Engine) {
 	cfg := eng.state.config
 	meta := r2d.PASS_METADATA[int(cfg.inspect_pass)]
+	light_label := r2d.LIGHTING_MODE_NAMES[int(cfg.lighting_mode)]
+	if cfg.lighting_mode == .Radiance_Cascades {
+		light_label = cfg.rc_bilinear_fix ? "Radiance Cascades GI (4-Level)" : "Radiance Cascades GI (2-Level)"
+	}
 	title := fmt.ctprintf(
 		"oregl render2d | %s | %s | %s | %dx%d",
 		r2d.ROOM_NAMES[cfg.room_id],
-		r2d.LIGHTING_MODE_NAMES[int(cfg.lighting_mode)],
+		light_label,
 		meta.name,
 		eng.screen_w,
 		eng.screen_h,
@@ -156,6 +160,9 @@ poll_events :: proc(window: ^sdl.Window, eng: ^r2d.Engine) -> bool {
 			case sdl.K_L:
 				next_m := (int(st.config.lighting_mode) + 1) % len(r2d.LIGHTING_MODE_NAMES)
 				st.config.lighting_mode = r2d.Lighting_Mode(next_m)
+				update_window_title(window, eng)
+			case sdl.K_Q:
+				st.config.rc_bilinear_fix = !st.config.rc_bilinear_fix
 				update_window_title(window, eng)
 			case sdl.K_TAB:
 				r2d.switch_room(st, eng, (st.config.room_id + 1) % r2d.ROOM_COUNT)
@@ -315,7 +322,7 @@ run_render2d_native :: proc(opts: Native_Options) -> int {
 	for {
 		free_all(context.temp_allocator)
 		now_ns := sdl.GetTicksNS()
-		dt := clamp(f32(f64(now_ns - last_ns) * 1e-9), f32(0.0005), f32(0.05))
+		dt := clamp(f32(f64(now_ns - last_ns) * 1e-9), f32(0.0), r2d.MAX_FRAME_DT)
 		last_ns = now_ns
 
 		if !poll_events(win, eng) {

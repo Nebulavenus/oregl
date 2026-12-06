@@ -498,6 +498,7 @@ U_RC_CASCADE_U_CASCADE_IDX :: "u_cascade_idx"
 U_RC_CASCADE_U_CASCADE_COUNT :: "u_cascade_count"
 U_RC_CASCADE_U_PROBE_STEP :: "u_probe_step"
 U_RC_CASCADE_U_ANGLE_DIM :: "u_angle_dim"
+U_RC_CASCADE_U_RC_QUALITY :: "u_rc_quality"
 U_RC_CASCADE_U_T_START :: "u_t_start"
 U_RC_CASCADE_U_T_END :: "u_t_end"
 U_RC_CASCADE_U_UP_T_START :: "u_up_t_start"
@@ -509,6 +510,7 @@ Rc_Cascade_Uniforms :: struct {
 	u_cascade_count: Maybe(u32),
 	u_probe_step: Maybe(u32),
 	u_angle_dim: Maybe(u32),
+	u_rc_quality: Maybe(u32),
 	u_t_start: Maybe(f32),
 	u_t_end: Maybe(f32),
 	u_up_t_start: Maybe(f32),
@@ -517,8 +519,8 @@ Rc_Cascade_Uniforms :: struct {
 	u_upper_cascade: Maybe(oregl.Sampled_Texture),
 }
 
-rc_cascade_bindings :: proc(u: Rc_Cascade_Uniforms) -> [10]oregl.Uniform_Binding {
-	out: [10]oregl.Uniform_Binding
+rc_cascade_bindings :: proc(u: Rc_Cascade_Uniforms) -> [11]oregl.Uniform_Binding {
+	out: [11]oregl.Uniform_Binding
 	n := 0
 	if v, ok := u.u_cascade_idx.?; ok {
 		out[n] = {name = "u_cascade_idx", value = v}
@@ -534,6 +536,10 @@ rc_cascade_bindings :: proc(u: Rc_Cascade_Uniforms) -> [10]oregl.Uniform_Binding
 	}
 	if v, ok := u.u_angle_dim.?; ok {
 		out[n] = {name = "u_angle_dim", value = v}
+		n += 1
+	}
+	if v, ok := u.u_rc_quality.?; ok {
+		out[n] = {name = "u_rc_quality", value = v}
 		n += 1
 	}
 	if v, ok := u.u_t_start.?; ok {

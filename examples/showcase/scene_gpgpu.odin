@@ -16,6 +16,7 @@ Scene5_State :: struct {
 	linear_sampler: oregl.Sampler_Handle,
 	can_linear:     bool,
 	last_preset:    i32,
+	step_accum:     f32,
 }
 
 S5_SEED_FRAG :: `#version 300 es
@@ -250,8 +251,12 @@ scene5_render :: proc(sc: ^Showcase, dt: f32) {
 	}
 
 	if !sc.params.paused {
-		substeps := int(clamp(sc.params.s5_substeps, i32(1), i32(16)))
-		for s in 0 ..< substeps {
+		base_substeps := int(clamp(sc.params.s5_substeps, i32(1), i32(16)))
+		step_dt := f32(1.0) / f32(base_substeps * 60)
+		max_steps := base_substeps * 2
+		sc.s5.step_accum = min(sc.s5.step_accum + dt * sc.params.time_scale, step_dt * f32(max_steps))
+		s := 0
+		for sc.s5.step_accum >= step_dt && s < max_steps {
 			brush_on: f32 = (sc.pointer_down && s == 0) ? 1.0 : 0.0
 			su := [7]oregl.Uniform_Binding{
 				{name = "u_state", value = oregl.ping_pong_read_texture(ctx, &sc.s5.pp, 0)},
@@ -264,6 +269,8 @@ scene5_render :: proc(sc: ^Showcase, dt: f32) {
 			}
 			oregl.compute_pass_dispatch(ctx, sc.s5.pass_step, oregl.ping_pong_write_fbo(&sc.s5.pp), su[:])
 			oregl.ping_pong_swap(&sc.s5.pp)
+			sc.s5.step_accum -= step_dt
+			s += 1
 		}
 	}
 
@@ -736,8 +743,9 @@ Scene8_State :: struct {
 	scatter_add:  oregl.Scatter_Pass,
 	scatter_max:  oregl.Scatter_Pass,
 	scatter_hist: oregl.Scatter_Pass,
-	pass_diffuse: oregl.Compute_Pass,
-	pass_display: oregl.Compute_Pass,
+	pass_diffuse:  oregl.Compute_Pass,
+	pass_display:  oregl.Compute_Pass,
+	diffuse_accum: f32,
 }
 
 S8_AGENT_TF_VERT :: `#version 300 es
@@ -1098,14 +1106,21 @@ scene8_render :: proc(sc: ^Showcase, dt: f32) {
 	}
 
 	if !sc.params.paused && sc.params.s8_mode == 0 {
-		dfu := [4]oregl.Uniform_Binding{
-			{name = "u_trail", value = oregl.ping_pong_read_texture(ctx, &sc.s8.trail_pp, 0)},
-			{name = "u_deposit", value = oregl.framebuffer_color_texture(ctx, sc.s8.deposit_fb, 0)},
-			{name = "u_texel", value = [2]f32{1.0 / f32(S8_GRID), 1.0 / f32(S8_GRID)}},
-			{name = "u_decay", value = sc.params.s8_decay},
+		diff_dt :: f32(1.0 / 60.0)
+		sc.s8.diffuse_accum = min(sc.s8.diffuse_accum + dt * sc.params.time_scale, diff_dt * 2.0)
+		dsteps := 0
+		for sc.s8.diffuse_accum >= diff_dt && dsteps < 2 {
+			dfu := [4]oregl.Uniform_Binding{
+				{name = "u_trail", value = oregl.ping_pong_read_texture(ctx, &sc.s8.trail_pp, 0)},
+				{name = "u_deposit", value = oregl.framebuffer_color_texture(ctx, sc.s8.deposit_fb, 0)},
+				{name = "u_texel", value = [2]f32{1.0 / f32(S8_GRID), 1.0 / f32(S8_GRID)}},
+				{name = "u_decay", value = sc.params.s8_decay},
+			}
+			oregl.compute_pass_dispatch(ctx, sc.s8.pass_diffuse, oregl.ping_pong_write_fbo(&sc.s8.trail_pp), dfu[:])
+			oregl.ping_pong_swap(&sc.s8.trail_pp)
+			sc.s8.diffuse_accum -= diff_dt
+			dsteps += 1
 		}
-		oregl.compute_pass_dispatch(ctx, sc.s8.pass_diffuse, oregl.ping_pong_write_fbo(&sc.s8.trail_pp), dfu[:])
-		oregl.ping_pong_swap(&sc.s8.trail_pp)
 	}
 
 	if sc.params.s8_show_hist {

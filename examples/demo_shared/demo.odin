@@ -27,6 +27,7 @@ Demo :: struct {
 	watcher:         oregl.Shader_Watcher,
 	watcher_ready:   bool,
 	time:            f32,
+	rd_accum:        f32,
 	use_float_field: bool,
 }
 
@@ -214,7 +215,7 @@ demo_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) 
 }
 
 demo_step :: proc(d: ^Demo, dt: f32) {
-	clamped_dt := clamp(dt, 0.001, 0.05)
+	clamped_dt := clamp(dt, f32(0.0), f32(0.1))
 	if !d.watcher_ready {
 		d.watcher = oregl.shader_watcher_init(d.ctx, 0.25)
 		oregl.shader_watcher_set_base_dir(&d.watcher, SHDC_SHADER_DIR)
@@ -242,8 +243,13 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		u_texel = [2]f32{1.0 / f32(GRID_SIZE), 1.0 / f32(GRID_SIZE)},
 		u_dt    = f32(1.0),
 	})
-	for _ in 0 ..< 4 {
+	rd_step_dt :: f32(1.0 / 240.0)
+	d.rd_accum = min(d.rd_accum + clamped_dt, rd_step_dt * 8.0)
+	rd_steps := 0
+	for d.rd_accum >= rd_step_dt && rd_steps < 8 {
 		oregl.compute_pass_step(d.ctx, d.sim_pass, &d.field, U_SIM_U_STATE, sim_uniforms[:])
+		d.rd_accum -= rd_step_dt
+		rd_steps += 1
 	}
 
 	tf_uniforms := particle_tf_bindings({u_dt = clamped_dt})

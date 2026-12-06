@@ -149,7 +149,7 @@ main :: proc() {
 }
 
 @(export)
-step :: proc "contextless" (dt: f64) -> bool {
+frame_step :: proc "contextless" (dt: f64) -> bool {
     context = runtime.default_context()
     if !g_ready { return false }
     app.frame(&g_app, dt)
@@ -179,7 +179,7 @@ on_context_restored :: proc "contextless" () {
 
 ### Minimal Standalone `index.html`
 
-> **Note on `step(dt: f64)`**: Odin's default `odin.js` animation loop calls an exported `step(dt: f32)` if you omit a JS frame loop. When driving `requestAnimationFrame` manually (as below and in [`examples/wasm/index.html`](../examples/wasm/index.html)), you control the exact signature (`f64`), HiDPI canvas resize, and context-loss events:
+> **Important (`odin.js` double-`rAF` trap)**: `odin.runWasm(...)` automatically starts its own `requestAnimationFrame` loop whenever your WASM module exports `step` (and calls `exports._end()`, tearing down Odin's runtime, when `step` is absent). Combining `odin.runWasm` + `@(export) step` with a manual JS `requestAnimationFrame` loop runs your game loop **twice per vsync** (2× speed and half FPS). When driving `requestAnimationFrame` manually (as below and in [`examples/wasm/index.html`](../examples/wasm/index.html)), export a non-`step` symbol such as `frame_step` and instantiate via `odin.setupDefaultImports` + `ex._start()`:
 
 ```html
 <!DOCTYPE html>
@@ -204,15 +204,23 @@ on_context_restored :: proc "contextless" () {
       };
       syncSize();
       const mem = new odin.WasmMemoryInterface();
-      await odin.runWasm("app.wasm", null, {}, mem);
-      const ex = mem.exports;
+      mem.setIntSize(4);
+      const imports = odin.setupDefaultImports(mem, null, mem.memory);
+      const resp = await fetch("app.wasm", { cache: "no-store" });
+      const wasm = await WebAssembly.instantiate(await resp.arrayBuffer(), imports);
+      const ex = wasm.instance.exports;
+      mem.setExports(ex);
+      if (ex.memory) mem.setMemory(ex.memory);
+      if (ex._start) ex._start();
       canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); ex.on_context_lost?.(); });
       canvas.addEventListener("webglcontextrestored", () => ex.on_context_restored?.());
-      let last = performance.now();
+      let last = null;
+      document.addEventListener("visibilitychange", () => { if (document.hidden) last = null; });
       const loop = (now) => {
-        if (syncSize()) ex.on_resize?.(canvas.width, canvas.height);
-        ex.step?.(Math.min(0.05, (now - last) * 0.001));
+        const dt = (last !== null && now >= last) ? Math.min(0.1, (now - last) * 0.001) : 0;
         last = now;
+        if (syncSize()) ex.on_resize?.(canvas.width, canvas.height);
+        ex.frame_step?.(dt);
         requestAnimationFrame(loop);
       };
       requestAnimationFrame(loop);

@@ -69,6 +69,7 @@ Render_Config :: struct {
 	sdf_ao_strength:     f32,
 	rc_emissive_boost:   f32,
 	rc_bounce:           f32,
+	rc_bilinear_fix:     bool,
 	generic_softness:    f32,
 	generic_absorption:  f32,
 	generic_step_px:     f32,
@@ -83,6 +84,7 @@ App_State :: struct {
 	camera_px:       [2]f32,
 	ping_idx:        int,
 	time:            f32,
+	sim_accum:       f32,
 	frame_count:     u32,
 	player:          Player_State,
 	lantern:         [2]f32,
@@ -153,6 +155,7 @@ default_render_config :: proc() -> Render_Config {
 		sdf_ao_strength     = 0.45,
 		rc_emissive_boost   = 12.0,
 		rc_bounce           = 0.55,
+		rc_bilinear_fix     = false,
 		generic_softness    = 0.065,
 		generic_absorption  = 0.24,
 		generic_step_px     = 1.75,
@@ -229,6 +232,7 @@ switch_room :: proc(state: ^App_State, eng: ^Engine, room_id: int) {
 	state.cursor.drag_accum = {0.0, 0.0}
 	state.cursor.is_down = false
 	state.ping_idx = 0
+	state.sim_accum = 0.0
 	state.frame_count = 0
 	state.input.burst_timer = DEFAULT_BURST_SEC
 	if eng != nil {
@@ -243,6 +247,7 @@ reset_app_state :: proc(state: ^App_State, eng: ^Engine) {
 	state.config.room_id = rid
 	state.show_hud = show_hud
 	state.time = 0.0
+	state.sim_accum = 0.0
 	clear_held_inputs(state)
 	switch_room(state, eng, rid)
 }
@@ -298,7 +303,7 @@ update_simulation :: proc(state: ^App_State, dt: f32) {
 		target_vx += move_speed
 		p.facing = 1.0
 	}
-	p.vel.x = linalg.lerp(p.vel.x, target_vx, min(f32(1.0), dt * (in_water ? f32(6.0) : f32(14.0))))
+	p.vel.x = linalg.lerp(p.vel.x, target_vx, 1.0 - math.exp(-dt * (in_water ? f32(6.0) : f32(14.0))))
 
 	if in_water {
 		p.vel.y += 0.25 * dt
@@ -364,7 +369,19 @@ update_simulation :: proc(state: ^App_State, dt: f32) {
 		}
 	}
 
-	p.squish = linalg.lerp(p.squish, f32(0.0), min(f32(1.0), dt * 11.0))
+	p.squish = linalg.lerp(p.squish, f32(0.0), 1.0 - math.exp(-dt * 11.0))
+}
+
+step_simulation_fixed :: proc(state: ^App_State, raw_dt: f32) -> int {
+	clamped_dt := clamp(raw_dt, f32(0.0), MAX_FRAME_DT)
+	state.sim_accum = min(state.sim_accum + clamped_dt, SIM_FIXED_DT * f32(MAX_SIM_STEPS))
+	steps := 0
+	for state.sim_accum >= SIM_FIXED_DT && steps < MAX_SIM_STEPS {
+		update_simulation(state, SIM_FIXED_DT)
+		state.sim_accum -= SIM_FIXED_DT
+		steps += 1
+	}
+	return steps
 }
 
 push_trace_line :: proc(state: ^App_State, format: string, args: ..any) {
@@ -462,6 +479,8 @@ apply_state_overrides :: proc(state: ^App_State, eng: ^Engine, overrides: []stri
 			if f, ok := strconv.parse_f32(v); ok { cfg.rc_emissive_boost = clamp(f, 1.0, 24.0) }
 		case "rc_bounce":
 			if f, ok := strconv.parse_f32(v); ok { cfg.rc_bounce = clamp(f, 0.0, 0.85) }
+		case "rc_bilinear_fix":
+			cfg.rc_bilinear_fix = b
 		case "generic_softness":
 			if f, ok := strconv.parse_f32(v); ok { cfg.generic_softness = clamp(f, 0.0, 0.35) }
 		case "generic_absorption":

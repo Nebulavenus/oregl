@@ -15,9 +15,7 @@ uniform sampler2D u_normal;
 uniform sampler2D u_sdf;
 
 vec3 fetch_c0_probe(int px, int py, int ax, int ay) {
-	float tx = float(px * 2 + ax) + 0.5;
-	float ty = float(py * 2 + ay) + 0.5;
-	return textureLod(u_c0, vec2(tx, ty) / RC_ATLAS_RES, 0.0).rgb;
+	return texelFetch(u_c0, ivec2(px * 2 + ax, py * 2 + ay), 0).rgb;
 }
 
 vec3 sample_c0_angle(int x0, int y0, int x1, int y1, vec2 w, int k) {

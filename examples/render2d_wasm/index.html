@@ -140,6 +140,20 @@
         .emerald { color: #34d399; }
         .sky { color: #38bdf8; }
         .muted { color: #94a3b8; }
+        .ctrl-disabled {
+            opacity: 0.36;
+            cursor: not-allowed;
+        }
+        .ctrl-disabled * {
+            cursor: not-allowed !important;
+        }
+        select:disabled, input:disabled, button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        button:disabled:hover {
+            background: rgba(30, 41, 59, 0.90);
+        }
         #errorModal {
             position: fixed;
             inset: 0;
@@ -201,6 +215,10 @@
                     <option value="2">2: Radiance Cascades GI</option>
                     <option value="3">3: Generic Raymarch (Cone)</option>
                 </select>
+                <select id="selRcQuality" class="mono">
+                    <option value="0" selected>RC: 2-Level Fast (4-ray)</option>
+                    <option value="1">RC: 4-Level Bilinear (16-ray)</option>
+                </select>
                 <select id="selPass" class="mono">
                     <option value="0">01 Fluid Velocity (160x90)</option>
                     <option value="1">02 Fluid Smoke (160x90)</option>
@@ -254,27 +272,27 @@
 
             <div class="sec">
                 <div class="mono sec-title">Shader Tuning</div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Bloom Intensity</span><span id="valBloom" class="mono sky">0.85</span></div>
                     <input id="sldBloom" type="range" min="0.0" max="2.0" step="0.05" value="0.85">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Ambient Darkness</span><span id="valAmbient" class="mono sky">0.12</span></div>
                     <input id="sldAmbient" type="range" min="0.02" max="0.60" step="0.02" value="0.12">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>CRT Strength</span><span id="valCrt" class="mono sky">0.42</span></div>
                     <input id="sldCrt" type="range" min="0.0" max="1.0" step="0.02" value="0.42">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Smoke Dissipation</span><span id="valSmoke" class="mono sky">0.985</span></div>
                     <input id="sldSmoke" type="range" min="0.930" max="0.996" step="0.002" value="0.985">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>RC Emissive Boost</span><span id="valRcBoost" class="mono sky">12.0</span></div>
                     <input id="sldRcBoost" type="range" min="1.0" max="24.0" step="0.5" value="12.0">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>SDF Softness</span><span id="valSdfSoft" class="mono sky">10.0</span></div>
                     <input id="sldSdfSoft" type="range" min="2.0" max="32.0" step="1.0" value="10.0">
                 </div>
@@ -312,10 +330,22 @@
         }
         syncCanvasSize();
 
+        async function loadOdinWasm(wasmPath, mem) {
+            mem.setIntSize(4);
+            const imports = odin.setupDefaultImports(mem, null, mem.memory);
+            const response = await fetch(wasmPath, { cache: "no-store" });
+            if (!response.ok) throw new Error(`Failed to fetch ${wasmPath}: HTTP ${response.status}`);
+            const wasm = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+            const ex = wasm.instance.exports;
+            mem.setExports(ex);
+            if (ex.memory) mem.setMemory(ex.memory);
+            if (ex._start) ex._start();
+            return ex;
+        }
+
         try {
             const mem = new odin.WasmMemoryInterface();
-            await odin.runWasm("oregl_render2d.wasm", null, {}, mem);
-            const ex = mem.exports;
+            const ex = await loadOdinWasm("oregl_render2d.wasm", mem);
             window.__OREGL_EXPORTS__ = ex;
 
             const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
@@ -323,9 +353,48 @@
             window.__OREGL_STATUS__.passed = passed;
             hudStatus.textContent = `oregl WebGL2 | Render2D self-test: ${passed ? "PASS" : "FAIL"}`;
 
+            function setCtrlEnabled(id, enabled, reason) {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.disabled = !enabled;
+                const wrap = el.closest(".ctrl-group") || el.closest("label") || el;
+                wrap.classList.toggle("ctrl-disabled", !enabled);
+                wrap.title = enabled ? "" : reason;
+            }
+
+            function updateControlStates() {
+                const lightingMode = parseInt(document.getElementById("selLighting").value, 10);
+                const inspectPass = parseInt(document.getElementById("selPass").value, 10);
+                const isFinalPass = inspectPass === 12;
+                const isRc = lightingMode === 2;
+                const isSdf = lightingMode === 1;
+                const isTopDown = ex.get_stat(7) !== 0;
+
+                const fluidOn = document.getElementById("chkFluid").checked;
+                const shadowsOn = document.getElementById("chkShadows").checked;
+                const bloomOn = document.getElementById("chkBloom").checked;
+                const crtOn = document.getElementById("chkCrt").checked;
+
+                setCtrlEnabled("selRcQuality", isRc, "Only active in Radiance Cascades GI mode");
+                setCtrlEnabled("chkShadows", !isRc, "Radiance Cascades traces GI occlusion automatically");
+                setCtrlEnabled("chkWater", inspectPass >= 10, "Only visible in passes 11-13");
+                setCtrlEnabled("chkBloom", isFinalPass, "Only visible in pass 13 (Final CRT Composite)");
+                setCtrlEnabled("chkCrt", isFinalPass, "Only visible in pass 13 (Final CRT Composite)");
+                setCtrlEnabled("chkGrain", isFinalPass, "Only visible in pass 13 (Final CRT Composite)");
+                setCtrlEnabled("chkStress", !(isTopDown && isRc), "Darkwood stress lights are unused in Radiance Cascades mode");
+                setCtrlEnabled("btnBurst", fluidOn, "Enable Fluid Smoke to trigger a smoke burst");
+
+                setCtrlEnabled("sldBloom", bloomOn && isFinalPass, !isFinalPass ? "Only visible in pass 13 (Final CRT Composite)" : "Enable Multi-Bloom to adjust");
+                setCtrlEnabled("sldCrt", crtOn && isFinalPass, !isFinalPass ? "Only visible in pass 13 (Final CRT Composite)" : "Enable CRT Display to adjust");
+                setCtrlEnabled("sldSmoke", fluidOn, "Enable Fluid Smoke to adjust");
+                setCtrlEnabled("sldRcBoost", isRc, "Only active in Radiance Cascades GI mode");
+                setCtrlEnabled("sldSdfSoft", isSdf && shadowsOn, !isSdf ? "Only active in JFA SDF Shadows mode" : "Enable 2D Shadows to adjust");
+            }
+
             function syncUiFromEngine() {
                 document.getElementById("selRoom").value = String(ex.get_room());
                 document.getElementById("selLighting").value = String(ex.get_lighting_mode());
+                document.getElementById("selRcQuality").value = String(ex.get_flag(11));
                 document.getElementById("selPass").value = String(ex.get_inspect_pass());
                 const flagMap = [
                     ["chkFluid", 0], ["chkShadows", 1], ["chkWater", 2], ["chkBloom", 3],
@@ -341,6 +410,7 @@
                 hudHelp.textContent = isTopDown
                     ? "WASD/Shift: Move • Mouse: Aim • Click: Flare • E: Door/Gen • F: Light • Tab: Room • H: HUD"
                     : "WASD/Space: Blob • L: Lighting • Tab: Room • Drag: Smoke • Click: Lantern • H: HUD";
+                updateControlStates();
             }
             syncUiFromEngine();
 
@@ -376,6 +446,9 @@
                     syncUiFromEngine();
                 } else if (e.code === "KeyL") {
                     ex.set_lighting_mode((ex.get_lighting_mode() + 1) % 4);
+                    syncUiFromEngine();
+                } else if (e.code === "KeyQ") {
+                    ex.set_flag(11, ex.get_flag(11) ? 0 : 1);
                     syncUiFromEngine();
                 } else if (e.code === "KeyB") {
                     ex.trigger_burst();
@@ -446,9 +519,14 @@
             });
             document.getElementById("selLighting").addEventListener("change", (e) => {
                 ex.set_lighting_mode(parseInt(e.target.value, 10));
+                updateControlStates();
+            });
+            document.getElementById("selRcQuality").addEventListener("change", (e) => {
+                ex.set_flag(11, parseInt(e.target.value, 10));
             });
             document.getElementById("selPass").addEventListener("change", (e) => {
                 ex.set_inspect_pass(parseInt(e.target.value, 10));
+                updateControlStates();
             });
             document.getElementById("btnBurst").addEventListener("click", () => ex.trigger_burst());
             document.getElementById("btnReset").addEventListener("click", () => { ex.reset_scene(); syncUiFromEngine(); });
@@ -468,6 +546,7 @@
             for (const [id, fid] of flagIds) {
                 document.getElementById(id).addEventListener("change", (e) => {
                     ex.set_flag(fid, e.target.checked ? 1 : 0);
+                    updateControlStates();
                 });
             }
 
@@ -487,24 +566,30 @@
                 });
             }
 
-            let lastTime = performance.now();
+            let lastTime = null;
             let fpsAccum = 0, fpsFrames = 0, uiTimer = 0;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) lastTime = null;
+            });
 
             function frame(now) {
                 if (syncCanvasSize() && ex.resize_canvas) {
                     ex.resize_canvas(canvas.width, canvas.height);
                 }
-                const dt = Math.min(Math.max((now - lastTime) * 0.001, 0.0005), 0.05);
+                const wallDt = (lastTime !== null && now >= lastTime) ? (now - lastTime) * 0.001 : 0;
                 lastTime = now;
+                const simDt = Math.min(wallDt, 0.1);
 
-                if (ex.step) {
-                    ex.step(dt);
+                if (ex.frame_step) {
+                    ex.frame_step(simDt);
                 }
                 window.__OREGL_STATUS__.frames++;
 
-                fpsAccum += dt;
-                fpsFrames++;
-                uiTimer += dt;
+                if (wallDt > 0) {
+                    fpsAccum += wallDt;
+                    fpsFrames++;
+                    uiTimer += wallDt;
+                }
                 if (uiTimer >= 0.25) {
                     const avgDt = fpsAccum / Math.max(fpsFrames, 1);
                     const fps = avgDt > 0.0001 ? 1.0 / avgDt : 60.0;

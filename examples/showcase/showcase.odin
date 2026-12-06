@@ -678,7 +678,7 @@ showcase_step_and_render :: proc(sc: ^Showcase, raw_dt: f32) {
 	if sc == nil || sc.ctx.context_lost {
 		return
 	}
-	dt := clamp(raw_dt, f32(0.001), f32(0.05))
+	dt := clamp(raw_dt, f32(0.0), f32(0.1))
 	if !sc.params.paused {
 		sc.time += dt * sc.params.time_scale
 	}

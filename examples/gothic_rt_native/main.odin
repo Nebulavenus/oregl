@@ -257,7 +257,8 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 		}
 
 		now := sdl.GetTicksNS()
-		dt := clamp(f32(f64(now - prev_ticks) / 1e9), f32(0.001), f32(0.04))
+		wall_dt := max(f32(f64(now - prev_ticks) * 1e-9), f32(0.0))
+		dt := min(wall_dt, f32(0.1))
 		prev_ticks = now
 
 		move_speed := 5.5 * dt
@@ -274,7 +275,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 		grt.engine_step_and_render(eng, dt)
 		sdl.GL_SwapWindow(win)
 
-		fps_accum += dt
+		fps_accum += wall_dt
 		fps_frames += 1
 		if fps_accum >= 0.4 {
 			fps := f32(fps_frames) / fps_accum

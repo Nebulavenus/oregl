@@ -598,10 +598,22 @@
             });
         }
 
+        async function loadOdinWasm(wasmPath, mem) {
+            mem.setIntSize(4);
+            const imports = odin.setupDefaultImports(mem, null, mem.memory);
+            const response = await fetch(wasmPath, { cache: "no-store" });
+            if (!response.ok) throw new Error(`Failed to fetch ${wasmPath}: HTTP ${response.status}`);
+            const wasm = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+            const ex = wasm.instance.exports;
+            mem.setExports(ex);
+            if (ex.memory) mem.setMemory(ex.memory);
+            if (ex._start) ex._start();
+            return ex;
+        }
+
         try {
             const mem = new odin.WasmMemoryInterface();
-            await odin.runWasm("oregl_showcase.wasm", null, {}, mem);
-            const ex = mem.exports;
+            const ex = await loadOdinWasm("oregl_showcase.wasm", mem);
 
             const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
             window.__OREGL_SHOWCASE__.ready = true;
@@ -754,8 +766,13 @@
             const sceneMap = {};
             SCENES.forEach((s) => { sceneMap[s.name] = s.id; });
             const sceneCtrl = gui.add(state, "scene", sceneMap).name("Scene").onChange((v) => selectScene(v));
-            gui.add(state, "paused").name("Pause").onChange((v) => ex.set_param_i32(0, v ? 1 : 0));
-            gui.add(state, "timeScale", 0.0, 2.5, 0.05).name("Time Scale").onChange((v) => ex.set_param_f32(1, v));
+            let timeScaleCtrl;
+            gui.add(state, "paused").name("Pause").onChange((v) => {
+                ex.set_param_i32(0, v ? 1 : 0);
+                timeScaleCtrl.disable(v);
+            });
+            timeScaleCtrl = gui.add(state, "timeScale", 0.0, 2.5, 0.05).name("Time Scale").onChange((v) => ex.set_param_f32(1, v));
+            timeScaleCtrl.disable(state.paused);
             gui.add(state, "resetCamera").name("Reset Camera");
 
             let sceneFolder = null;
@@ -774,11 +791,24 @@
                     sceneFolder.add(state, "s0_speed", 0.0, 3.0, 0.05).name("Wave Speed").onChange((v) => ex.set_param_f32(101, v));
                     sceneFolder.add(state, "s0_wave", 0.0, 2.0, 0.05).name("Wave Height").onChange((v) => ex.set_param_f32(102, v));
                     sceneFolder.add(state, "s0_shading", { "PBR Lit": 0, "Normals": 1, "Wireframe Overlay": 2 }).name("Shading").onChange((v) => ex.set_param_i32(103, v));
-                    sceneFolder.add(state, "s0_transparent").name("Transparent").onChange((v) => ex.set_param_i32(104, v ? 1 : 0));
-                    sceneFolder.add(state, "s0_sort_alpha").name("Sort Back-to-Front").onChange((v) => ex.set_param_i32(105, v ? 1 : 0));
+                    let s0SortCtrl;
+                    sceneFolder.add(state, "s0_transparent").name("Transparent").onChange((v) => {
+                        ex.set_param_i32(104, v ? 1 : 0);
+                        s0SortCtrl.disable(!v);
+                    });
+                    s0SortCtrl = sceneFolder.add(state, "s0_sort_alpha").name("Sort Back-to-Front").onChange((v) => ex.set_param_i32(105, v ? 1 : 0));
+                    s0SortCtrl.disable(!state.s0_transparent);
                     sceneFolder.add(state, "s0_cull_mode", { "Back": 0, "Front": 1, "None": 2 }).name("Face Cull").onChange((v) => ex.set_param_i32(106, v));
                     sceneFolder.add(state, "s0_hot_reload").name("Hot-Reload Shader (Live)");
                 } else if (idx === 1) {
+                    let s1LightsCtrl, s1ExpCtrl, s1SpecCtrl, s1EmisCtrl;
+                    const syncS1 = (v) => {
+                        const raw = v !== 0;
+                        s1LightsCtrl.disable(raw);
+                        s1ExpCtrl.disable(raw);
+                        s1SpecCtrl.disable(raw);
+                        s1EmisCtrl.disable(raw);
+                    };
                     sceneFolder.add(state, "s1_view_mode", {
                         "Final Deferred": 0,
                         "G-Buffer 2x2 Split": 1,
@@ -786,11 +816,15 @@
                         "RT1: World Normals": 3,
                         "RT2: Emissive": 4,
                         "Depth24 Linear": 5
-                    }).name("View Mode").onChange((v) => ex.set_param_i32(200, v));
-                    sceneFolder.add(state, "s1_light_count", 1, 8, 1).name("Point Lights").onChange((v) => ex.set_param_i32(204, v));
-                    sceneFolder.add(state, "s1_exposure", 0.3, 2.5, 0.05).name("Exposure").onChange((v) => ex.set_param_f32(201, v));
-                    sceneFolder.add(state, "s1_specular", 0.0, 2.5, 0.05).name("Specular").onChange((v) => ex.set_param_f32(202, v));
-                    sceneFolder.add(state, "s1_emissive", 0.0, 3.0, 0.05).name("Emissive Glow").onChange((v) => ex.set_param_f32(203, v));
+                    }).name("View Mode").onChange((v) => {
+                        ex.set_param_i32(200, v);
+                        syncS1(v);
+                    });
+                    s1LightsCtrl = sceneFolder.add(state, "s1_light_count", 1, 8, 1).name("Point Lights").onChange((v) => ex.set_param_i32(204, v));
+                    s1ExpCtrl = sceneFolder.add(state, "s1_exposure", 0.3, 2.5, 0.05).name("Exposure").onChange((v) => ex.set_param_f32(201, v));
+                    s1SpecCtrl = sceneFolder.add(state, "s1_specular", 0.0, 2.5, 0.05).name("Specular").onChange((v) => ex.set_param_f32(202, v));
+                    s1EmisCtrl = sceneFolder.add(state, "s1_emissive", 0.0, 3.0, 0.05).name("Emissive Glow").onChange((v) => ex.set_param_f32(203, v));
+                    syncS1(state.s1_view_mode);
                 } else if (idx === 2) {
                     sceneFolder.add(state, "s2_sun_angle", 0.0, 6.28, 0.02).name("Sun Azimuth").onChange((v) => ex.set_param_f32(301, v));
                     sceneFolder.add(state, "s2_sun_elev", 0.25, 1.38, 0.02).name("Sun Elevation").onChange((v) => ex.set_param_f32(302, v));
@@ -803,18 +837,28 @@
                     sceneFolder.add(state, "s2_show_pip").name("Shadow Map PiP").onChange((v) => ex.set_param_i32(306, v ? 1 : 0));
                 } else if (idx === 3) {
                     sceneFolder.add(state, "s3_metallic", 0.0, 1.0, 0.02).name("Reflectivity").onChange((v) => ex.set_param_f32(401, v));
-                    sceneFolder.add(state, "s3_portal_size", 0.2, 0.9, 0.02).name("Portal Size").onChange((v) => ex.set_param_f32(402, v));
-                    sceneFolder.add(state, "s3_show_portal").name("Stencil Portal").onChange((v) => ex.set_param_i32(400, v ? 1 : 0));
+                    let s3PortalSizeCtrl;
+                    sceneFolder.add(state, "s3_show_portal").name("Stencil Portal").onChange((v) => {
+                        ex.set_param_i32(400, v ? 1 : 0);
+                        s3PortalSizeCtrl.disable(!v);
+                    });
+                    s3PortalSizeCtrl = sceneFolder.add(state, "s3_portal_size", 0.2, 0.9, 0.02).name("Portal Size").onChange((v) => ex.set_param_f32(402, v));
+                    s3PortalSizeCtrl.disable(!state.s3_show_portal);
                     sceneFolder.add(state, "s3_live_cubemap").name("Live Cubemap").onChange((v) => ex.set_param_i32(403, v ? 1 : 0));
                     sceneFolder.add(state, "s3_show_occluder").name("Occluder Wall").onChange((v) => ex.set_param_i32(404, v ? 1 : 0));
                 } else if (idx === 4) {
+                    let s4WidthCtrl;
                     sceneFolder.add(state, "s4_mode", {
                         "Indexed Triangle Pull": 0,
                         "Procedural Wide Wire": 1,
                         "Neon Ribbon Trail": 2,
                         "Visibility Buffer (R32UI)": 3
-                    }).name("Pull Mode").onChange((v) => ex.set_param_i32(500, v));
-                    sceneFolder.add(state, "s4_line_width", 1.0, 10.0, 0.25).name("Line/Ribbon px").onChange((v) => ex.set_param_f32(501, v));
+                    }).name("Pull Mode").onChange((v) => {
+                        ex.set_param_i32(500, v);
+                        s4WidthCtrl.disable(v !== 1 && v !== 2);
+                    });
+                    s4WidthCtrl = sceneFolder.add(state, "s4_line_width", 1.0, 10.0, 0.25).name("Line/Ribbon px").onChange((v) => ex.set_param_f32(501, v));
+                    s4WidthCtrl.disable(state.s4_mode !== 1 && state.s4_mode !== 2);
                     sceneFolder.add(state, "s4_twist_p", 1, 7, 1).name("Knot P").onChange((v) => ex.set_param_i32(503, v));
                     sceneFolder.add(state, "s4_twist_q", 1, 9, 1).name("Knot Q").onChange((v) => ex.set_param_i32(504, v));
                     sceneFolder.add(state, "s4_morph_speed", 0.0, 2.0, 0.05).name("Spin Speed").onChange((v) => ex.set_param_f32(502, v));
@@ -839,10 +883,17 @@
                     sceneFolder.add(state, "s6_swirl", 0.0, 2.5, 0.05).name("Vortex Swirl").onChange((v) => ex.set_param_f32(701, v));
                     sceneFolder.add(state, "s6_decay", 0.88, 0.992, 0.002).name("Decay").onChange((v) => ex.set_param_f32(702, v));
                     sceneFolder.add(state, "s6_emission", 0.4, 3.0, 0.05).name("Emission").onChange((v) => ex.set_param_f32(703, v));
-                    sceneFolder.add(state, "s6_steps", 24, 96, 4).name("Raymarch Steps").onChange((v) => ex.set_param_i32(700, v));
+                    const s6StepsCtrl = sceneFolder.add(state, "s6_steps", 24, 96, 4).name("Raymarch Steps").onChange((v) => ex.set_param_i32(700, v));
                     sceneFolder.add(state, "s6_palette", { "Nebula": 0, "Plasma Fire": 1, "Toxic Mist": 2 }).name("Palette").onChange((v) => ex.set_param_i32(705, v));
-                    sceneFolder.add(state, "s6_slice_view").name("2D Z-Slice Inspector").onChange((v) => ex.set_param_i32(706, v ? 1 : 0));
-                    sceneFolder.add(state, "s6_slice_z", 0.0, 1.0, 0.02).name("Slice Z").onChange((v) => ex.set_param_f32(704, v));
+                    let s6SliceZCtrl;
+                    sceneFolder.add(state, "s6_slice_view").name("2D Z-Slice Inspector").onChange((v) => {
+                        ex.set_param_i32(706, v ? 1 : 0);
+                        s6SliceZCtrl.disable(!v);
+                        s6StepsCtrl.disable(v);
+                    });
+                    s6SliceZCtrl = sceneFolder.add(state, "s6_slice_z", 0.0, 1.0, 0.02).name("Slice Z").onChange((v) => ex.set_param_f32(704, v));
+                    s6SliceZCtrl.disable(!state.s6_slice_view);
+                    s6StepsCtrl.disable(state.s6_slice_view);
                     sceneFolder.add(state, "s6_reset").name("Reset Volume");
                 } else if (idx === 7) {
                     sceneFolder.add(state, "s7_count", 4096, 65536, 4096).name("Particles").onChange((v) => ex.set_param_i32(800, v));
@@ -878,8 +929,13 @@
                     sceneFolder.add(state, "s10_split", 0.0, 1.0, 0.01).name("Split (1x | MSAA)").onChange((v) => ex.set_param_f32(1101, v));
                     sceneFolder.add(state, "s10_zoom", 1.0, 4.0, 0.05).name("Edge Zoom").onChange((v) => ex.set_param_f32(1102, v));
                     sceneFolder.add(state, "s10_spin_speed", 0.0, 1.5, 0.05).name("Spin Speed").onChange((v) => ex.set_param_f32(1103, v));
-                    sceneFolder.add(state, "s10_show_insets").name("PBO & Compressed Insets").onChange((v) => ex.set_param_i32(1100, v ? 1 : 0));
-                    sceneFolder.add(state, "s10_pbo_animate").name("Animate PBO Stream").onChange((v) => ex.set_param_i32(1104, v ? 1 : 0));
+                    let s10PboAnimCtrl;
+                    sceneFolder.add(state, "s10_show_insets").name("PBO & Compressed Insets").onChange((v) => {
+                        ex.set_param_i32(1100, v ? 1 : 0);
+                        s10PboAnimCtrl.disable(!v);
+                    });
+                    s10PboAnimCtrl = sceneFolder.add(state, "s10_pbo_animate").name("Animate PBO Stream").onChange((v) => ex.set_param_i32(1104, v ? 1 : 0));
+                    s10PboAnimCtrl.disable(!state.s10_show_insets);
                     sceneFolder.add(state, "s10_lose_ctx").name("Simulate Context Loss (1.2s)");
                 }
 
@@ -976,20 +1032,26 @@
                 ex.zoom_camera(e.deltaY);
             }, { passive: false });
 
-            let lastTime = performance.now(), fpsAccum = 0, fpsFrames = 0;
+            let lastTime = null, fpsAccum = 0, fpsFrames = 0;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) lastTime = null;
+            });
             function frame(now) {
-                const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+                const wallDt = (lastTime !== null && now >= lastTime) ? (now - lastTime) * 0.001 : 0;
                 lastTime = now;
+                const simDt = Math.min(wallDt, 0.1);
 
                 if (syncCanvasSize() && ex.resize_canvas) {
                     ex.resize_canvas(canvas.width, canvas.height);
                 }
 
-                if (ex.step) ex.step(dt);
+                if (ex.frame_step) ex.frame_step(simDt);
                 window.__OREGL_SHOWCASE__.frames += 1;
 
-                fpsAccum += dt;
-                fpsFrames += 1;
+                if (wallDt > 0) {
+                    fpsAccum += wallDt;
+                    fpsFrames += 1;
+                }
                 if (fpsAccum >= 0.25) {
                     const fps = Math.round(fpsFrames / fpsAccum);
                     const ms = ((fpsAccum / fpsFrames) * 1000).toFixed(1);

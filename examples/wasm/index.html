@@ -57,10 +57,21 @@
       syncSize();
 
       try {
+        async function loadOdinWasm(wasmPath, mem) {
+          mem.setIntSize(4);
+          const imports = odin.setupDefaultImports(mem, null, mem.memory);
+          const response = await fetch(wasmPath, { cache: "no-store" });
+          if (!response.ok) throw new Error(`Failed to fetch ${wasmPath}: HTTP ${response.status}`);
+          const wasm = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+          const ex = wasm.instance.exports;
+          mem.setExports(ex);
+          if (ex.memory) mem.setMemory(ex.memory);
+          if (ex._start) ex._start();
+          return ex;
+        }
+
         const mem = new odin.WasmMemoryInterface();
-        let exportsRef = null;
-        await odin.runWasm("oregl_demo.wasm", null, {}, mem);
-        exportsRef = mem.exports;
+        const exportsRef = await loadOdinWasm("oregl_demo.wasm", mem);
 
         canvas.addEventListener("webglcontextlost", (e) => {
           e.preventDefault();
@@ -81,15 +92,19 @@
         window.__OREGL_STATUS__.passed = passed;
         hud.textContent = `oregl WebGL2 | GPGPU self-test: ${passed ? "PASS" : "FAIL"}`;
 
-        let lastTime = performance.now();
+        let lastTime = null;
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) lastTime = null;
+        });
         function frame(now) {
-          const dt = (now - lastTime) / 1000.0;
+          const wallDt = (lastTime !== null && now >= lastTime) ? (now - lastTime) * 0.001 : 0;
           lastTime = now;
+          const simDt = Math.min(wallDt, 0.1);
           if (syncSize() && exportsRef.resize_canvas) {
             exportsRef.resize_canvas(canvas.width, canvas.height);
           }
-          if (exportsRef.step) {
-            exportsRef.step(dt);
+          if (exportsRef.frame_step) {
+            exportsRef.frame_step(simDt);
           }
           window.__OREGL_STATUS__.frames += 1;
           requestAnimationFrame(frame);

@@ -17,7 +17,7 @@ main :: proc() {
 		antialias        = false,
 		depth            = false,
 		alpha            = false,
-		preserve_drawing = true,
+		preserve_drawing = false,
 	})
 	if !ok {
 		fmt.eprintln("oregl render2d wasm init failed")
@@ -48,7 +48,7 @@ main :: proc() {
 }
 
 @(export)
-step :: proc "contextless" (dt: f64) -> bool {
+frame_step :: proc "contextless" (dt: f64) -> bool {
 	context = runtime.default_context()
 	if !g_ready {
 		return false
@@ -278,6 +278,7 @@ set_flag :: proc "contextless" (flag_id: i32, enabled: i32) {
 	case 8:  cfg.enable_film_grain = b
 	case 9:  cfg.stress_mode = b
 	case 10: cfg.stress_shadowed = b
+	case 11: cfg.rc_bilinear_fix = b
 	}
 }
 
@@ -298,6 +299,7 @@ get_flag :: proc "contextless" (flag_id: i32) -> i32 {
 	case 8:  b = cfg.enable_film_grain
 	case 9:  b = cfg.stress_mode
 	case 10: b = cfg.stress_shadowed
+	case 11: b = cfg.rc_bilinear_fix
 	}
 	return b ? 1 : 0
 }

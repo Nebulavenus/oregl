@@ -312,7 +312,7 @@ update_darkwood_simulation :: proc(state: ^App_State, dt: f32) {
 	speed := sprinting ? f32(0.24) : f32(0.155)
 	aspect := f32(INTERNAL_W) / f32(INTERNAL_H)
 	target_vel := [2]f32{move.x * speed / aspect, move.y * speed}
-	p.vel = linalg.lerp(p.vel, target_vel, min(f32(1.0), dt * 13.0))
+	p.vel = linalg.lerp(p.vel, target_vel, 1.0 - math.exp(-dt * 13.0))
 
 	col_r := f32(4.2)
 	next_x := clamp(p.pos.x + p.vel.x * dt, f32(0.03), f32(0.97))
@@ -336,7 +336,7 @@ update_darkwood_simulation :: proc(state: ^App_State, dt: f32) {
 		}
 		if linalg.length(ad) > 0.004 {
 			nd := linalg.normalize(ad)
-			dw.aim_dir = linalg.normalize(linalg.lerp(dw.aim_dir, nd, min(f32(1.0), dt * 18.0)))
+			dw.aim_dir = linalg.normalize(linalg.lerp(dw.aim_dir, nd, 1.0 - math.exp(-dt * 18.0)))
 			dw.aim_angle = math.atan2(dw.aim_dir.y, dw.aim_dir.x)
 		}
 	} else {
@@ -346,7 +346,7 @@ update_darkwood_simulation :: proc(state: ^App_State, dt: f32) {
 	}
 
 	target_door_ang := dw.door_open ? f32(-0.24) : f32(math.PI * 0.5)
-	dw.door_angle = linalg.lerp(dw.door_angle, target_door_ang, min(f32(1.0), dt * 10.0))
+	dw.door_angle = linalg.lerp(dw.door_angle, target_door_ang, 1.0 - math.exp(-dt * 10.0))
 	darkwood_sync_door_tiles(&state.world, dw.door_open)
 
 	if dw.generator_on {
@@ -431,7 +431,7 @@ update_darkwood_simulation :: proc(state: ^App_State, dt: f32) {
 			}
 		}
 
-		sv.vel = linalg.lerp(sv.vel, desired_vel, min(f32(1.0), dt * 6.0))
+		sv.vel = linalg.lerp(sv.vel, desired_vel, 1.0 - math.exp(-dt * 6.0))
 		nx := clamp(sv.pos.x + sv.vel.x * dt, f32(0.04), f32(0.96))
 		if !darkwood_point_blocked(&state.world, dw, {nx, sv.pos.y}, 4.0) {
 			sv.pos.x = nx

@@ -18,7 +18,7 @@ main :: proc() {
 		antialias        = false,
 		depth            = true,
 		alpha            = false,
-		preserve_drawing = true,
+		preserve_drawing = false,
 		profile          = true,
 	})
 	if !ok {
@@ -50,7 +50,7 @@ main :: proc() {
 }
 
 @(export)
-step :: proc "contextless" (dt: f64) -> bool {
+frame_step :: proc "contextless" (dt: f64) -> bool {
 	context = runtime.default_context()
 	if !g_ready {
 		return false

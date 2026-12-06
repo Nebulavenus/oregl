@@ -163,6 +163,17 @@
         .emerald { color: #34d399; }
         .sky { color: #38bdf8; }
         .muted { color: #94a3b8; }
+        .ctrl-disabled {
+            opacity: 0.36;
+            cursor: not-allowed;
+        }
+        .ctrl-disabled * {
+            cursor: not-allowed !important;
+        }
+        select:disabled, input:disabled, button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
         #errorModal {
             position: fixed;
             inset: 0;
@@ -214,15 +225,15 @@
 
             <div class="sec">
                 <div class="mono sec-title">Environment &amp; Lighting</div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Time of Day</span><span id="valTime" class="mono amber">10:04</span></div>
                     <input id="sldTime" type="range" min="0.06" max="0.94" step="0.005" value="0.34">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Volumetric Fog</span><span id="valFog" class="mono amber">0.35</span></div>
                     <input id="sldFog" type="range" min="0.0" max="1.0" step="0.02" value="0.35">
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Banner Wind</span><span id="valWind" class="mono amber">0.60</span></div>
                     <input id="sldWind" type="range" min="0.0" max="1.8" step="0.05" value="0.60">
                 </div>
@@ -258,7 +269,7 @@
                         <option value="5">TAA History Len</option>
                     </select>
                 </div>
-                <div class="row">
+                <div class="row ctrl-group">
                     <span>GI Mode</span>
                     <select id="selGiMode" class="mono">
                         <option value="0" selected>1-Bounce + Feedback</option>
@@ -266,7 +277,7 @@
                         <option value="2">2-Bounce Full GI</option>
                     </select>
                 </div>
-                <div>
+                <div class="ctrl-group">
                     <div class="row"><span>Temporal Denoise</span><span id="valDenoise" class="mono amber">0.90</span></div>
                     <input id="sldDenoise" type="range" min="0.0" max="0.95" step="0.01" value="0.90">
                 </div>
@@ -330,10 +341,22 @@
         }
         syncCanvasSize();
 
+        async function loadOdinWasm(wasmPath, mem) {
+            mem.setIntSize(4);
+            const imports = odin.setupDefaultImports(mem, null, mem.memory);
+            const response = await fetch(wasmPath, { cache: "no-store" });
+            if (!response.ok) throw new Error(`Failed to fetch ${wasmPath}: HTTP ${response.status}`);
+            const wasm = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+            const ex = wasm.instance.exports;
+            mem.setExports(ex);
+            if (ex.memory) mem.setMemory(ex.memory);
+            if (ex._start) ex._start();
+            return ex;
+        }
+
         try {
             const mem = new odin.WasmMemoryInterface();
-            await odin.runWasm("oregl_gothic.wasm", null, {}, mem);
-            const ex = mem.exports;
+            const ex = await loadOdinWasm("oregl_gothic.wasm", mem);
 
             const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
             window.__OREGL_STATUS__.ready = true;
@@ -427,8 +450,36 @@
             sldResWidth.addEventListener("input", (e) => {
                 applyRenderWidth(parseInt(e.target.value, 10));
             });
+            function setCtrlEnabled(id, enabled, reason) {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.disabled = !enabled;
+                const wrap = el.closest(".ctrl-group") || el.closest("label") || el;
+                wrap.classList.toggle("ctrl-disabled", !enabled);
+                wrap.title = enabled ? "" : reason;
+            }
+
+            function updateControlStates() {
+                const viewMode = parseInt(document.getElementById("selViewMode").value, 10);
+                const denoise = parseFloat(document.getElementById("sldDenoise").value);
+                const showsLighting = viewMode === 0 || viewMode === 4;
+                const showsTaa = viewMode === 0 || viewMode === 4 || viewMode === 5;
+                const viewUsesJitter = viewMode === 0 || viewMode === 5;
+
+                setCtrlEnabled("sldTime", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("sldFog", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("selGiMode", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("chkRestir", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("chkVfx", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("sldDenoise", showsTaa, "Bypassed in raw G-Buffer debug views");
+                setCtrlEnabled("chkJitter", viewUsesJitter && denoise > 0.45, !viewUsesJitter ? "Disabled in raw G-Buffer / RT Lighting debug views" : "Requires Temporal Denoise > 0.45");
+                setCtrlEnabled("chkDither", viewMode === 0, "Only applied in Final Hybrid view");
+            }
+            updateControlStates();
+
             document.getElementById("selViewMode").addEventListener("change", (e) => {
                 if (ex.set_view_mode) ex.set_view_mode(parseInt(e.target.value, 10));
+                updateControlStates();
             });
             document.getElementById("selGiMode").addEventListener("change", (e) => {
                 if (ex.set_gi_mode) ex.set_gi_mode(parseInt(e.target.value, 10));
@@ -437,6 +488,7 @@
                 const v = parseFloat(e.target.value);
                 document.getElementById("valDenoise").textContent = v.toFixed(2);
                 if (ex.set_denoise) ex.set_denoise(v);
+                updateControlStates();
             });
             document.getElementById("chkRestir").addEventListener("change", (e) => {
                 if (ex.set_restir) ex.set_restir(e.target.checked ? 1 : 0);
@@ -475,16 +527,20 @@
             document.getElementById("btnDrop8").addEventListener("click", () => { if (ex.drop_eight) ex.drop_eight(); });
             document.getElementById("btnClear").addEventListener("click", () => { if (ex.clear_bodies) ex.clear_bodies(); });
 
-            let lastTime = performance.now(), fpsAccum = 0, fpsFrames = 0;
+            let lastTime = null, fpsAccum = 0, fpsFrames = 0;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) lastTime = null;
+            });
             function frame(now) {
-                const rawDt = Math.min(0.04, Math.max(0.001, (now - lastTime) * 0.001));
+                const wallDt = (lastTime !== null && now >= lastTime) ? (now - lastTime) * 0.001 : 0;
                 lastTime = now;
+                const simDt = Math.min(wallDt, 0.1);
 
                 if (syncCanvasSize() && ex.resize_canvas) {
                     ex.resize_canvas(canvas.width, canvas.height);
                 }
 
-                const spd = 5.5 * rawDt;
+                const spd = 5.5 * simDt;
                 let mf = 0, mr = 0;
                 if (keys["KeyW"]) mf += spd;
                 if (keys["KeyS"]) mf -= spd;
@@ -494,11 +550,13 @@
                     ex.move_camera(mf, mr);
                 }
 
-                if (ex.step) ex.step(rawDt);
+                if (ex.frame_step) ex.frame_step(simDt);
                 window.__OREGL_STATUS__.frames += 1;
 
-                fpsAccum += rawDt;
-                fpsFrames += 1;
+                if (wallDt > 0) {
+                    fpsAccum += wallDt;
+                    fpsFrames += 1;
+                }
                 if (fpsAccum >= 0.35) {
                     const fps = Math.round(fpsFrames / fpsAccum);
                     const ms = ((fpsAccum / fpsFrames) * 1000).toFixed(1);

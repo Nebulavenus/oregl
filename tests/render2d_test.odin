@@ -291,3 +291,32 @@ test_render2d_darkwood_room_invariants :: proc(t: ^testing.T) {
 	r2d.switch_room(&st, nil, 0)
 	testing.expect(t, !st.world.is_top_down && st.config.enable_crt && !st.config.enable_vision_cone && !st.config.enable_film_grain, "switching back to Room 0 must restore classic pixel-art preset")
 }
+
+@(test)
+test_render2d_fixed_timestep_invariance :: proc(t: ^testing.T) {
+	run_at_hz :: proc(hz: int, seconds: f32) -> (time_out: f32, pos_out: [2]f32) {
+		st: r2d.App_State
+		r2d.init_app_state(&st, 0)
+		defer r2d.destroy_app_state(&st)
+		st.input.key_d = true
+		r2d.sync_input_axes(&st.input)
+		frame_dt := f32(1.0) / f32(hz)
+		total_frames := int(f32(hz) * seconds)
+		for _ in 0 ..< total_frames {
+			_ = r2d.step_simulation_fixed(&st, frame_dt)
+		}
+		return st.time, st.player.pos
+	}
+
+	t60, p60 := run_at_hz(60, 1.0)
+	t144, p144 := run_at_hz(144, 1.0)
+	t20, p20 := run_at_hz(20, 1.0)
+	t12, p12 := run_at_hz(12, 1.0)
+
+	testing.expect(t, abs(t144 - t60) <= r2d.SIM_FIXED_DT + 0.001, "144Hz simulation time must match 60Hz within one fixed tick")
+	testing.expect(t, abs(t20 - t60) <= r2d.SIM_FIXED_DT + 0.001, "20Hz simulation time must match 60Hz within one fixed tick")
+	testing.expect(t, abs(t12 - t60) <= r2d.SIM_FIXED_DT + 0.001, "12Hz simulation time must match 60Hz without slow-motion")
+	testing.expect(t, abs(p144.x - p60.x) < 0.015, "144Hz player displacement must match 60Hz")
+	testing.expect(t, abs(p20.x - p60.x) < 0.015, "20Hz player displacement must match 60Hz")
+	testing.expect(t, abs(p12.x - p60.x) < 0.015, "12Hz player displacement must match 60Hz")
+}

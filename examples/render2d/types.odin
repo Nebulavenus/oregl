@@ -26,6 +26,11 @@ MAX_LIGHTS      :: 256
 MAX_IMPULSES    :: 64
 MAX_WATER_POOLS :: 16
 
+SIM_FIXED_DT    :: f32(1.0 / 60.0)
+MAX_FRAME_DT    :: f32(0.10)
+MAX_SIM_STEPS   :: 6
+MAX_FLUID_STEPS :: 2
+
 Lighting_Mode :: enum u32 {
 	Raymarch_28,
 	JFA_SDF,
