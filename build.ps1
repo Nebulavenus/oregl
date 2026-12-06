@@ -1,6 +1,6 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "debug", "release", "clean")]
+    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "debug", "release", "clean")]
     [string]$Action = "build",
 
     [ValidateSet("default", "gothic", "showcase")]
@@ -132,7 +132,17 @@ function Invoke-WasmServe {
     python -m http.server $Port --directory $WebDir
 }
 
+function Invoke-ValidateShaders {
+    if (Test-Path "scripts/validate_shaders.ps1") {
+        Write-Host "Validating GLSL shaders (glslangValidator)..." -ForegroundColor Cyan
+        & "$PSScriptRoot/scripts/validate_shaders.ps1" @ExtraArgs
+        if ($LASTEXITCODE -ne 0) { throw "Shader validation failed" }
+    }
+}
+
 function Invoke-CheckAll {
+    Invoke-ValidateShaders
+
     Write-Host "Checking oregl (native)..." -ForegroundColor Cyan
     odin check oregl -no-entry-point @ExtraArgs
     if ($LASTEXITCODE -ne 0) { throw "Check failed: oregl (native)" }
@@ -217,6 +227,9 @@ switch ($Action) {
     }
     "check" {
         Invoke-CheckAll
+    }
+    "shaders" {
+        Invoke-ValidateShaders
     }
     "test" {
         Ensure-BuildDir

@@ -18,136 +18,12 @@ Frame_UBO :: struct #align(16) {
 	attractor:  [2]f32,
 }
 
-SIM_FRAG :: `#version 300 es
-precision highp float;
-in vec2 v_uv;
-uniform sampler2D u_state;
-uniform vec2 u_texel;
-uniform float u_dt;
-out vec4 o_out;
-
-void main() {
-	vec2 ab = texture(u_state, v_uv).rg;
-	vec2 lap =
-		texture(u_state, v_uv + vec2(u_texel.x, 0.0)).rg +
-		texture(u_state, v_uv - vec2(u_texel.x, 0.0)).rg +
-		texture(u_state, v_uv + vec2(0.0, u_texel.y)).rg +
-		texture(u_state, v_uv - vec2(0.0, u_texel.y)).rg -
-		4.0 * ab;
-
-	float a = ab.r;
-	float b = ab.g;
-	float abb = a * b * b;
-	float feed = 0.037;
-	float kill = 0.060;
-	float da = 0.21;
-	float db = 0.105;
-
-	float na = clamp(a + (da * lap.r - abb + feed * (1.0 - a)) * u_dt, 0.0, 1.0);
-	float nb = clamp(b + (db * lap.g + abb - (kill + feed) * b) * u_dt, 0.0, 1.0);
-	o_out = vec4(na, nb, 0.0, 1.0);
-}
-`
-
-DISPLAY_FRAG :: `#version 300 es
-precision highp float;
-in vec2 v_uv;
-uniform sampler2D u_field;
-out vec4 o_color;
-
-void main() {
-	vec2 ab = texture(u_field, v_uv).rg;
-	float v = clamp(ab.g * 2.4, 0.0, 1.0);
-	vec3 bg = vec3(0.04, 0.06, 0.11);
-	vec3 mid = vec3(0.10, 0.48, 0.72);
-	vec3 hi = vec3(0.96, 0.85, 0.45);
-	vec3 col = mix(bg, mid, smoothstep(0.05, 0.55, v));
-	col = mix(col, hi, smoothstep(0.55, 0.95, v));
-	o_color = vec4(col, 1.0);
-}
-`
-
-PARTICLE_TF_VERT :: `#version 300 es
-in vec2 a_pos;
-in vec2 a_vel;
-layout(std140) uniform FrameParams {
-	float u_time;
-	float u_aspect;
-	vec2 u_attractor;
-};
-uniform float u_dt;
-out vec2 v_pos;
-out vec2 v_vel;
-
-void main() {
-	vec2 to_attr = u_attractor - a_pos;
-	float dist2 = dot(to_attr, to_attr) + 0.08;
-	vec2 swirl = vec2(-to_attr.y, to_attr.x) * 0.35;
-	vec2 acc = (to_attr * 0.9 + swirl) / dist2;
-	vec2 vel = (a_vel + acc * u_dt) * 0.992;
-	vec2 pos = a_pos + vel * u_dt;
-	if (pos.x < -1.0 || pos.x > 1.0) {
-		vel.x = -vel.x * 0.8;
-		pos.x = clamp(pos.x, -1.0, 1.0);
-	}
-	if (pos.y < -1.0 || pos.y > 1.0) {
-		vel.y = -vel.y * 0.8;
-		pos.y = clamp(pos.y, -1.0, 1.0);
-	}
-	v_pos = pos;
-	v_vel = vel;
-}
-`
-
-PARTICLE_DRAW_VERT :: `#version 300 es
-layout(location = 0) in vec2 a_quad;
-layout(location = 1) in vec2 a_inst_pos;
-layout(location = 2) in vec2 a_inst_vel;
-layout(std140) uniform FrameParams {
-	float u_time;
-	float u_aspect;
-	vec2 u_attractor;
-};
-out vec2 v_local;
-out float v_speed;
-
-void main() {
-	v_local = a_quad;
-	v_speed = length(a_inst_vel);
-	vec2 offset = a_quad * 0.016;
-	offset.x /= max(u_aspect, 0.1);
-	gl_Position = vec4(a_inst_pos + offset, 0.0, 1.0);
-}
-`
-
-PARTICLE_DRAW_FRAG :: `#version 300 es
-precision highp float;
-in vec2 v_local;
-in float v_speed;
-out vec4 o_color;
-
-void main() {
-	float r2 = dot(v_local, v_local);
-	if (r2 > 1.0) {
-		discard;
-	}
-	float glow = pow(1.0 - r2, 2.0);
-	vec3 col = mix(vec3(0.3, 0.85, 1.0), vec3(1.0, 0.5, 0.25), clamp(v_speed * 0.6, 0.0, 1.0));
-	o_color = vec4(col * glow, glow * 0.85);
-}
-`
-
-TEST_ADD_FRAG :: `#version 300 es
-precision highp float;
-uniform sampler2D u_state;
-uniform float u_delta;
-out vec4 o_out;
-
-void main() {
-	vec4 prev = texelFetch(u_state, ivec2(gl_FragCoord.xy), 0);
-	o_out = prev + vec4(u_delta, u_delta * 2.0, 0.0, 0.0);
-}
-`
+SIM_FRAG           :: #load("shaders/sim.frag", string)
+DISPLAY_FRAG       :: #load("shaders/display.frag", string)
+PARTICLE_TF_VERT   :: #load("shaders/particle_tf.vert", string)
+PARTICLE_DRAW_VERT :: #load("shaders/particle_draw.vert", string)
+PARTICLE_DRAW_FRAG :: #load("shaders/particle_draw.frag", string)
+TEST_ADD_FRAG      :: #load("shaders/test_add.frag", string)
 
 Demo :: struct {
 	ctx:             ^oregl.Context,
@@ -160,6 +36,8 @@ Demo :: struct {
 	particle_scope:  oregl.Command_Handle,
 	particle_cmd:    oregl.Command_Handle,
 	particle_vaos:   [2]oregl.VAO_Handle,
+	watcher:         oregl.Shader_Watcher,
+	watcher_ready:   bool,
 	time:            f32,
 	use_float_field: bool,
 }
@@ -344,6 +222,15 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 
 demo_step :: proc(d: ^Demo, dt: f32) {
 	clamped_dt := clamp(dt, 0.001, 0.05)
+	if !d.watcher_ready {
+		d.watcher = oregl.shader_watcher_init(d.ctx, 0.25)
+		oregl.shader_watcher_watch_compute_pass(&d.watcher, d.sim_pass, "examples/demo_shared/shaders/sim.frag")
+		oregl.shader_watcher_watch_command(&d.watcher, d.display_cmd, "", "examples/demo_shared/shaders/display.frag")
+		oregl.shader_watcher_watch_command(&d.watcher, d.particle_cmd, "examples/demo_shared/shaders/particle_draw.vert", "examples/demo_shared/shaders/particle_draw.frag")
+		oregl.shader_watcher_watch_tf(&d.watcher, &d.particles, "examples/demo_shared/shaders/particle_tf.vert")
+		d.watcher_ready = true
+	}
+	_, _ = oregl.shader_watcher_poll(&d.watcher, f64(clamped_dt))
 	d.time += clamped_dt
 	oregl.begin_frame(d.ctx, f64(clamped_dt))
 
@@ -395,6 +282,7 @@ demo_destroy :: proc(d: ^Demo) {
 	if d == nil || d.ctx == nil {
 		return
 	}
+	oregl.shader_watcher_destroy(&d.watcher)
 	oregl.command_destroy(d.ctx, d.particle_cmd)
 	oregl.command_destroy(d.ctx, d.particle_scope)
 	for i in 0 ..< 2 {

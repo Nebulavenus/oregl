@@ -1,0 +1,9 @@
+{
+  "files.associations": {
+    "*.vert": "glsl",
+    "*.frag": "glsl",
+    "*.glsl": "glsl"
+  },
+  "glsllint.glslangValidatorPath": "glslangValidator",
+  "glsllint.glslangValidatorArgs": "-l -I${workspaceFolder}/examples/gothic_rt/shaders -I${workspaceFolder}/examples/demo_shared/shaders"
+}

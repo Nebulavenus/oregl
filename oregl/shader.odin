@@ -281,6 +281,23 @@ write_shader_defines :: proc(b: ^strings.Builder, defines: []Shader_Define) {
 	}
 }
 
+@(private="package")
+is_google_include_extension :: proc(line: string) -> bool {
+	lt := strings.trim_left_space(line)
+	if !(strings.has_prefix(lt, "#extension ") || strings.has_prefix(lt, "#extension\t")) {
+		return false
+	}
+	rest := strings.trim_left_space(lt[len("#extension"):])
+	if !strings.has_prefix(rest, "GL_GOOGLE_include_directive") {
+		return false
+	}
+	after := rest[len("GL_GOOGLE_include_directive"):]
+	if len(after) > 0 && after[0] != ' ' && after[0] != '\t' && after[0] != ':' {
+		return false
+	}
+	return true
+}
+
 prepare_shader_source :: proc(
 	src: string,
 	backend_kind: Backend_Kind,
@@ -292,7 +309,8 @@ prepare_shader_source :: proc(
 	has_version := strings.has_prefix(trimmed, "#version")
 
 	if backend_kind == .WebGL2 {
-		if has_version && len(defines) == 0 && first_tok == 0 {
+		has_google_ext := strings.contains(trimmed, "GL_GOOGLE_include_directive")
+		if has_version && len(defines) == 0 && first_tok == 0 && !has_google_ext {
 			return strings.clone(trimmed, allocator)
 		}
 		b := strings.builder_make(allocator)
@@ -301,7 +319,18 @@ prepare_shader_source :: proc(
 			if nl >= 0 {
 				strings.write_string(&b, trimmed[:nl + 1])
 				write_shader_defines(&b, defines)
-				strings.write_string(&b, trimmed[nl + 1:])
+				if !has_google_ext {
+					strings.write_string(&b, trimmed[nl + 1:])
+				} else {
+					it := trimmed[nl + 1:]
+					for line in strings.split_lines_iterator(&it) {
+						if is_google_include_extension(line) {
+							continue
+						}
+						strings.write_string(&b, line)
+						strings.write_byte(&b, '\n')
+					}
+				}
 			} else {
 				strings.write_string(&b, trimmed)
 				strings.write_byte(&b, '\n')
@@ -313,6 +342,9 @@ prepare_shader_source :: proc(
 			defer strings.builder_destroy(&ext_body)
 			it := src
 			for line in strings.split_lines_iterator(&it) {
+				if is_google_include_extension(line) {
+					continue
+				}
 				lt := strings.trim_left_space(line)
 				if strings.has_prefix(lt, "#extension ") || strings.has_prefix(lt, "#extension\t") {
 					strings.write_string(&b, lt)
@@ -346,6 +378,9 @@ prepare_shader_source :: proc(
 	in_precision := false
 	it := rest
 	for line in strings.split_lines_iterator(&it) {
+		if is_google_include_extension(line) {
+			continue
+		}
 		cur := line
 		stripped_any := false
 		if in_precision {

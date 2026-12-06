@@ -1,8 +1,11 @@
 package oregl_tests
 
+import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "../oregl"
 
 MOCK_VERT :: `#version 300 es
@@ -2187,6 +2190,132 @@ test_qol_audit_edge_cases_mock :: proc(t: ^testing.T) {
 	testing.expect(t, !oregl.tf_ping_pong_reload_shader(ctx, &tf, "#version 300 es\nin float a_other; out float v_out; void main() { v_out = a_other; }\n"))
 	testing.expect_value(t, tf.program_idx, prog_before_fail)
 	testing.expect(t, oregl.tf_ping_pong_step(ctx, &tf))
+
+	testing.expect_value(t, ms.double_delete_count, 0)
+}
+
+@(test)
+test_shader_pipeline_google_include_and_watcher_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+
+	src_es := "#version 300 es\n#extension GL_GOOGLE_include_directive : enable\n#extension GL_OES_standard_derivatives : enable\nprecision highp float;\nout vec4 o; void main() { o = vec4(1.0); }\n"
+	wgl_es := oregl.prepare_shader_source(src_es, .WebGL2, ctx.allocator)
+	defer delete(wgl_es, ctx.allocator)
+	testing.expect(t, !strings.contains(wgl_es, "GL_GOOGLE_include_directive"))
+	testing.expect(t, strings.contains(wgl_es, "GL_OES_standard_derivatives"))
+
+	gl_es := oregl.prepare_shader_source(src_es, .OpenGL, ctx.allocator)
+	defer delete(gl_es, ctx.allocator)
+	testing.expect(t, !strings.contains(gl_es, "GL_GOOGLE_include_directive"))
+	testing.expect(t, strings.contains(gl_es, "GL_OES_standard_derivatives"))
+	testing.expect(t, strings.has_prefix(gl_es, "#version 330 core\n"))
+
+	src_vless := "#extension GL_GOOGLE_include_directive : require\n#extension GL_OES_standard_derivatives : enable\nout vec4 o; void main() { o = vec4(1.0); }\n"
+	wgl_vless := oregl.prepare_shader_source(src_vless, .WebGL2, ctx.allocator)
+	defer delete(wgl_vless, ctx.allocator)
+	testing.expect(t, !strings.contains(wgl_vless, "GL_GOOGLE_include_directive"))
+	testing.expect(t, strings.contains(wgl_vless, "GL_OES_standard_derivatives"))
+
+	tdir, td_err := os.temp_dir(ctx.allocator)
+	testing.expect(t, td_err == nil)
+	defer delete(tdir, ctx.allocator)
+	inc_path := fmt.aprintf("%s/oregl_watch_inc_test.glsl", tdir, allocator = ctx.allocator)
+	frag_path := fmt.aprintf("%s/oregl_watch_cmd_test.frag", tdir, allocator = ctx.allocator)
+	tf_path := fmt.aprintf("%s/oregl_watch_tf_test.vert", tdir, allocator = ctx.allocator)
+	defer delete(inc_path, ctx.allocator)
+	defer delete(frag_path, ctx.allocator)
+	defer delete(tf_path, ctx.allocator)
+	defer os.remove(inc_path)
+	defer os.remove(frag_path)
+	defer os.remove(tf_path)
+
+	inc_v1 := "vec4 w_tint() { return vec4(1.0, 0.0, 0.0, 1.0); }\n"
+	frag_v1 := "#version 300 es\n#extension GL_GOOGLE_include_directive : enable\nprecision highp float;\n#include \"w_inc.glsl\"\nout vec4 o; void main() { o = w_tint(); }\n"
+	tf_v1 := "#version 300 es\n#extension GL_GOOGLE_include_directive : enable\n#include \"w_inc.glsl\"\nlayout(location = 0) in float a_x;\nout float v_x;\nvoid main() { v_x = a_x + w_tint().x; }\n"
+
+	testing.expect(t, os.write_entire_file_from_string(inc_path, inc_v1) == nil)
+	testing.expect(t, os.write_entire_file_from_string(frag_path, frag_v1) == nil)
+	testing.expect(t, os.write_entire_file_from_string(tf_path, tf_v1) == nil)
+
+	testing.expect(t, oregl.shader_register_include(ctx, "w_inc.glsl", inc_v1))
+	defer oregl.shader_unregister_include(ctx, "w_inc.glsl")
+
+	cmd, cmd_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = oregl.GPGPU_FULLSCREEN_VERT,
+		frag  = frag_v1,
+		count = 3,
+	})
+	testing.expect(t, cmd_ok)
+	defer oregl.command_destroy(ctx, cmd)
+
+	cpass, cp_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{frag = frag_v1})
+	testing.expect(t, cp_ok)
+	defer oregl.compute_pass_destroy(ctx, &cpass)
+
+	tf, tf_ok := oregl.tf_ping_pong_create(ctx, oregl.TF_Ping_Pong_Desc{
+		vert           = tf_v1,
+		varyings       = []string{"v_x"},
+		mode           = .Interleaved,
+		element_count  = 4,
+		element_stride = 4,
+		attributes     = []oregl.Attribute_Desc{{location = 0, size = 1, stride = 4}},
+	})
+	testing.expect(t, tf_ok)
+	defer oregl.tf_ping_pong_destroy(ctx, &tf)
+
+	w := oregl.shader_watcher_init(ctx, 0.1)
+	defer oregl.shader_watcher_destroy(&w)
+	testing.expect(t, oregl.shader_watcher_watch_include(&w, "w_inc.glsl", inc_path))
+	testing.expect(t, oregl.shader_watcher_watch_command(&w, cmd, "", frag_path))
+	testing.expect(t, oregl.shader_watcher_watch_compute_pass(&w, cpass, frag_path))
+	testing.expect(t, oregl.shader_watcher_watch_tf(&w, &tf, tf_path))
+
+	r0, f0 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r0, 0)
+	testing.expect_value(t, f0, 0)
+
+	inc_v2 := "vec4 w_tint() { return vec4(0.0, 1.0, 0.0, 1.0); }\n"
+	testing.expect(t, os.write_entire_file_from_string(inc_path, inc_v2) == nil)
+	t1 := time.time_add(time.now(), 2 * time.Second)
+	testing.expect(t, os.chtimes(inc_path, t1, t1) == nil)
+
+	r1, f1 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r1, 3)
+	testing.expect_value(t, f1, 0)
+
+	r1_repeat, f1_repeat := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r1_repeat, 0)
+	testing.expect_value(t, f1_repeat, 0)
+
+	frag_v2 := "#version 300 es\n#extension GL_GOOGLE_include_directive : enable\nprecision highp float;\n#include \"w_inc.glsl\"\nout vec4 o; void main() { o = w_tint() * 0.5; }\n"
+	testing.expect(t, os.write_entire_file_from_string(frag_path, frag_v2) == nil)
+	t2 := time.time_add(time.now(), 4 * time.Second)
+	testing.expect(t, os.chtimes(frag_path, t2, t2) == nil)
+	ms.fail_next_compile = true
+	r2, f2 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r2, 1)
+	testing.expect_value(t, f2, 1)
+
+	r2_repeat, f2_repeat := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r2_repeat, 0)
+	testing.expect_value(t, f2_repeat, 0)
+
+	frag_v3 := "#version 300 es\n#extension GL_GOOGLE_include_directive : enable\nprecision highp float;\n#include \"w_inc.glsl\"\nout vec4 o; void main() { o = w_tint() * 0.25; }\n"
+	testing.expect(t, os.write_entire_file_from_string(frag_path, frag_v3) == nil)
+	t3 := time.time_add(time.now(), 6 * time.Second)
+	testing.expect(t, os.chtimes(frag_path, t3, t3) == nil)
+	r3, f3 := oregl.shader_watcher_poll(&w, 0.2)
+	testing.expect_value(t, r3, 2)
+	testing.expect_value(t, f3, 0)
 
 	testing.expect_value(t, ms.double_delete_count, 0)
 }

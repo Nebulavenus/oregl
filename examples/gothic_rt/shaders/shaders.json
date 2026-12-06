@@ -1,0 +1,12 @@
+{
+  "links": [
+    { "name": "gbuffer_inst", "vert": "gbuffer_inst.vert", "frag": "gbuffer.frag" },
+    { "name": "gbuffer_cloth", "vert": "gbuffer_cloth.vert", "frag": "gbuffer.frag" },
+    { "name": "restir_temp", "vert": "quad.vert", "frag": "restir_temp.frag" },
+    { "name": "restir_spatial", "vert": "quad.vert", "frag": "restir_spatial.frag" },
+    { "name": "rt", "vert": "quad.vert", "frag": "rt.frag" },
+    { "name": "accum", "vert": "quad.vert", "frag": "accum.frag" },
+    { "name": "spark", "vert": "spark.vert", "frag": "spark.frag" },
+    { "name": "display", "vert": "quad.vert", "frag": "display.frag" }
+  ]
+}

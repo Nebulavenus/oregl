@@ -27,8 +27,9 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Build, Test, and Run Demos
 
 ```powershell
-# Typecheck all 14 native + js_wasm32 packages
+# Typecheck all 14 native + js_wasm32 packages AND validate GLSL shaders (ES 3.00 + GL 330 + linking)
 .\build.ps1 check
+.\build.ps1 shaders                         # Standalone glslangValidator check
 
 # Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
 .\build.ps1 test
@@ -161,6 +162,7 @@ Browse the full **[Documentation Hub](docs/README.md)**, or jump straight to a g
 ### Tutorials & Guides
 - **[Getting Started](docs/getting_started.md)** — Bootstrapping WebGL2 & Native SDL3, CLI build commands, standalone `index.html`, PNG asset loading, indexed meshes, textures/samplers, UBOs, and context-loss recovery.
 - **[Commands, State & Scopes](docs/commands_and_state.md)** — Precedence rules, `State_Overrides`, `pass_begin`/`pass_end` render passes, nested scopes, `draw_batch`, instancing, `Transient_Buffer` (vertex/index & `transient_alloc_ubo`), live shader hot-reload, MRT/MSAA/Cube framebuffers, strict validation, profiling, and Mock unit testing.
+- **[Shader Pipeline, LSP & Hot-Reload](docs/shader_pipeline.md)** — Authoring `.vert`/`.frag`/`.glsl` files with `#include`, Vulkan SDK `glslangValidator` validation (`.\build.ps1 shaders`), `#load` + `Shader_Watcher` live reload, and VS Code / Cursor / Neovim / Zed / Helix LSP setup.
 - **[Troubleshooting FAQ](docs/troubleshooting.md)** — "Why is my screen black?" checklist, `Validation_Mode` & `KHR_debug` diagnostics, `std140` rules, HiDPI, integer clears, and WebGL2 capability gotchas.
 - **[GPGPU Compute Tutorial](docs/gpgpu_tutorial.md)** — 2D/MRT `Ping_Pong`, 3D `Ping_Pong_3D`, `Reduction_Pyramid` (`reduction_run_gpu`), `Scatter_Pass`, `Prefix_Scan`, `TF_Ping_Pong` (Interleaved, SOA & live reload), and `Async_Readback`.
 - **[Modern Rendering Patterns](docs/modern_rendering.md)** — Programmable Vertex Pulling (EBO & zero-EBO `R32UI`, wide lines/wireframes), ubershaders & single-stage scoping, pseudo-bindless `Tex_2D_Array`, Visibility Buffers, CSM hardware PCF, occlusion culling, and TBDR invalidation.

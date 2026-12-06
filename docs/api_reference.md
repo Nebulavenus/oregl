@@ -195,6 +195,15 @@ shader_reload_all_using_includes :: proc(ctx: ^Context) -> (reloaded: int, faile
 prepare_shader_source            :: proc(src: string, backend_kind: Backend_Kind, allocator: runtime.Allocator, defines: []Shader_Define = nil) -> string
 default_pipeline_state           :: proc(width, height: i32) -> Pipeline_State
 
+// Live Disk Shader Hot-Reload Watcher (oregl/shader_watch.odin [!js] / oregl/shader_watch_js.odin [js no-op])
+shader_watcher_init               :: proc(ctx: ^Context, poll_interval_s: f64 = 0.25) -> Shader_Watcher
+shader_watcher_destroy            :: proc(w: ^Shader_Watcher)
+shader_watcher_watch_include      :: proc(w: ^Shader_Watcher, name, path: string) -> bool
+shader_watcher_watch_command      :: proc(w: ^Shader_Watcher, cmd: Command_Handle, vert_path: string = "", frag_path: string = "") -> bool
+shader_watcher_watch_compute_pass :: proc(w: ^Shader_Watcher, pass: Compute_Pass, frag_path: string) -> bool
+shader_watcher_watch_tf           :: proc(w: ^Shader_Watcher, tf: ^TF_Ping_Pong, vert_path: string) -> bool
+shader_watcher_poll               :: proc(w: ^Shader_Watcher, dt: f64) -> (reloaded: int, failed: int)
+
 draw                             :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
 draw_scoped                      :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool
 draw_batch                       :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool

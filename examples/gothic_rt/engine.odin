@@ -113,6 +113,7 @@ Engine :: struct {
 	accum_cmd:           oregl.Command_Handle,
 	spark_cmd:           oregl.Command_Handle,
 	display_cmd:         oregl.Command_Handle,
+	watcher:             oregl.Shader_Watcher,
 
 	cloth_verts:   [NUM_BANNERS * CLOTH_NODES]Cloth_Vertex,
 	body_data:     [BODY_TEX_W * 3][4]f32,
@@ -705,6 +706,12 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	if !oregl.shader_register_include(ctx, "gothic_materials.glsl", GLSL_GOTHIC_MATERIALS) ||
+	   !oregl.shader_register_include(ctx, "pcg3d.glsl", GLSL_PCG3D) {
+		engine_destroy(eng)
+		return nil, false
+	}
+
 	eng.gbuf_scope, ok = oregl.command_create(ctx, oregl.Command_Desc{
 		ubos = {{block_name = "CameraBlock", buffer = eng.cam_ubo}},
 		state = oregl.State_Overrides{
@@ -891,6 +898,20 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		return nil, false
 	}
 
+	eng.watcher = oregl.shader_watcher_init(ctx, 0.25)
+	oregl.shader_watcher_watch_include(&eng.watcher, "gothic_materials.glsl", "examples/gothic_rt/shaders/gothic_materials.glsl")
+	oregl.shader_watcher_watch_include(&eng.watcher, "pcg3d.glsl", "examples/gothic_rt/shaders/pcg3d.glsl")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_box_cmd, "examples/gothic_rt/shaders/gbuffer_inst.vert", "examples/gothic_rt/shaders/gbuffer.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_sphere_cmd, "examples/gothic_rt/shaders/gbuffer_inst.vert", "examples/gothic_rt/shaders/gbuffer.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_brazier_cmd, "examples/gothic_rt/shaders/gbuffer_inst.vert", "examples/gothic_rt/shaders/gbuffer.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.gbuf_cloth_cmd, "examples/gothic_rt/shaders/gbuffer_cloth.vert", "examples/gothic_rt/shaders/gbuffer.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.restir_temp_cmd, "examples/gothic_rt/shaders/quad.vert", "examples/gothic_rt/shaders/restir_temp.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.restir_spatial_cmd, "examples/gothic_rt/shaders/quad.vert", "examples/gothic_rt/shaders/restir_spatial.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.rt_cmd, "examples/gothic_rt/shaders/quad.vert", "examples/gothic_rt/shaders/rt.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.accum_cmd, "examples/gothic_rt/shaders/quad.vert", "examples/gothic_rt/shaders/accum.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.spark_cmd, "examples/gothic_rt/shaders/spark.vert", "examples/gothic_rt/shaders/spark.frag")
+	oregl.shader_watcher_watch_command(&eng.watcher, eng.display_cmd, "examples/gothic_rt/shaders/quad.vert", "examples/gothic_rt/shaders/display.frag")
+
 	oregl.set_profiling(ctx, true)
 	return eng, true
 }
@@ -904,6 +925,9 @@ engine_destroy :: proc(eng: ^Engine) {
 		return
 	}
 	alloc := ctx.allocator
+	oregl.shader_watcher_destroy(&eng.watcher)
+	oregl.shader_unregister_include(ctx, "gothic_materials.glsl")
+	oregl.shader_unregister_include(ctx, "pcg3d.glsl")
 	oregl.command_destroy(ctx, eng.display_cmd)
 	oregl.command_destroy(ctx, eng.spark_cmd)
 	oregl.command_destroy(ctx, eng.accum_cmd)
@@ -1202,6 +1226,7 @@ engine_step_and_render :: proc(eng: ^Engine, raw_dt: f32) {
 	sim_dt := eng.settings.slow_mo ? dt * 0.25 : dt
 
 	oregl.begin_frame(ctx, f64(dt))
+	_, _ = oregl.shader_watcher_poll(&eng.watcher, f64(dt))
 	oregl.transient_reset(ctx, &eng.spark_ring)
 	update_camera_basis(&eng.cam)
 

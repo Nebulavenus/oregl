@@ -1,0 +1,8 @@
+{
+  "links": [
+    { "name": "sim", "vert": "@fullscreen", "frag": "sim.frag" },
+    { "name": "display", "vert": "@fullscreen", "frag": "display.frag" },
+    { "name": "test_add", "vert": "@fullscreen", "frag": "test_add.frag" },
+    { "name": "particle_draw", "vert": "particle_draw.vert", "frag": "particle_draw.frag" }
+  ]
+}

@@ -15,7 +15,9 @@ oregl/
 │   ├── backend_mock.odin      # Recording mock backend for deterministic unit tests
 │   ├── oregl.odin             # Context lifecycle, Validation_Mode, Debug_Callback, debug groups, *_is_valid, limits, stats, clear, read, blit, fences, queries, timers, poll, refresh
 │   ├── state.odin             # Pipeline_State, State_Overrides, dirty diffing, scope stack
-│   ├── shader.odin            # Virtual #include registry, shader/program dedup cache, #define variants, GLSL 300 es <-> 330 core adapter, active uniform/UBO introspection, context restore
+│   ├── shader.odin            # Virtual #include registry, GL_GOOGLE_include_directive strip, shader/program dedup cache, #define variants, GLSL 300 es <-> 330 core adapter, active uniform/UBO introspection, context restore
+│   ├── shader_watch.odin      # #+build !js — Optional disk-polling Shader_Watcher for live dev hot-reload
+│   ├── shader_watch_js.odin   # #+build js — Zero-cost Shader_Watcher no-op stubs for js_wasm32
 │   ├── buffer.odin            # Buffer, Elements (persistent shadow copy), Transient_Buffer ring (+ transient_alloc_ubo), UBO, TF
 │   ├── texture.odin           # Texture (2D, Cube, 2D Array, 3D, compressed, persistent shadow), PBO unpack upload, Sampler, copyTex, unit cache
 │   ├── framebuffer.odin       # Renderbuffer, Framebuffer (MRT, depth/stencil, shared depth RB, layered, MSAA, invalidate), Framebuffer_Cube
@@ -38,6 +40,7 @@ oregl/
 │   ├── README.md              # Documentation hub (Beginner Path vs. Advanced / Engine Path)
 │   ├── getting_started.md     # Cross-platform setup, CLI builds, index.html, stb/image & core tutorials
 │   ├── commands_and_state.md  # Precedence rules, commands, scopes, draw_batch, FBOs, profiling & Mock
+│   ├── shader_pipeline.md     # Shader file conventions, glslangValidator, Shader_Watcher & multi-editor LSP setup
 │   ├── troubleshooting.md     # "Why is my screen black?" FAQ, std140, HiDPI & WebGL2 gotchas
 │   ├── architecture_and_perf.md # Enum defaults, caps, allocation model, ref-counting, ImGui refresh(), Mock API
 │   ├── gpgpu_tutorial.md      # Ping_Pong, Ping_Pong_3D, Reductions, TF & Async_Readback
@@ -49,7 +52,9 @@ oregl/
 │   ├── limitations.md         # SDK bugs, audit log & regl parity notes
 │   ├── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits
 │   └── browser_compatibility.md # Tested browser matrix & browser-specific WebGL2 quirks/mitigations
-├── build.ps1                  # Unified build, check, test, wasm, native, serve, release, clean script
+├── scripts/
+│   └── validate_shaders.ps1   # Vulkan SDK glslangValidator ES 3.00 + GL 330 + stage-link validator
+├── build.ps1                  # Unified build, check, shaders, test, wasm, native, serve, release, clean script
 ├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document
 ├── AGENTS.md                  # Agent instructions and conventions

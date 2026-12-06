@@ -1,0 +1,10 @@
+{
+  "file_types": {
+    "GLSL": ["vert", "frag", "glsl"]
+  },
+  "languages": {
+    "GLSL": {
+      "language_servers": ["glsl_analyzer"]
+    }
+  }
+}

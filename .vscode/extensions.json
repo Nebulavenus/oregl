@@ -1,0 +1,7 @@
+{
+  "recommendations": [
+    "nolanderc.glsl-analyzer",
+    "dtoplak.vscode-glsllint",
+    "slevesque.shader"
+  ]
+}

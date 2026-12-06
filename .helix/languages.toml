@@ -1,0 +1,7 @@
+[language-server.glsl_analyzer]
+command = "glsl_analyzer"
+
+[[language]]
+name = "glsl"
+file-types = ["glsl", "vert", "frag"]
+language-servers = ["glsl_analyzer"]
