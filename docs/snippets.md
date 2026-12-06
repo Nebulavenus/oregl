@@ -44,7 +44,7 @@ if err := oregl.check_gl_errors(ctx, "frame_end"); err != oregl.GL_NO_ERROR {
 
 ```odin
 oregl.set_validation_mode(ctx, .Strict) // .Default (.Assert in -debug, .Strict in release), .Strict, .Assert, .Off
-oregl.set_debug_callback(ctx, proc(sev: oregl.Debug_Severity, cat: oregl.Debug_Category, msg: string, _: rawptr) {
+oregl.set_debug_callback(ctx, proc(ctx: ^oregl.Context, sev: oregl.Debug_Severity, cat: oregl.Debug_Category, msg: string, _: rawptr) {
     fmt.eprintf("[%v/%v] %s\n", sev, cat, msg)
 })
 
@@ -100,7 +100,7 @@ oregl.framebuffer_invalidate(ctx, gbuf_fbo, color = false, depth = true, stencil
 ```odin
 // Read a 4x4 float region from an FBO color attachment:
 pixels: [4 * 4 * 4]f32
-ok := oregl.read_pixels(ctx, oregl.Read_Options{
+ok := oregl.read_pixels_slice(ctx, oregl.Read_Options{
     x           = 0,
     y           = 0,
     width       = 4,
@@ -108,7 +108,7 @@ ok := oregl.read_pixels(ctx, oregl.Read_Options{
     framebuffer = hdr_fbo,
     attachment  = 0,
     format      = .RGBA32F,
-}, slice.to_bytes(pixels[:]))
+}, pixels[:])
 
 // Blit (or MSAA-resolve) from src_fbo into dst_fbo (Framebuffer_Handle{} = screen):
 _ = oregl.blit_framebuffer(ctx, oregl.Blit_Options{
@@ -136,17 +136,13 @@ defer oregl.buffer_destroy(ctx, vbo)
 _ = oregl.buffer_update_slice(ctx, vbo, new_verts[:])
 _ = oregl.buffer_subdata_slice(ctx, vbo, updated_slice[:], byte_offset = 0)
 
-// Empty dynamic UBO + per-frame upload:
-ubo, _ := oregl.buffer_create(ctx, oregl.Buffer_Desc{
-    target = .Uniform,
-    usage  = .Dynamic_Draw,
-    size   = size_of(Camera_UBO),
-})
-_ = oregl.buffer_subdata(ctx, ubo, slice.bytes_from_ptr(&cam_data, size_of(Camera_UBO)))
+// Create & update a typed UBO directly from a struct pointer (no slice.bytes_from_ptr):
+ubo, _ := oregl.buffer_create_value(ctx, &cam_data, .Uniform, .Dynamic_Draw, label = "camera_ubo")
+_ = oregl.buffer_subdata_value(ctx, ubo, &cam_data)
 
-// GPU-to-GPU buffer copy and CPU readback:
+// GPU-to-GPU buffer copy and typed CPU readback:
 _ = oregl.buffer_copy(ctx, src_buf, dst_buf, src_offset = 0, dst_offset = 0, size = byte_len)
-_ = oregl.buffer_read(ctx, dst_buf, cpu_dst_bytes, src_offset = 0)
+_ = oregl.buffer_read_slice(ctx, dst_buf, cpu_dst_floats[:], src_offset = 0)
 n_bytes := oregl.buffer_size(ctx, vbo)
 ```
 
@@ -176,8 +172,7 @@ if buf, byte_off, ok := oregl.transient_alloc_slice(ctx, &ring, quads[:n], align
     attrs := [1]oregl.Attribute_Desc{
         {location = 0, buffer = buf, size = 4, type = .F32, stride = size_of(Quad_Vert), offset = byte_off},
     }
-    args := oregl.Draw_Args{attributes = attrs[:], count = i32(n)}
-    _ = oregl.draw(ctx, quad_cmd, &args)
+    _ = oregl.draw(ctx, quad_cmd, {attributes = attrs[:], count = i32(n)})
 }
 
 // Per-frame UBO streaming (auto-aligned to ctx.limits.uniform_buffer_offset_alignment):
@@ -187,8 +182,7 @@ defer oregl.transient_destroy(ctx, &ubo_ring)
 oregl.transient_reset(ctx, &ubo_ring)
 if mat_ubo, ok := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data); ok {
     ubos := [1]oregl.UBO_Binding{mat_ubo}
-    args := oregl.Draw_Args{ubos = ubos[:]}
-    _ = oregl.draw(ctx, mesh_cmd, &args)
+    _ = oregl.draw(ctx, mesh_cmd, {ubos = ubos[:]})
 }
 ```
 
@@ -210,9 +204,12 @@ attrs := [5]oregl.Attribute_Desc{
     {location = 7, buffer = tint_vbo, size = 4, type = .F32, stride = size_of([4]f32), divisor = 1},
 }
 
+// Or auto-derive attributes directly from an interleaved Odin struct (supports f32/i32/u32/i16/u16/i8/u8 vectors & mat2..4):
+mesh_attrs, _ := oregl.attributes_from_struct(Mesh_Vert, mesh_vbo, start_location = 0)
 vao, _ := oregl.vao_create(ctx, oregl.VAO_Desc{
-    attributes = attrs[:],
+    attributes = mesh_attrs,
     elements   = ebo,
+    label      = "mesh_vao",
 })
 defer oregl.vao_destroy(ctx, vao)
 
@@ -257,8 +254,8 @@ sky_cube, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
     cube_faces = {px, nx, py, ny, pz, nz},
 })
 
-// 3D integer lookup grid (e.g., clustered light grid):
-grid_3d, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
+// 3D integer lookup grid (e.g., clustered light grid — typed slice upload):
+grid_3d, _ := oregl.texture_create_slice(ctx, oregl.Texture_Desc{
     target     = .Tex_3D,
     width      = 16,
     height     = 8,
@@ -269,8 +266,8 @@ grid_3d, _ := oregl.texture_create(ctx, oregl.Texture_Desc{
     wrap_s     = .Clamp_To_Edge,
     wrap_t     = .Clamp_To_Edge,
     wrap_r     = .Clamp_To_Edge,
-    data       = slice.to_bytes(grid_cells[:]),
-})
+    label      = "light_grid_3d",
+}, grid_cells[:])
 ```
 
 ### Subimage, PBO Unpack, Framebuffer Copy & Resize
@@ -373,8 +370,7 @@ oregl.framebuffer_cube_clear(ctx, cube_fbo, oregl.Clear_Options{
 })
 for face in 0 ..< 6 {
     face_fb := oregl.framebuffer_cube_face(ctx, cube_fbo, face)
-    args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = face_fb}}
-    _ = oregl.draw(ctx, scene_cmd, &args)
+    _ = oregl.draw(ctx, scene_cmd, {state = oregl.State_Overrides{framebuffer = face_fb}})
 }
 env_tex := oregl.framebuffer_cube_color_texture(ctx, cube_fbo, 0)
 ```
@@ -406,10 +402,10 @@ cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
 })
 defer oregl.command_destroy(ctx, cmd)
 
-// Single draw with per-draw uniform override:
-u := [1]oregl.Uniform_Binding{{name = "u_model", value = model_mat}}
-args := oregl.Draw_Args{uniforms = u[:]}
-_ = oregl.draw(ctx, cmd, &args)
+// Single draw with inline variadic uniforms (zero locals, zero manual array count):
+_ = oregl.draw_u(ctx, cmd, {name = "u_model", value = model_mat})
+// Or full by-value Draw_Args when overriding state/instances/VAO:
+_ = oregl.draw(ctx, cmd, {instances = 64})
 ```
 
 ### Invariant-Hoisted Batching (`draw_batch` / `draw_batch_count`)
@@ -449,24 +445,26 @@ static_cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
 if oregl.scope_begin(ctx, pass_scope) {
     defer oregl.scope_end(ctx)
     _ = oregl.draw(ctx, static_cmd)
-    _ = oregl.draw_scoped(ctx, &extra_args) // if scope also provided vert
+    _ = oregl.draw_scoped_u(ctx, {name = "u_tint", value = [3]f32{1, 1, 1}}) // if scope also provided vert
 }
 ```
 
 ### Scoped Render Passes (`pass_begin` / `pass_end`)
 
 ```odin
-// MSAA color+depth pass with automatic resolve, TBDR depth invalidate, and debug label:
+// MSAA color+depth pass with pass-level UBOs, per-attachment clears, automatic resolve, and debug label:
 if oregl.pass_begin(ctx, oregl.Pass_Desc{
     framebuffer      = msaa_fb,
+    ubos             = {{block_name = "CameraBlock", buffer = cam_ubo}},
     clear_color      = [4]f32{0.04, 0.05, 0.09, 1.0},
     clear_depth      = 1.0,
     resolve_fbo      = resolve_fb,
+    resolve_depth    = true,
     invalidate_depth = true,
     debug_label      = "MainSceneMSAA",
 }) {
     defer oregl.pass_end(ctx)
-    _ = oregl.draw(ctx, mesh_cmd, &args)
+    _ = oregl.draw(ctx, mesh_cmd, args)
 }
 
 // Integer FBO pass (e.g., R32UI Visibility Buffer — float clear_color is rejected on integer FBOs):
@@ -526,7 +524,8 @@ _ = oregl.compute_pass_step(ctx, pass, &pp, "u_state", extra_uniforms[:])
 mrt_names := [2]string{"u_vel", "u_pressure"}
 _ = oregl.compute_pass_step_mrt(ctx, mrt_pass, &mrt_pp, mrt_names[:], extra_uniforms[:])
 
-result_tex := oregl.ping_pong_read_texture(ctx, &pp)
+// Present a fullscreen Compute_Pass directly to the default screen framebuffer:
+_ = oregl.compute_pass_present(ctx, display_pass, {{name = "u_field", value = result_tex}})
 ```
 
 ### 3D Volumetric `Ping_Pong_3D`
@@ -586,11 +585,13 @@ _ = oregl.tf_ping_pong_reload_shader(ctx, &tf, updated_tf_vert)
 rb, _ := oregl.async_readback_create(ctx, 64, 64, .RGBA32F)
 defer oregl.async_readback_destroy(ctx, &rb)
 
-// Each frame:
-if oregl.async_readback_poll(ctx, &rb, dst_bytes) {
-    // Previous frame's pixels are ready in dst_bytes with zero stall
+// Each frame (zero stall, typed slice + ring capacity check):
+if oregl.async_readback_poll_slice(ctx, &rb, dst_floats[:]) {
+    // Previous frame's pixels are ready in dst_floats with zero stall
 }
-_ = oregl.async_readback_begin(ctx, &rb, sim_fbo, attachment = 0)
+if oregl.async_readback_can_begin(&rb) {
+    _ = oregl.async_readback_begin(ctx, &rb, sim_fbo, attachment = 0)
+}
 ```
 
 ### `Scatter_Pass` (`GL_POINTS` Scatter & Emulated Float Atomics)
@@ -664,8 +665,9 @@ oregl.set_profiling(ctx, true)
 // End of frame:
 _ = oregl.poll_timers(ctx)
 st := oregl.command_stats(ctx, cmd)
-if st.gpu_samples > 0 {
-    avg_gpu_ms := f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6
+if st.last_gpu_time_ns > 0 {
+    last_gpu_ms := f64(st.last_gpu_time_ns) / 1e6
+    avg_gpu_ms  := f64(st.gpu_time_ns) / f64(st.gpu_samples) / 1e6
 }
 oregl.command_reset_stats(ctx, cmd)
 ```

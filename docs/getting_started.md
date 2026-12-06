@@ -284,9 +284,7 @@ cmd, ok := oregl.command_create(ctx, oregl.Command_Desc{
 })
 
 // Each frame:
-u := [1]oregl.Uniform_Binding{{name = "u_time", value = f32(ctx.time)}}
-args := oregl.Draw_Args{uniforms = u[:]}
-_ = oregl.draw(ctx, cmd, &args)
+_ = oregl.draw_u(ctx, cmd, {name = "u_time", value = f32(ctx.time)})
 ```
 
 ---

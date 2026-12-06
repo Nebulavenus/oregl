@@ -292,13 +292,12 @@ scene0_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 	defer oregl.scope_end(ctx)
 
 	floor_model := mat4_trs({0, -0.65, 0}, 0, 0, 0, {14, 1, 14})
-	floor_u := [2]oregl.Uniform_Binding{
-		{name = "u_model", value = floor_model},
-		{name = "u_tint", value = [3]f32{0.25, 0.65, 0.95}},
-	}
-	floor_args := oregl.Draw_Args{uniforms = floor_u[:]}
 	if oregl.scope_begin(ctx, sc.s0.cmd_floor) {
-		oregl.draw_scoped(ctx, &floor_args)
+		oregl.draw_scoped_u(
+			ctx,
+			{name = "u_model", value = floor_model},
+			{name = "u_tint", value = [3]f32{0.25, 0.65, 0.95}},
+		)
 		oregl.scope_end(ctx)
 	}
 
@@ -350,13 +349,13 @@ scene0_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		},
 	}
 	cmd := sc.params.s0_shading == 1 ? sc.s0.cmd_normal : sc.s0.cmd_pbr
-	oregl.draw(ctx, cmd, &inst_args)
+	oregl.draw(ctx, cmd, inst_args)
 
 	if sc.params.s0_shading == 2 {
 		wire_args := inst_args
 		wire_args.state.depth = oregl.depth_state(true, false, .Lequal)
 		wire_args.state.blend = oregl.blend_disabled()
-		oregl.draw(ctx, sc.s0.cmd_wire, &wire_args)
+		oregl.draw(ctx, sc.s0.cmd_wire, wire_args)
 	}
 }
 
@@ -636,14 +635,14 @@ scene1_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 	}) {
 		if oregl.scope_begin(ctx, sc.cam_scope) {
 			floor_m := mat4_trs({0, -0.25, 0}, 0, 0, 0, {16, 0.5, 16})
-			floor_u := [4]oregl.Uniform_Binding{
+			oregl.draw_u(
+				ctx,
+				sc.s1.cmd_gbuf,
 				{name = "u_model", value = floor_m},
 				{name = "u_albedo_metal", value = [4]f32{0.58, 0.62, 0.72, 0.25}},
 				{name = "u_emissive_rough", value = [4]f32{0.0, 0, 0, 0.42}},
 				{name = "u_checker", value = f32(1.0)},
-			}
-			floor_args := oregl.Draw_Args{uniforms = floor_u[:]}
-			oregl.draw(ctx, sc.s1.cmd_gbuf, &floor_args)
+			)
 
 			models: [8]matrix[4, 4]f32
 			u_arr: [8][4]oregl.Uniform_Binding
@@ -665,14 +664,14 @@ scene1_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			oregl.draw_batch(ctx, sc.s1.cmd_gbuf, batch[:])
 
 			center_m := mat4_trs({0, 1.35 + math.sin(sc.time * 1.4) * 0.25, 0}, sc.time * 0.3, sc.time * 0.6, 0, {1.2, 1.2, 1.2})
-			sph_u := [4]oregl.Uniform_Binding{
+			oregl.draw_u(
+				ctx,
+				sc.s1.cmd_gbuf_sph,
 				{name = "u_model", value = center_m},
 				{name = "u_albedo_metal", value = [4]f32{0.95, 0.75, 0.32, 0.92}},
 				{name = "u_emissive_rough", value = [4]f32{0.05, 0, 0, 0.14}},
 				{name = "u_checker", value = f32(0.0)},
-			}
-			sph_args := oregl.Draw_Args{uniforms = sph_u[:]}
-			oregl.draw(ctx, sc.s1.cmd_gbuf_sph, &sph_args)
+			)
 
 			oregl.scope_end(ctx)
 		}
@@ -695,15 +694,7 @@ scene1_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		{name = "u_rt2", value = oregl.framebuffer_color_texture(ctx, sc.s1.gbuf_fb, 2)},
 		{name = "u_depth", value = oregl.framebuffer_depth_texture(ctx, sc.s1.gbuf_fb)},
 	}
-	light_args := oregl.Draw_Args{
-		ubos     = light_ubos[:],
-		uniforms = light_u[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s1.pass_light.cmd, &light_args)
+	oregl.compute_pass_present(ctx, sc.s1.pass_light, light_u[:], light_ubos[:])
 	oregl.framebuffer_invalidate(ctx, sc.s1.gbuf_fb, false, true, false)
 }
 
@@ -1114,13 +1105,12 @@ scene2_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		pip_u := [1]oregl.Uniform_Binding{
 			{name = "u_shadow_raw", value = shadow_tex, sampler = sc.s2.shadow_raw_sampler},
 		}
-		pip_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s2.cmd_pip, {
 			uniforms = pip_u[:],
 			state = oregl.State_Overrides{
 				viewport = oregl.viewport_state(sc.width - pip_sz - 16, 54, pip_sz, pip_sz),
 			},
-		}
-		oregl.draw(ctx, sc.s2.cmd_pip, &pip_args)
+		})
 	}
 }
 
@@ -1362,14 +1352,13 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 				{name = "u_time", value = sc.time},
 				{name = "u_alt", value = i32(0)},
 			}
-			sky_args := oregl.Draw_Args{
+			oregl.draw(ctx, sc.s3.cmd_sky, {
 				uniforms = sky_u[:],
 				state = oregl.State_Overrides{
 					framebuffer = fb,
 					viewport    = oregl.viewport_state(0, 0, 128, 128),
 				},
-			}
-			oregl.draw(ctx, sc.s3.cmd_sky, &sky_args)
+			})
 
 			for k in 0 ..< 4 {
 				a := sc.time * (0.9 + f32(k) * 0.25) + f32(k) * 1.57
@@ -1381,14 +1370,13 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 					{name = "u_model", value = om},
 					{name = "u_color", value = ocols[k]},
 				}
-				oargs := oregl.Draw_Args{
+				oregl.draw(ctx, sc.s3.cmd_env_orb, {
 					uniforms = ou[:],
 					state = oregl.State_Overrides{
 						framebuffer = fb,
 						viewport    = oregl.viewport_state(0, 0, 128, 128),
 					},
-				}
-				oregl.draw(ctx, sc.s3.cmd_env_orb, &oargs)
+				})
 			}
 		}
 	}
@@ -1400,38 +1388,38 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 	})
 
 	inv_vp := linalg.matrix4_inverse_f32(vp)
-	sky_u := [3]oregl.Uniform_Binding{
+	oregl.draw_u(
+		ctx,
+		sc.s3.cmd_sky,
 		{name = "u_inv_vp", value = inv_vp},
 		{name = "u_time", value = sc.time},
 		{name = "u_alt", value = i32(0)},
-	}
-	sky_args := oregl.Draw_Args{uniforms = sky_u[:]}
-	oregl.draw(ctx, sc.s3.cmd_sky, &sky_args)
+	)
 
 	env_tex := oregl.framebuffer_cube_color_texture(ctx, sc.s3.cube_fb, 0)
 	sphere_m := mat4_trs({-1.35, 0.4, 0}, 0, sc.time * 0.25, 0, {1.25, 1.25, 1.25})
-	ref_u := [5]oregl.Uniform_Binding{
+	oregl.draw_u(
+		ctx,
+		sc.s3.cmd_reflect,
 		{name = "u_vp", value = vp},
 		{name = "u_model", value = sphere_m},
 		{name = "u_env", value = env_tex},
 		{name = "u_cam_pos", value = eye},
 		{name = "u_metallic", value = sc.params.s3_metallic},
-	}
-	ref_args := oregl.Draw_Args{uniforms = ref_u[:]}
-	oregl.draw(ctx, sc.s3.cmd_reflect, &ref_args)
+	)
 
 	for k in 0 ..< 4 {
 		a := sc.time * (0.9 + f32(k) * 0.25) + f32(k) * 1.57
 		op := [3]f32{-1.35 + math.cos(a) * 2.4, 0.6 + math.sin(a * 1.6) * 0.7, math.sin(a) * 2.4}
 		om := mat4_trs(op, 0, 0, 0, {0.22, 0.22, 0.22})
 		ocols := [4][3]f32{{1.0, 0.35, 0.2}, {0.2, 0.9, 1.0}, {1.0, 0.85, 0.2}, {0.9, 0.25, 0.95}}
-		ou := [3]oregl.Uniform_Binding{
+		oregl.draw_u(
+			ctx,
+			sc.s3.cmd_env_orb,
 			{name = "u_vp", value = vp},
 			{name = "u_model", value = om},
 			{name = "u_color", value = ocols[k]},
-		}
-		oargs := oregl.Draw_Args{uniforms = ou[:]}
-		oregl.draw(ctx, sc.s3.cmd_env_orb, &oargs)
+		)
 	}
 
 	if sc.params.s3_show_portal {
@@ -1442,7 +1430,7 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_model", value = portal_m},
 			{name = "u_color", value = [3]f32{1, 1, 1}},
 		}
-		mask_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s3.cmd_portal, {
 			uniforms = mask_u[:],
 			state = oregl.State_Overrides{
 				depth      = oregl.depth_state(true, false, .Less),
@@ -1450,22 +1438,20 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 				cull       = oregl.cull_state(false),
 				stencil    = oregl.stencil_state(true, .Always, 1, 0xFF, 0xFF, .Keep, .Keep, .Replace),
 			},
-		}
-		oregl.draw(ctx, sc.s3.cmd_portal, &mask_args)
+		})
 
 		alt_sky_u := [3]oregl.Uniform_Binding{
 			{name = "u_inv_vp", value = inv_vp},
 			{name = "u_time", value = sc.time},
 			{name = "u_alt", value = i32(1)},
 		}
-		alt_sky_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s3.cmd_sky, {
 			uniforms = alt_sky_u[:],
 			state = oregl.State_Overrides{
 				depth   = oregl.depth_state(false, false, .Always),
 				stencil = oregl.stencil_state(true, .Equal, 1, 0xFF, 0x00, .Keep, .Keep, .Keep),
 			},
-		}
-		oregl.draw(ctx, sc.s3.cmd_sky, &alt_sky_args)
+		})
 
 		alt_m := mat4_trs({1.65, 0.5, -0.6}, sc.time * 1.1, sc.time * 0.85, 0, {0.95, 0.95, 0.95})
 		alt_u := [3]oregl.Uniform_Binding{
@@ -1473,14 +1459,13 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_model", value = alt_m},
 			{name = "u_color", value = [3]f32{1.0, 0.22, 0.85}},
 		}
-		alt_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s3.cmd_alt_world, {
 			uniforms = alt_u[:],
 			state = oregl.State_Overrides{
 				depth   = oregl.depth_state(false, false, .Always),
 				stencil = oregl.stencil_state(true, .Equal, 1, 0xFF, 0x00, .Keep, .Keep, .Keep),
 			},
-		}
-		oregl.draw(ctx, sc.s3.cmd_alt_world, &alt_args)
+		})
 
 		frame_m := mat4_trs({1.65, 0.5, 0.0}, 0, -0.22, 0, {ps + 0.14, ps * 1.25 + 0.14, 0.06})
 		frame_u := [3]oregl.Uniform_Binding{
@@ -1488,14 +1473,13 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_model", value = frame_m},
 			{name = "u_color", value = [3]f32{0.2, 0.95, 1.0}},
 		}
-		frame_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s3.cmd_portal, {
 			uniforms = frame_u[:],
 			state = oregl.State_Overrides{
 				depth   = oregl.depth_state(true, true, .Less),
 				stencil = oregl.stencil_state(true, .Not_Equal, 1, 0xFF, 0x00, .Keep, .Keep, .Keep),
 			},
-		}
-		oregl.draw(ctx, sc.s3.cmd_portal, &frame_args)
+		})
 	}
 
 	if sc.params.s3_show_occluder {
@@ -1505,14 +1489,13 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_model", value = occ_wall},
 			{name = "u_color", value = [3]f32{0.24, 0.28, 0.36}},
 		}
-		wall_args := oregl.Draw_Args{
+		oregl.draw(ctx, sc.s3.cmd_portal, {
 			uniforms = wall_u[:],
 			state = oregl.State_Overrides{
 				depth   = oregl.depth_state(true, true, .Less),
 				stencil = oregl.stencil_state(false),
 			},
-		}
-		oregl.draw(ctx, sc.s3.cmd_portal, &wall_args)
+		})
 	}
 
 	if oregl.query_is_pending(ctx, sc.s3.occ_query) && oregl.query_result_available(ctx, sc.s3.occ_query) {
@@ -1531,15 +1514,14 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		{name = "u_model", value = probe_m},
 		{name = "u_color", value = probe_col},
 	}
-	probe_args := oregl.Draw_Args{
+	begin_q := !oregl.query_is_pending(ctx, sc.s3.occ_query) && oregl.query_begin(ctx, sc.s3.occ_query)
+	oregl.draw(ctx, sc.s3.cmd_env_orb, {
 		uniforms = probe_u[:],
 		state = oregl.State_Overrides{
 			depth   = oregl.depth_state(true, true, .Less),
 			stencil = oregl.stencil_state(false),
 		},
-	}
-	begin_q := !oregl.query_is_pending(ctx, sc.s3.occ_query) && oregl.query_begin(ctx, sc.s3.occ_query)
-	oregl.draw(ctx, sc.s3.cmd_env_orb, &probe_args)
+	})
 	if begin_q {
 		oregl.query_end(ctx, sc.s3.occ_query)
 	}
@@ -1874,7 +1856,7 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 	}
 
 	if sc.s4.pos_tex.id == 0 {
-		sc.s4.pos_tex, _ = oregl.texture_create(ctx, oregl.Texture_Desc{
+		sc.s4.pos_tex, _ = oregl.texture_create_slice(ctx, oregl.Texture_Desc{
 			width      = S4_TEX_W,
 			height     = sc.s4.pos_h,
 			format     = .RGBA32F,
@@ -1883,9 +1865,8 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
 			persistent = true,
-			data       = slice.to_bytes(pos_data),
-		})
-		sc.s4.norm_tex, _ = oregl.texture_create(ctx, oregl.Texture_Desc{
+		}, pos_data)
+		sc.s4.norm_tex, _ = oregl.texture_create_slice(ctx, oregl.Texture_Desc{
 			width      = S4_TEX_W,
 			height     = sc.s4.pos_h,
 			format     = .RGBA32F,
@@ -1894,9 +1875,8 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
 			persistent = true,
-			data       = slice.to_bytes(norm_data),
-		})
-		sc.s4.idx_tex, _ = oregl.texture_create(ctx, oregl.Texture_Desc{
+		}, norm_data)
+		sc.s4.idx_tex, _ = oregl.texture_create_slice(ctx, oregl.Texture_Desc{
 			width      = S4_TEX_W,
 			height     = sc.s4.idx_h,
 			format     = .R32UI,
@@ -1905,11 +1885,10 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
 			persistent = true,
-			data       = slice.to_bytes(idx_data),
-		})
+		}, idx_data)
 	} else {
-		oregl.texture_subimage(ctx, sc.s4.pos_tex, slice.to_bytes(pos_data), 0, 0, S4_TEX_W, sc.s4.pos_h)
-		oregl.texture_subimage(ctx, sc.s4.norm_tex, slice.to_bytes(norm_data), 0, 0, S4_TEX_W, sc.s4.pos_h)
+		oregl.texture_subimage_slice(ctx, sc.s4.pos_tex, pos_data, 0, 0, S4_TEX_W, sc.s4.pos_h)
+		oregl.texture_subimage_slice(ctx, sc.s4.norm_tex, norm_data, 0, 0, S4_TEX_W, sc.s4.pos_h)
 	}
 	sc.s4.last_p = p_in
 	sc.s4.last_q = q_in
@@ -2036,8 +2015,7 @@ scene4_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_morph", value = sc.params.s4_morph_speed},
 			{name = "u_palette", value = sc.params.s4_palette},
 		}
-		args := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = u[:]}
-		oregl.draw(ctx, sc.s4.cmd_pull, &args)
+		oregl.draw(ctx, sc.s4.cmd_pull, {ubos = cam_ubo[:], uniforms = u[:]})
 	} else if sc.params.s4_mode == 1 {
 		u := [6]oregl.Uniform_Binding{
 			{name = "u_pos_tex", value = sc.s4.pos_tex},
@@ -2047,8 +2025,7 @@ scene4_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_morph", value = sc.params.s4_morph_speed},
 			{name = "u_palette", value = sc.params.s4_palette},
 		}
-		args := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = u[:]}
-		oregl.draw(ctx, sc.s4.cmd_wire, &args)
+		oregl.draw(ctx, sc.s4.cmd_wire, {ubos = cam_ubo[:], uniforms = u[:]})
 	} else if sc.params.s4_mode == 2 {
 		u := [5]oregl.Uniform_Binding{
 			{name = "u_line_width", value = sc.params.s4_line_width},
@@ -2057,24 +2034,24 @@ scene4_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_q", value = sc.params.s4_twist_q},
 			{name = "u_palette", value = sc.params.s4_palette},
 		}
-		args := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = u[:]}
-		oregl.draw(ctx, sc.s4.cmd_ribbon, &args)
+		oregl.draw(ctx, sc.s4.cmd_ribbon, {ubos = cam_ubo[:], uniforms = u[:]})
 	} else {
 		if oregl.pass_begin(ctx, oregl.Pass_Desc{
 			framebuffer     = sc.s4.vis_fb,
+			ubos            = cam_ubo[:],
 			clear_color_u32 = [4]u32{0, 0, 0, 0},
 			clear_depth     = 1.0,
 			debug_label     = "visbuf_r32ui",
 		}) {
-			wu := [5]oregl.Uniform_Binding{
+			oregl.draw_u(
+				ctx,
+				sc.s4.cmd_vis_write,
 				{name = "u_pos_tex", value = sc.s4.pos_tex},
 				{name = "u_norm_tex", value = sc.s4.norm_tex},
 				{name = "u_idx_tex", value = sc.s4.idx_tex},
 				{name = "u_tex_w", value = i32(S4_TEX_W)},
 				{name = "u_morph", value = sc.params.s4_morph_speed},
-			}
-			wargs := oregl.Draw_Args{ubos = cam_ubo[:], uniforms = wu[:]}
-			oregl.draw(ctx, sc.s4.cmd_vis_write, &wargs)
+			)
 			oregl.pass_end(ctx)
 		}
 
@@ -2082,14 +2059,7 @@ scene4_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 			{name = "u_vis", value = oregl.framebuffer_color_texture(ctx, sc.s4.vis_fb, 0)},
 			{name = "u_palette", value = sc.params.s4_palette},
 		}
-		sargs := oregl.Draw_Args{
-			uniforms = su[:],
-			state = oregl.State_Overrides{
-				framebuffer = oregl.Framebuffer_Handle{},
-				viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-			},
-		}
-		oregl.draw(ctx, sc.s4.pass_vis_shade.cmd, &sargs)
+		oregl.compute_pass_present(ctx, sc.s4.pass_vis_shade, su[:])
 	}
 }
 
@@ -2522,15 +2492,13 @@ scene10_render :: proc(sc: ^Showcase) {
 	}
 
 	angle := sc.time * sc.params.s10_spin_speed
-	gu := [1]oregl.Uniform_Binding{{name = "u_angle", value = angle}}
 
 	if oregl.pass_begin(ctx, oregl.Pass_Desc{
 		framebuffer = sc.s10.alias_fb,
 		clear_color = [4]f32{0.04, 0.055, 0.095, 1.0},
 		debug_label = "alias_1x",
 	}) {
-		alias_args := oregl.Draw_Args{uniforms = gu[:]}
-		oregl.draw(ctx, sc.s10.cmd_geo, &alias_args)
+		oregl.draw_u(ctx, sc.s10.cmd_geo, {name = "u_angle", value = angle})
 		oregl.pass_end(ctx)
 	}
 
@@ -2542,8 +2510,7 @@ scene10_render :: proc(sc: ^Showcase) {
 		invalidate_depth = true,
 		debug_label      = "msaa_4x_resolve",
 	}) {
-		msaa_args := oregl.Draw_Args{uniforms = gu[:]}
-		oregl.draw(ctx, sc.s10.cmd_geo, &msaa_args)
+		oregl.draw_u(ctx, sc.s10.cmd_geo, {name = "u_angle", value = angle})
 		oregl.pass_end(ctx)
 	}
 
@@ -2571,12 +2538,5 @@ scene10_render :: proc(sc: ^Showcase) {
 		{name = "u_zoom", value = sc.params.s10_zoom},
 		{name = "u_show_insets", value = sc.params.s10_show_insets ? i32(1) : i32(0)},
 	}
-	dargs := oregl.Draw_Args{
-		uniforms = du[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s10.pass_display.cmd, &dargs)
+	oregl.compute_pass_present(ctx, sc.s10.pass_display, du[:])
 }

@@ -64,8 +64,9 @@ extra := [2]oregl.Uniform_Binding{
 }
 _ = oregl.compute_pass_step(ctx, pass, &pp, "u_state", extra[:])
 
-// 4. Sample the latest result in any render command:
+// 4. Present directly to the screen or sample the latest result in any render command:
 latest_tex := oregl.ping_pong_read_texture(ctx, &pp)
+_ = oregl.compute_pass_present(ctx, display_pass, {{name = "u_field", value = latest_tex}})
 ```
 
 ### Multi-Target (MRT) Grids
@@ -83,7 +84,7 @@ pp, _ := oregl.ping_pong_create(ctx, oregl.Ping_Pong_Desc{
 })
 
 names := [2]string{"u_color_prev", "u_hist_prev"}
-_ = oregl.compute_pass_step_mrt(ctx, pass, &pp, names[:], extra[:])
+_ = oregl.compute_pass_step_mrt(ctx, pass, &pp, names[:], extra[:], sampler = nearest_sampler)
 
 color_tex := oregl.ping_pong_read_texture(ctx, &pp, 0)
 hist_tex  := oregl.ping_pong_read_texture(ctx, &pp, 1)

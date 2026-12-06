@@ -27,6 +27,7 @@ Command_Desc :: struct {
 	offset:      Maybe(i32),
 	instances:   Maybe(i32),
 	profile:     Maybe(bool),
+	label:       string,
 }
 
 Draw_Args :: struct {
@@ -66,6 +67,7 @@ Command_Resource :: struct {
 	instances:        Maybe(i32),
 	has_tf:           bool,
 	profile:          Maybe(bool),
+	label:            string,
 	stats:            Command_Stats,
 }
 
@@ -316,8 +318,14 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 			return {}, false
 		}
 		vres.attributes = clone_attributes(ctx, desc.attributes)
+		if len(desc.label) > 0 {
+			apply_object_label(ctx, GL_VERTEX_ARRAY, gl_vao, desc.label)
+		}
 		internal_vao = VAO_Handle(pool_alloc(&ctx.vaos, vres))
 		ctx.stats.vao_count += 1
+	}
+	if prog_idx >= 0 && len(desc.label) > 0 {
+		apply_object_label(ctx, GL_PROGRAM, ctx.programs[prog_idx].gl_id, desc.label)
 	}
 
 	uniforms := clone_uniform_bindings(ctx, desc.uniforms)
@@ -392,6 +400,7 @@ command_create :: proc(ctx: ^Context, desc: Command_Desc) -> (Command_Handle, bo
 		instances        = desc.instances,
 		has_tf           = len(desc.tf_varyings) > 0,
 		profile          = desc.profile,
+		label            = len(desc.label) > 0 ? strings.clone(desc.label, ctx.allocator) : "",
 	}
 
 	handle := Command_Handle(pool_alloc(&ctx.commands, res))
@@ -448,6 +457,9 @@ command_destroy :: proc(ctx: ^Context, handle: Command_Handle) {
 	if len(res.ubo_indices) > 0 {
 		delete(res.ubo_indices, ctx.allocator)
 	}
+	if len(res.label) > 0 {
+		delete(res.label, ctx.allocator)
+	}
 	ctx.stats.command_count -= 1
 }
 
@@ -483,6 +495,9 @@ restore_commands :: proc(ctx: ^Context) {
 			}
 		}
 		if cmd.program_idx >= 0 {
+			if len(cmd.label) > 0 && cmd.program_idx < len(ctx.programs) && ctx.programs[cmd.program_idx].alive {
+				apply_object_label(ctx, GL_PROGRAM, ctx.programs[cmd.program_idx].gl_id, cmd.label)
+			}
 			for u, i in cmd.uniforms {
 				if i < len(cmd.uniform_locs) {
 					cmd.uniform_locs[i] = program_uniform_location(ctx, cmd.program_idx, u.name)
@@ -500,6 +515,7 @@ restore_commands :: proc(ctx: ^Context) {
 					vres.bound_ebo_gl = 0
 					vres.const_attrib_count = 0
 					if gl_vao != 0 {
+						apply_object_label(ctx, GL_VERTEX_ARRAY, gl_vao, cmd.label)
 						configure_vao_attributes(
 							ctx,
 							gl_vao,
@@ -1564,7 +1580,7 @@ issue_resolved_draw :: proc(
 	return true
 }
 
-draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool {
+draw :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args = {}) -> bool {
 	if ctx.context_lost {
 		return false
 	}
@@ -1580,7 +1596,9 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		start_tick = time.tick_now()
 	}
 	defer if want_cpu {
-		cmd.stats.cpu_time_ns += i64(time.tick_since(start_tick))
+		elapsed := i64(time.tick_since(start_tick))
+		cmd.stats.last_cpu_time_ns = elapsed
+		cmd.stats.cpu_time_ns += elapsed
 	}
 
 	prog_idx := resolve_command_program(ctx, cmd)
@@ -1589,10 +1607,9 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 		return false
 	}
 
+	a := args
 	desired := apply_state_overrides(ctx, ctx.next_state, cmd.state)
-	if args != nil {
-		desired = apply_state_overrides(ctx, desired, args.state)
-	}
+	desired = apply_state_overrides(ctx, desired, a.state)
 	if !sync_pipeline_state(ctx, desired) {
 		return false
 	}
@@ -1607,7 +1624,7 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 	pinned_mask: u32 = 0
 	defer release_pinned_texture_units(ctx, pinned_mask)
 
-	args_uniforms := args != nil ? args.uniforms : nil
+	args_uniforms := a.uniforms
 	for u in ctx.scoped_uniforms {
 		if uniform_list_contains(cmd.uniforms, u.name) || uniform_list_contains(args_uniforms, u.name) {
 			continue
@@ -1644,17 +1661,15 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 	if !bind_cmd_ubos(ctx, prog_idx, cmd, &ubo_tracker) {
 		return false
 	}
-	if args != nil {
-		if !bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_tracker) {
-			return false
-		}
+	if !bind_ubo_list(ctx, prog_idx, a.ubos, &ubo_tracker) {
+		return false
 	}
 
-	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, cmd, args)
+	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, cmd, &a)
 	if !gok {
 		return false
 	}
-	dp, dp_ok := resolve_draw_params(ctx, cmd, args, active_vao, active_elements)
+	dp, dp_ok := resolve_draw_params(ctx, cmd, &a, active_vao, active_elements)
 	if !dp_ok {
 		return false
 	}
@@ -1678,7 +1693,11 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 	return true
 }
 
-draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
+draw_u :: proc(ctx: ^Context, handle: Command_Handle, uniforms: ..Uniform_Binding) -> bool {
+	return draw(ctx, handle, Draw_Args{uniforms = uniforms})
+}
+
+draw_scoped :: proc(ctx: ^Context, args: Draw_Args = {}) -> bool {
 	if ctx.context_lost {
 		return false
 	}
@@ -1705,10 +1724,8 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 		return false
 	}
 
-	desired := ctx.next_state
-	if args != nil {
-		desired = apply_state_overrides(ctx, desired, args.state)
-	}
+	a := args
+	desired := apply_state_overrides(ctx, ctx.next_state, a.state)
 	if !sync_pipeline_state(ctx, desired) {
 		return false
 	}
@@ -1723,7 +1740,7 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 	pinned_mask: u32 = 0
 	defer release_pinned_texture_units(ctx, pinned_mask)
 
-	args_uniforms := args != nil ? args.uniforms : nil
+	args_uniforms := a.uniforms
 	for u in ctx.scoped_uniforms {
 		if uniform_list_contains(args_uniforms, u.name) {
 			continue
@@ -1742,17 +1759,15 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 	if !bind_ubo_list(ctx, prog_idx, ctx.scoped_ubos[:], &ubo_tracker) {
 		return false
 	}
-	if args != nil {
-		if !bind_ubo_list(ctx, prog_idx, args.ubos, &ubo_tracker) {
-			return false
-		}
+	if !bind_ubo_list(ctx, prog_idx, a.ubos, &ubo_tracker) {
+		return false
 	}
 
-	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, nil, args)
+	active_vao, active_elements, gok := bind_geometry_for_draw(ctx, prog_idx, nil, &a)
 	if !gok {
 		return false
 	}
-	dp, dp_ok := resolve_draw_params(ctx, nil, args, active_vao, active_elements)
+	dp, dp_ok := resolve_draw_params(ctx, nil, &a, active_vao, active_elements)
 	if !dp_ok {
 		return false
 	}
@@ -1768,6 +1783,10 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 		timer_end_gpu(ctx, timer_q, {}, false)
 	}
 	return draw_ok
+}
+
+draw_scoped_u :: proc(ctx: ^Context, uniforms: ..Uniform_Binding) -> bool {
+	return draw_scoped(ctx, Draw_Args{uniforms = uniforms})
 }
 
 draw_batch_count :: proc(ctx: ^Context, handle: Command_Handle, count: int) -> bool {
@@ -2090,7 +2109,7 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 	return true
 }
 
-scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool {
+scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args = {}) -> bool {
 	if ctx.context_lost {
 		return false
 	}
@@ -2137,9 +2156,7 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 	}
 
 	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, cmd.state)
-	if args != nil {
-		ctx.next_state = apply_state_overrides(ctx, ctx.next_state, args.state)
-	}
+	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, args.state)
 	ctx.state_dirty = true
 
 	if cmd.program_idx >= 0 && cmd.program_idx < len(ctx.programs) && ctx.programs[cmd.program_idx].alive {
@@ -2213,46 +2230,44 @@ scope_begin :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = ni
 		}
 	}
 
-	if args != nil {
-		if av, has := args.vao.?; has {
-			ctx.scoped_vao = av
+	if av, has := args.vao.?; has {
+		ctx.scoped_vao = av
+	}
+	if ae, has := args.elements.?; has {
+		ctx.scoped_elements = ae
+	}
+	if p, has := args.primitive.?; has {
+		ctx.scoped_primitive = p
+	}
+	if c, has := args.count.?; has {
+		ctx.scoped_count = c
+	}
+	if o, has := args.offset.?; has {
+		ctx.scoped_offset = o
+	}
+	if inst, has := args.instances.?; has {
+		ctx.scoped_instances = inst
+	}
+	for u in args.uniforms {
+		cu := u
+		cu.name = strings.clone(u.name, ctx.allocator)
+		cu.value = clone_uniform_value(ctx, u.value)
+		append(&ctx.scope_owned_uniforms, cu)
+		append(&ctx.scoped_uniforms, cu)
+	}
+	for u in args.ubos {
+		cu := u
+		cu.block_name = strings.clone(u.block_name, ctx.allocator)
+		append(&ctx.scope_owned_ubos, cu)
+		append(&ctx.scoped_ubos, cu)
+	}
+	for a in args.attributes {
+		ca := a
+		if len(a.name) > 0 {
+			ca.name = strings.clone(a.name, ctx.allocator)
 		}
-		if ae, has := args.elements.?; has {
-			ctx.scoped_elements = ae
-		}
-		if p, has := args.primitive.?; has {
-			ctx.scoped_primitive = p
-		}
-		if c, has := args.count.?; has {
-			ctx.scoped_count = c
-		}
-		if o, has := args.offset.?; has {
-			ctx.scoped_offset = o
-		}
-		if inst, has := args.instances.?; has {
-			ctx.scoped_instances = inst
-		}
-		for u in args.uniforms {
-			cu := u
-			cu.name = strings.clone(u.name, ctx.allocator)
-			cu.value = clone_uniform_value(ctx, u.value)
-			append(&ctx.scope_owned_uniforms, cu)
-			append(&ctx.scoped_uniforms, cu)
-		}
-		for u in args.ubos {
-			cu := u
-			cu.block_name = strings.clone(u.block_name, ctx.allocator)
-			append(&ctx.scope_owned_ubos, cu)
-			append(&ctx.scoped_ubos, cu)
-		}
-		for a in args.attributes {
-			ca := a
-			if len(a.name) > 0 {
-				ca.name = strings.clone(a.name, ctx.allocator)
-			}
-			append(&ctx.scope_owned_attribs, ca)
-			append(&ctx.scoped_attribs, ca)
-		}
+		append(&ctx.scope_owned_attribs, ca)
+		append(&ctx.scoped_attribs, ca)
 	}
 
 	return true
@@ -2321,19 +2336,22 @@ scope_end :: proc(ctx: ^Context) {
 			})
 		} else if frame.profile_had_gpu && !frame.profile_disjoint {
 			if scmd, ok := pool_get(&ctx.commands, Handle(frame.profile_cmd)); ok {
+				scmd.stats.last_gpu_time_ns = frame.profile_sum_ns
 				scmd.stats.gpu_time_ns += frame.profile_sum_ns
 				scmd.stats.gpu_samples += 1
 			}
 		}
 		if scmd, ok := pool_get(&ctx.commands, Handle(frame.profile_cmd)); ok {
+			elapsed := i64(time.tick_since(frame.profile_start_tick))
 			scmd.stats.draw_count += 1
-			scmd.stats.cpu_time_ns += i64(time.tick_since(frame.profile_start_tick))
+			scmd.stats.last_cpu_time_ns = elapsed
+			scmd.stats.cpu_time_ns += elapsed
 		}
 	}
 	ctx.state_dirty = true
 }
 
-scope_call :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool {
+scope_call :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool {
 	if !scope_begin(ctx, handle, args) {
 		return false
 	}
@@ -2361,8 +2379,11 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 			return false
 		}
 	}
+	resolve_res: ^Framebuffer_Resource
 	if desc.resolve_fbo.id != 0 {
-		if _, ok := pool_get(&ctx.framebuffers, Handle(desc.resolve_fbo)); !ok {
+		ok: bool
+		resolve_res, ok = pool_get(&ctx.framebuffers, Handle(desc.resolve_fbo))
+		if !ok {
 			report_misuse(ctx, .Framebuffer, "pass_begin called with invalid resolve_fbo handle")
 			return false
 		}
@@ -2370,25 +2391,61 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 			report_misuse(ctx, .Framebuffer, "pass_begin resolve_fbo must differ from framebuffer")
 			return false
 		}
+		if desc.resolve_attachment < 0 {
+			report_misuse(ctx, .Framebuffer, "pass_begin resolve_attachment cannot be negative")
+			return false
+		}
+		if resolve_res.color_count > 0 && desc.resolve_attachment >= i32(resolve_res.color_count) {
+			report_misuse(ctx, .Framebuffer, "pass_begin resolve_attachment out of range for resolve_fbo")
+			return false
+		}
+		if fb_res != nil && fb_res.color_count > 0 && desc.resolve_attachment >= i32(fb_res.color_count) {
+			report_misuse(ctx, .Framebuffer, "pass_begin resolve_attachment out of range for framebuffer")
+			return false
+		}
 	}
 	if (desc.clear_color_i32 != nil || desc.clear_color_u32 != nil) && desc.framebuffer.id == 0 {
 		report_misuse(ctx, .Framebuffer, "pass_begin clear_color_i32/u32 cannot target the default framebuffer")
 		return false
 	}
+	if len(desc.clear_colors) > 0 && desc.framebuffer.id == 0 {
+		report_misuse(ctx, .Framebuffer, "pass_begin clear_colors cannot target the default framebuffer")
+		return false
+	}
+	has_float_att := false
+	has_signed_int := false
+	has_unsigned_int := false
 	if fb_res != nil {
-		has_signed_int := false
-		has_unsigned_int := false
+		if len(desc.clear_colors) > fb_res.color_count {
+			report_misuse(ctx, .Framebuffer, "pass_begin clear_colors length exceeds framebuffer color attachment count")
+			return false
+		}
 		for i in 0 ..< fb_res.color_count {
 			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
-			if has_fmt && texture_format_info(att_fmt).is_integer {
+			if !has_fmt {
+				continue
+			}
+			if texture_format_info(att_fmt).is_integer {
 				if is_signed_int_texture_format(att_fmt) {
 					has_signed_int = true
 				} else {
 					has_unsigned_int = true
 				}
+			} else {
+				has_float_att = true
 			}
 		}
-		if desc.clear_color != nil && desc.clear_color_i32 == nil && desc.clear_color_u32 == nil && (has_signed_int || has_unsigned_int) {
+		for cc, i in desc.clear_colors {
+			if cc == nil {
+				continue
+			}
+			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
+			if has_fmt && texture_format_info(att_fmt).is_integer {
+				report_misuse(ctx, .Framebuffer, "pass_begin clear_colors cannot target integer attachment; use clear_color_i32 or clear_color_u32")
+				return false
+			}
+		}
+		if desc.clear_color != nil && desc.clear_color_i32 == nil && desc.clear_color_u32 == nil && !has_float_att && (has_signed_int || has_unsigned_int) {
 			report_misuse(ctx, .Framebuffer, "pass_begin clear_color (float) cannot clear integer attachments; use clear_color_i32 or clear_color_u32")
 			return false
 		}
@@ -2412,12 +2469,16 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 		prev_state         = ctx.next_state,
 		framebuffer        = desc.framebuffer,
 		resolve_fbo        = desc.resolve_fbo,
+		resolve_attachment = desc.resolve_attachment,
+		resolve_depth      = desc.resolve_depth,
 		resolve_filter     = desc.resolve_filter,
 		invalidate_color   = desc.invalidate_color,
 		invalidate_depth   = desc.invalidate_depth,
 		invalidate_stencil = desc.invalidate_stencil,
 		has_debug_group    = has_dbg,
 		entry_scope_depth  = ctx.scope_depth,
+		ubo_start          = len(ctx.scoped_ubos),
+		owned_ubo_start    = len(ctx.scope_owned_ubos),
 	}
 	ctx.pass_depth += 1
 
@@ -2427,9 +2488,18 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 		scissor     = Scissor_State{enable = false},
 	}
 	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, ov)
+	ctx.next_state = apply_state_overrides(ctx, ctx.next_state, desc.state)
 	ctx.state_dirty = true
 
-	if desc.clear_color_i32 != nil || desc.clear_color_u32 != nil {
+	for u in desc.ubos {
+		cu := u
+		cu.block_name = strings.clone(u.block_name, ctx.allocator)
+		append(&ctx.scope_owned_ubos, cu)
+		append(&ctx.scoped_ubos, cu)
+	}
+
+	need_per_att_clear := len(desc.clear_colors) > 0 || desc.clear_color_i32 != nil || desc.clear_color_u32 != nil || (fb_res != nil && desc.clear_color != nil && (has_signed_int || has_unsigned_int))
+	if need_per_att_clear {
 		for i in 0 ..< fb_res.color_count {
 			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
 			if !has_fmt {
@@ -2445,6 +2515,10 @@ pass_begin :: proc(ctx: ^Context, desc: Pass_Desc) -> bool {
 					if cu, has_cu := desc.clear_color_u32.?; has_cu {
 						clear_color_attachment_u32(ctx, desc.framebuffer, i32(i), cu)
 					}
+				}
+			} else if i < len(desc.clear_colors) {
+				if cf, has_cf := desc.clear_colors[i].?; has_cf {
+					clear_color_attachment_f32(ctx, desc.framebuffer, i32(i), cf)
 				}
 			} else if cf, has_cf := desc.clear_color.?; has_cf {
 				clear_color_attachment_f32(ctx, desc.framebuffer, i32(i), cf)
@@ -2485,25 +2559,55 @@ pass_end :: proc(ctx: ^Context) {
 		}
 	}
 
+	for len(ctx.scoped_ubos) > frame.ubo_start {
+		pop(&ctx.scoped_ubos)
+	}
+	for len(ctx.scope_owned_ubos) > frame.owned_ubo_start {
+		u := pop(&ctx.scope_owned_ubos)
+		delete(u.block_name, ctx.allocator)
+	}
+
 	if !ctx.context_lost {
 		src_ok := frame.framebuffer.id == 0 || framebuffer_is_valid(ctx, frame.framebuffer)
 		if frame.resolve_fbo.id != 0 && src_ok && framebuffer_is_valid(ctx, frame.resolve_fbo) {
 			sw, sh: i32
+			src_has_color := true
 			if frame.framebuffer.id != 0 {
 				sw, sh = framebuffer_dimensions(ctx, frame.framebuffer)
+				if sfb, sok := pool_get(&ctx.framebuffers, Handle(frame.framebuffer)); sok {
+					src_has_color = sfb.color_count > 0
+				}
 			} else {
 				sw, sh = ctx.width, ctx.height
 			}
 			dw, dh := framebuffer_dimensions(ctx, frame.resolve_fbo)
+			dst_has_color := false
+			if dfb, dok := pool_get(&ctx.framebuffers, Handle(frame.resolve_fbo)); dok {
+				dst_has_color = dfb.color_count > 0
+			}
 			if sw > 0 && sh > 0 && dw > 0 && dh > 0 {
-				_ = blit_framebuffer(ctx, Blit_Options{
-					src_fbo  = frame.framebuffer,
-					dst_fbo  = frame.resolve_fbo,
-					src_rect = {0, 0, sw, sh},
-					dst_rect = {0, 0, dw, dh},
-					color    = true,
-					filter   = frame.resolve_filter,
-				})
+				if src_has_color && dst_has_color {
+					_ = blit_framebuffer(ctx, Blit_Options{
+						src_fbo        = frame.framebuffer,
+						dst_fbo        = frame.resolve_fbo,
+						src_attachment = frame.resolve_attachment,
+						dst_attachment = frame.resolve_attachment,
+						src_rect       = {0, 0, sw, sh},
+						dst_rect       = {0, 0, dw, dh},
+						color          = true,
+						filter         = frame.resolve_filter,
+					})
+				}
+				if frame.resolve_depth {
+					_ = blit_framebuffer(ctx, Blit_Options{
+						src_fbo  = frame.framebuffer,
+						dst_fbo  = frame.resolve_fbo,
+						src_rect = {0, 0, sw, sh},
+						dst_rect = {0, 0, dw, dh},
+						depth    = true,
+						filter   = .Nearest,
+					})
+				}
 			}
 		}
 		if frame.framebuffer.id != 0 && src_ok && (frame.invalidate_color || frame.invalidate_depth || frame.invalidate_stencil) {
@@ -2722,6 +2826,9 @@ command_reload_shader :: proc(
 		for u, i in cmd.ubos {
 			cmd.ubo_indices[i] = program_ubo_index(ctx, new_prog_idx, u.block_name)
 		}
+	}
+	if len(cmd.label) > 0 {
+		apply_object_label(ctx, GL_PROGRAM, ctx.programs[new_prog_idx].gl_id, cmd.label)
 	}
 
 	return true

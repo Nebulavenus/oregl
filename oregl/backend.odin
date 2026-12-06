@@ -199,9 +199,11 @@ GL_Backend :: struct {
 	flush:                   proc(b: ^GL_Backend),
 	push_debug_group:        proc(b: ^GL_Backend, label: string),
 	pop_debug_group:         proc(b: ^GL_Backend),
+	object_label:            proc(b: ^GL_Backend, identifier: GL_Enum, id: u32, label: string),
 	enable_debug_output:     proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool,
 }
 
+@(private="package")
 create_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
 	if opts.backend == .Mock {
 		return create_mock_backend(opts, allocator), true

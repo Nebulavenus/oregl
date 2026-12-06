@@ -33,6 +33,7 @@ Shader_Watcher :: struct {
 	ctx:             ^Context,
 	poll_interval_s: f64,
 	accum_s:         f64,
+	base_dir:        string,
 	includes:        [dynamic]Shader_Watch_Include,
 	commands:        [dynamic]Shader_Watch_Command,
 	tfs:             [dynamic]Shader_Watch_TF,
@@ -84,17 +85,52 @@ shader_watcher_destroy :: proc(w: ^Shader_Watcher) {
 	}
 	delete(w.tfs)
 
+	if len(w.base_dir) > 0 {
+		delete(w.base_dir, alloc)
+	}
+
 	w^ = {}
+}
+
+shader_watcher_set_base_dir :: proc(w: ^Shader_Watcher, base_dir: string) {
+	if w == nil || w.ctx == nil {
+		return
+	}
+	if len(w.base_dir) > 0 {
+		delete(w.base_dir, w.ctx.allocator)
+		w.base_dir = ""
+	}
+	if len(base_dir) > 0 {
+		w.base_dir = strings.clone(base_dir, w.ctx.allocator)
+	}
+}
+
+@(private="file")
+shader_watcher_resolve_path :: proc(w: ^Shader_Watcher, path: string) -> string {
+	alloc := w.ctx.allocator
+	if len(w.base_dir) == 0 || len(path) == 0 {
+		return strings.clone(path, alloc)
+	}
+	if path[0] == '/' || path[0] == '\\' || (len(path) >= 2 && path[1] == ':') {
+		return strings.clone(path, alloc)
+	}
+	base := strings.trim_right(w.base_dir, "/\\")
+	rel := strings.trim_left(path, "/\\")
+	if len(base) == 0 {
+		return strings.clone(rel, alloc)
+	}
+	return strings.concatenate({base, "/", rel}, alloc)
 }
 
 shader_watcher_watch_include :: proc(w: ^Shader_Watcher, name, path: string) -> bool {
 	if w == nil || w.ctx == nil || len(name) == 0 || len(path) == 0 {
 		return false
 	}
-	mt, err := os.modification_time_by_path(path)
+	full_path := shader_watcher_resolve_path(w, path)
+	mt, err := os.modification_time_by_path(full_path)
 	append(&w.includes, Shader_Watch_Include{
 		name     = strings.clone(name, w.ctx.allocator),
-		path     = strings.clone(path, w.ctx.allocator),
+		path     = full_path,
 		mtime    = mt,
 		has_stat = err == nil,
 	})
@@ -117,14 +153,14 @@ shader_watcher_watch_command :: proc(
 		cmd = cmd,
 	}
 	if len(vert_path) > 0 {
-		entry.vert_path = strings.clone(vert_path, w.ctx.allocator)
-		mt, err := os.modification_time_by_path(vert_path)
+		entry.vert_path = shader_watcher_resolve_path(w, vert_path)
+		mt, err := os.modification_time_by_path(entry.vert_path)
 		entry.vert_mtime = mt
 		entry.has_vert = err == nil
 	}
 	if len(frag_path) > 0 {
-		entry.frag_path = strings.clone(frag_path, w.ctx.allocator)
-		mt, err := os.modification_time_by_path(frag_path)
+		entry.frag_path = shader_watcher_resolve_path(w, frag_path)
+		mt, err := os.modification_time_by_path(entry.frag_path)
 		entry.frag_mtime = mt
 		entry.has_frag = err == nil
 	}
@@ -136,14 +172,24 @@ shader_watcher_watch_compute_pass :: proc(w: ^Shader_Watcher, pass: Compute_Pass
 	return shader_watcher_watch_command(w, pass.cmd, "", frag_path)
 }
 
+shader_watcher_watch_scatter_pass :: proc(
+	w: ^Shader_Watcher,
+	pass: Scatter_Pass,
+	vert_path: string,
+	frag_path: string = "",
+) -> bool {
+	return shader_watcher_watch_command(w, pass.cmd, vert_path, frag_path)
+}
+
 shader_watcher_watch_tf :: proc(w: ^Shader_Watcher, tf: ^TF_Ping_Pong, vert_path: string) -> bool {
 	if w == nil || w.ctx == nil || tf == nil || !tf.has_program || len(vert_path) == 0 {
 		return false
 	}
-	mt, err := os.modification_time_by_path(vert_path)
+	full_path := shader_watcher_resolve_path(w, vert_path)
+	mt, err := os.modification_time_by_path(full_path)
 	append(&w.tfs, Shader_Watch_TF{
 		tf         = tf,
-		vert_path  = strings.clone(vert_path, w.ctx.allocator),
+		vert_path  = full_path,
 		vert_mtime = mt,
 		has_vert   = err == nil,
 	})

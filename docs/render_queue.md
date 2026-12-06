@@ -142,7 +142,7 @@ queue_flush_pass :: proc(ctx: ^oregl.Context, q: ^Render_Queue, pass: Render_Pas
             i += 1
         }
         if b_len == 1 {
-            _ = oregl.draw(ctx, cmd, &batch[0])
+            _ = oregl.draw(ctx, cmd, batch[0])
         } else {
             _ = oregl.draw_batch(ctx, cmd, batch[:b_len])
         }
@@ -226,6 +226,6 @@ When your scene has hundreds of identical meshes (crates, trees, torches, projec
 
 1. Sort opaque items by `(pass, cmd.id, vao.id, depth_u16)`.
 2. Store a compact `Instance_Data{model: matrix[4, 4]f32, mat_id: u32}` directly on each `Render_Item` (instead of per-item `Uniform_Binding` slices).
-3. In `queue_flush_pass`, collect each consecutive `(cmd, vao)` run into a temporary `[]Instance_Data`, stream it into a per-frame `oregl.Transient_Buffer` via `oregl.transient_alloc_slice`, and issue a **single** `oregl.draw(ctx, cmd, &Draw_Args{vao = vao, attributes = inst_attrs[:], instances = i32(run_len)})`.
+3. In `queue_flush_pass`, collect each consecutive `(cmd, vao)` run into a temporary `[]Instance_Data`, stream it into a per-frame `oregl.Transient_Buffer` via `oregl.transient_alloc_slice`, and issue a **single** `oregl.draw(ctx, cmd, {vao = vao, attributes = inst_attrs[:], instances = i32(run_len)})`.
 
 Pair this with `Tex_2D_Array` pseudo-bindless materials (see [`docs/modern_rendering.md`](modern_rendering.md)) and an entire courtyard or forest collapses into a handful of draw calls while keeping `oregl` completely stateless.

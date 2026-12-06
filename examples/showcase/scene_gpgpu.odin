@@ -271,11 +271,11 @@ scene5_render :: proc(sc: ^Showcase, dt: f32) {
 	red_fbo, gok := oregl.reduction_run_gpu(ctx, &sc.s5.reduction, oregl.ping_pong_read_texture(ctx, &sc.s5.pp, 0))
 	if gok {
 		sum_val: [4]f32
-		if oregl.async_readback_poll(ctx, &sc.s5.readback, slice.to_bytes(sum_val[:])) {
+		if oregl.async_readback_poll_slice(ctx, &sc.s5.readback, sum_val[:]) {
 			sc.stats.readback_a = sum_val[1]
 			sc.stats.readback_b = (sum_val[1] / f32(S5_GRID * S5_GRID)) * 100.0
 		}
-		if sc.s5.readback.count < oregl.ASYNC_READBACK_SLOTS {
+		if oregl.async_readback_can_begin(&sc.s5.readback) {
 			oregl.async_readback_begin(ctx, &sc.s5.readback, red_fbo, 0, 0, 0)
 		}
 	}
@@ -286,14 +286,7 @@ scene5_render :: proc(sc: ^Showcase, dt: f32) {
 		{name = "u_texel", value = [2]f32{1.0 / f32(S5_GRID), 1.0 / f32(S5_GRID)}},
 		{name = "u_colormap", value = sc.params.s5_colormap},
 	}
-	dargs := oregl.Draw_Args{
-		uniforms = du[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s5.pass_display.cmd, &dargs)
+	oregl.compute_pass_present(ctx, sc.s5.pass_display, du[:])
 }
 
 S6_VOL :: 32
@@ -506,14 +499,7 @@ scene6_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		{name = "u_slice_view", value = sc.params.s6_slice_view ? i32(1) : i32(0)},
 		{name = "u_slice_z", value = sc.params.s6_slice_z},
 	}
-	rargs := oregl.Draw_Args{
-		uniforms = ru[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s6.pass_ray.cmd, &rargs)
+	oregl.compute_pass_present(ctx, sc.s6.pass_ray, ru[:])
 }
 
 S7_MAX_PARTICLES :: 65536
@@ -730,13 +716,12 @@ scene7_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 		{name = "u_point_size", value = sc.params.s7_point_size},
 		{name = "u_color_mode", value = sc.params.s7_color_mode},
 	}
-	dargs := oregl.Draw_Args{
+	oregl.draw(ctx, sc.s7.cmd_draw, {
 		vao      = oregl.tf_ping_pong_read_vao(&sc.s7.tf),
 		count    = count,
 		ubos     = cam_ubo[:],
 		uniforms = du[:],
-	}
-	oregl.draw(ctx, sc.s7.cmd_draw, &dargs)
+	})
 }
 
 S8_AGENTS :: 16384
@@ -1135,14 +1120,7 @@ scene8_render :: proc(sc: ^Showcase, dt: f32) {
 		{name = "u_mode", value = sc.params.s8_mode},
 		{name = "u_show_hist", value = sc.params.s8_show_hist ? i32(1) : i32(0)},
 	}
-	dargs := oregl.Draw_Args{
-		uniforms = du[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s8.pass_display.cmd, &dargs)
+	oregl.compute_pass_present(ctx, sc.s8.pass_display, du[:])
 }
 
 S9_W :: 32
@@ -1379,11 +1357,11 @@ scene9_render :: proc(sc: ^Showcase) {
 	oregl.scatter_pass_dispatch(ctx, sc.s9.scatter_pack, sc.s9.compacted_fb, S9_TOTAL, pu[:], nil, nil, true, [4]f32{0, 0, 0, 0})
 
 	rb_out: [4]f32
-	if oregl.async_readback_poll(ctx, &sc.s9.readback, slice.to_bytes(rb_out[:])) {
+	if oregl.async_readback_poll_slice(ctx, &sc.s9.readback, rb_out[:]) {
 		sc.stats.readback_a = rb_out[0]
 		sc.stats.readback_b = f32(S9_TOTAL)
 	}
-	if sc.s9.readback.count < oregl.ASYNC_READBACK_SLOTS {
+	if oregl.async_readback_can_begin(&sc.s9.readback) {
 		oregl.async_readback_begin(ctx, &sc.s9.readback, oregl.prefix_scan_result_fbo(&sc.s9.scan), 0, S9_W - 1, S9_H - 1)
 	}
 
@@ -1393,12 +1371,5 @@ scene9_render :: proc(sc: ^Showcase) {
 		{name = "u_packed", value = oregl.framebuffer_color_texture(ctx, sc.s9.compacted_fb, 0)},
 		{name = "u_zoom", value = sc.params.s9_zoom_compacted ? i32(1) : i32(0)},
 	}
-	dargs := oregl.Draw_Args{
-		uniforms = du[:],
-		state = oregl.State_Overrides{
-			framebuffer = oregl.Framebuffer_Handle{},
-			viewport    = oregl.viewport_state(0, 0, sc.width, sc.height),
-		},
-	}
-	oregl.draw(ctx, sc.s9.pass_display.cmd, &dargs)
+	oregl.compute_pass_present(ctx, sc.s9.pass_display, du[:])
 }

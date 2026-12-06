@@ -16,6 +16,7 @@ Renderbuffer_Desc :: struct {
 	width:   i32,
 	height:  i32,
 	samples: i32,
+	label:   string,
 }
 
 Framebuffer_Attachment :: struct {
@@ -42,6 +43,7 @@ Framebuffer_Desc :: struct {
 	depth_format:     Texture_Format,
 	depth_attachment: Framebuffer_Attachment,
 	samples:          i32,
+	label:            string,
 }
 
 Framebuffer_Resource :: struct {
@@ -181,6 +183,7 @@ renderbuffer_create :: proc(ctx: ^Context, desc: Renderbuffer_Desc) -> (Renderbu
 		b.renderbuffer_storage(b, info.internal_format, desc.width, desc.height)
 	}
 	b.bind_renderbuffer(b, 0)
+	apply_object_label(ctx, GL_RENDERBUFFER, gl_id, desc.label)
 
 	res := Renderbuffer_Resource{
 		gl_id     = gl_id,
@@ -800,6 +803,7 @@ build_framebuffer_resource :: proc(ctx: ^Context, desc: Framebuffer_Desc) -> (Fr
 	}
 
 	res.samples = expected_samples > 0 ? expected_samples : 0
+	apply_object_label(ctx, GL_FRAMEBUFFER, gl_id, desc.label)
 	return res, true
 }
 

@@ -72,6 +72,7 @@ Mock_Backend_State :: struct {
 	vao_create_calls:        int,
 	debug_group_pushes:      int,
 	debug_group_depth:       int,
+	label_calls:             int,
 	mock_sync_ready:         bool,
 	mock_query_result:       u32,
 	mock_query_result_u64:   u64,
@@ -179,6 +180,7 @@ mock_set_ubo_block_size :: proc(ctx: ^Context, block_name: string, data_size: i3
 	s.ubo_block_sizes[idx] = data_size
 }
 
+@(private="package")
 create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> GL_Backend {
 	state := new(Mock_Backend_State, allocator)
 	state.allocator = allocator
@@ -1068,6 +1070,13 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			if s.debug_group_depth > 0 {
 				s.debug_group_depth -= 1
 			}
+		},
+		object_label = proc(b: ^GL_Backend, identifier: GL_Enum, id: u32, label: string) {
+			if id == 0 || len(label) == 0 {
+				return
+			}
+			s := cast(^Mock_Backend_State)b.data
+			s.label_calls += 1
 		},
 		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
 			return false

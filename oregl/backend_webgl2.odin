@@ -21,6 +21,7 @@ WebGL2_State :: struct {
 	has_timer_ext: bool,
 }
 
+@(private="package")
 create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
 	canvas_id := opts.canvas_id
 	if len(canvas_id) == 0 {
@@ -762,6 +763,7 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		push_debug_group = proc(b: ^GL_Backend, label: string) {},
 		pop_debug_group = proc(b: ^GL_Backend) {},
+		object_label = proc(b: ^GL_Backend, identifier: GL_Enum, id: u32, label: string) {},
 		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
 			return false
 		},

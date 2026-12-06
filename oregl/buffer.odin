@@ -17,6 +17,7 @@ Buffer_Desc :: struct {
 	size:       int,
 	data:       []byte,
 	persistent: bool,
+	label:      string,
 }
 
 Elements_Resource :: struct {
@@ -37,6 +38,7 @@ Elements_Desc :: struct {
 	count:      i32,
 	data:       []byte,
 	persistent: bool,
+	label:      string,
 }
 
 Transient_Buffer :: struct {
@@ -91,6 +93,7 @@ buffer_create :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool)
 		}
 	}
 	b.bind_buffer(b, gl_target, 0)
+	apply_object_label(ctx, GL_BUFFER, gl_id, desc.label)
 
 	cpu_copy: []byte
 	if desc.persistent && byte_size > 0 {
@@ -120,12 +123,35 @@ buffer_create_slice :: proc(
 	target: Buffer_Target = .Array,
 	usage: Buffer_Usage = .Static_Draw,
 	persistent: bool = false,
+	label: string = "",
 ) -> (Buffer_Handle, bool) {
 	return buffer_create(ctx, Buffer_Desc{
 		target     = target,
 		usage      = usage,
 		data       = slice.to_bytes(data),
 		persistent = persistent,
+		label      = label,
+	})
+}
+
+buffer_create_value :: proc(
+	ctx: ^Context,
+	data: ^$T,
+	target: Buffer_Target = .Uniform,
+	usage: Buffer_Usage = .Dynamic_Draw,
+	persistent: bool = false,
+	label: string = "",
+) -> (Buffer_Handle, bool) {
+	if data == nil {
+		report_misuse(ctx, .Resource, "buffer_create_value called with nil pointer")
+		return {}, false
+	}
+	return buffer_create(ctx, Buffer_Desc{
+		target     = target,
+		usage      = usage,
+		data       = slice.bytes_from_ptr(data, size_of(T)),
+		persistent = persistent,
+		label      = label,
 	})
 }
 
@@ -203,6 +229,14 @@ buffer_subdata :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, byte_
 
 buffer_subdata_slice :: proc(ctx: ^Context, handle: Buffer_Handle, data: []$T, byte_offset: uintptr = 0) -> bool {
 	return buffer_subdata(ctx, handle, slice.to_bytes(data), byte_offset)
+}
+
+buffer_subdata_value :: proc(ctx: ^Context, handle: Buffer_Handle, data: ^$T, byte_offset: uintptr = 0) -> bool {
+	if data == nil {
+		report_misuse(ctx, .Resource, "buffer_subdata_value called with nil pointer")
+		return false
+	}
+	return buffer_subdata(ctx, handle, slice.bytes_from_ptr(data, size_of(T)), byte_offset)
 }
 
 buffer_copy :: proc(ctx: ^Context, src, dst: Buffer_Handle, src_offset, dst_offset, size: int) -> bool {
@@ -292,11 +326,22 @@ buffer_read :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []byte, src_offse
 	return true
 }
 
+buffer_read_slice :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []$T, src_offset: int = 0) -> bool {
+	return buffer_read(ctx, handle, slice.to_bytes(dst), src_offset)
+}
+
 buffer_size :: proc(ctx: ^Context, handle: Buffer_Handle) -> int {
 	if res, ok := pool_get(&ctx.buffers, Handle(handle)); ok {
 		return res.size
 	}
 	return 0
+}
+
+buffer_usage :: proc(ctx: ^Context, handle: Buffer_Handle) -> Buffer_Usage {
+	if res, ok := pool_get(&ctx.buffers, Handle(handle)); ok {
+		return res.usage
+	}
+	return .Static_Draw
 }
 
 buffer_destroy :: proc(ctx: ^Context, handle: Buffer_Handle) {
@@ -360,6 +405,7 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 		}
 	}
 	b.bind_buffer(b, GL_ELEMENT_ARRAY_BUFFER, 0)
+	apply_object_label(ctx, GL_BUFFER, gl_id, desc.label)
 
 	cpu_copy: []byte
 	if desc.persistent && byte_size > 0 {
@@ -385,7 +431,7 @@ elements_create :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle,
 	return h, true
 }
 
-elements_create_u8 :: proc(ctx: ^Context, indices: []u8, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool) {
+elements_create_u8 :: proc(ctx: ^Context, indices: []u8, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool) {
 	return elements_create(ctx, Elements_Desc{
 		usage      = usage,
 		index_type = .U8,
@@ -393,10 +439,11 @@ elements_create_u8 :: proc(ctx: ^Context, indices: []u8, primitive: Primitive = 
 		count      = i32(len(indices)),
 		data       = indices,
 		persistent = persistent,
+		label      = label,
 	})
 }
 
-elements_create_u16 :: proc(ctx: ^Context, indices: []u16, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool) {
+elements_create_u16 :: proc(ctx: ^Context, indices: []u16, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool) {
 	return elements_create(ctx, Elements_Desc{
 		usage      = usage,
 		index_type = .U16,
@@ -404,10 +451,11 @@ elements_create_u16 :: proc(ctx: ^Context, indices: []u16, primitive: Primitive 
 		count      = i32(len(indices)),
 		data       = slice.to_bytes(indices),
 		persistent = persistent,
+		label      = label,
 	})
 }
 
-elements_create_u32 :: proc(ctx: ^Context, indices: []u32, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool) {
+elements_create_u32 :: proc(ctx: ^Context, indices: []u32, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool) {
 	return elements_create(ctx, Elements_Desc{
 		usage      = usage,
 		index_type = .U32,
@@ -415,6 +463,7 @@ elements_create_u32 :: proc(ctx: ^Context, indices: []u32, primitive: Primitive 
 		count      = i32(len(indices)),
 		data       = slice.to_bytes(indices),
 		persistent = persistent,
+		label      = label,
 	})
 }
 

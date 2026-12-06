@@ -42,7 +42,7 @@ elements_is_valid     :: proc(ctx: ^Context, h: Elements_Handle) -> bool
 texture_is_valid      :: proc(ctx: ^Context, h: Texture_Handle) -> bool
 sampler_is_valid      :: proc(ctx: ^Context, h: Sampler_Handle) -> bool
 renderbuffer_is_valid :: proc(ctx: ^Context, h: Renderbuffer_Handle) -> bool
-framebuffer_is_valid      :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool
+framebuffer_is_valid      :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool // false for Framebuffer_Handle{} (default backbuffer)
 framebuffer_cube_is_valid :: proc(ctx: ^Context, h: Framebuffer_Cube_Handle) -> bool
 vao_is_valid              :: proc(ctx: ^Context, h: VAO_Handle) -> bool
 command_is_valid      :: proc(ctx: ^Context, h: Command_Handle) -> bool
@@ -59,6 +59,7 @@ clear_color_attachment_i32:: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), 
 clear_color_attachment_u32:: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle), attachment: i32, color: [4]u32)
 framebuffer_invalidate    :: proc(ctx: ^Context, fb: Framebuffer_Handle, color: bool = false, depth: bool = true, stencil: bool = true)
 read_pixels               :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool
+read_pixels_slice         :: proc(ctx: ^Context, opts: Read_Options, dst: []$T) -> bool
 blit_framebuffer          :: proc(ctx: ^Context, opts: Blit_Options) -> bool
 ```
 
@@ -69,23 +70,27 @@ blit_framebuffer          :: proc(ctx: ^Context, opts: Blit_Options) -> bool
 ### Buffers (`Buffer_Handle`)
 ```odin
 buffer_create        :: proc(ctx: ^Context, desc: Buffer_Desc) -> (Buffer_Handle, bool)
-buffer_create_slice  :: proc(ctx: ^Context, data: []$T, target: Buffer_Target = .Array, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Buffer_Handle, bool)
+buffer_create_slice  :: proc(ctx: ^Context, data: []$T, target: Buffer_Target = .Array, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Buffer_Handle, bool)
+buffer_create_value  :: proc(ctx: ^Context, data: ^$T, target: Buffer_Target = .Uniform, usage: Buffer_Usage = .Dynamic_Draw, persistent: bool = false, label: string = "") -> (Buffer_Handle, bool)
 buffer_update        :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, usage: Maybe(Buffer_Usage) = nil) -> bool
 buffer_update_slice  :: proc(ctx: ^Context, handle: Buffer_Handle, data: []$T, usage: Maybe(Buffer_Usage) = nil) -> bool
 buffer_subdata       :: proc(ctx: ^Context, handle: Buffer_Handle, data: []byte, byte_offset: uintptr = 0) -> bool
 buffer_subdata_slice :: proc(ctx: ^Context, handle: Buffer_Handle, data: []$T, byte_offset: uintptr = 0) -> bool
+buffer_subdata_value :: proc(ctx: ^Context, handle: Buffer_Handle, data: ^$T, byte_offset: uintptr = 0) -> bool
 buffer_copy          :: proc(ctx: ^Context, src, dst: Buffer_Handle, src_offset, dst_offset, size: int) -> bool
 buffer_read          :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []byte, src_offset: int = 0) -> bool
+buffer_read_slice    :: proc(ctx: ^Context, handle: Buffer_Handle, dst: []$T, src_offset: int = 0) -> bool
 buffer_size          :: proc(ctx: ^Context, handle: Buffer_Handle) -> int
+buffer_usage         :: proc(ctx: ^Context, handle: Buffer_Handle) -> Buffer_Usage
 buffer_destroy       :: proc(ctx: ^Context, handle: Buffer_Handle)
 ```
 
 ### Index Buffers (`Elements_Handle`)
 ```odin
 elements_create        :: proc(ctx: ^Context, desc: Elements_Desc) -> (Elements_Handle, bool)
-elements_create_u8     :: proc(ctx: ^Context, indices: []u8,  primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool)
-elements_create_u16    :: proc(ctx: ^Context, indices: []u16, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool)
-elements_create_u32    :: proc(ctx: ^Context, indices: []u32, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false) -> (Elements_Handle, bool)
+elements_create_u8     :: proc(ctx: ^Context, indices: []u8,  primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool)
+elements_create_u16    :: proc(ctx: ^Context, indices: []u16, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool)
+elements_create_u32    :: proc(ctx: ^Context, indices: []u32, primitive: Primitive = .Triangles, usage: Buffer_Usage = .Static_Draw, persistent: bool = false, label: string = "") -> (Elements_Handle, bool)
 elements_update        :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, count: i32 = -1, primitive: Maybe(Primitive) = nil, usage: Maybe(Buffer_Usage) = nil) -> bool
 elements_update_slice  :: proc(ctx: ^Context, handle: Elements_Handle, indices: []$T, primitive: Maybe(Primitive) = nil, usage: Maybe(Buffer_Usage) = nil) -> bool
 elements_subdata       :: proc(ctx: ^Context, handle: Elements_Handle, data: []byte, byte_offset: uintptr = 0) -> bool
@@ -111,9 +116,10 @@ transient_destroy         :: proc(ctx: ^Context, tb: ^Transient_Buffer)
 ## 3. Vertex Array Objects (`oregl/vao.odin`)
 
 ```odin
-vao_create  :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool)
-vao_update  :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool
-vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle)
+vao_create             :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool)
+vao_update             :: proc(ctx: ^Context, handle: VAO_Handle, desc: VAO_Desc) -> bool
+vao_destroy            :: proc(ctx: ^Context, handle: VAO_Handle)
+attributes_from_struct :: proc($T: typeid, buffer: Buffer_Handle, start_location: i32 = 0, divisor: u32 = 0, base_offset: uintptr = 0, allocator := context.temp_allocator) -> ([]Attribute_Desc, bool)
 ```
 
 `Attribute_Desc` fields: `name`, `location`, `buffer`, `size`, `type`, `normalized`, `integer`, `stride`, `offset`, `divisor`, `matrix_cols` (`2..4`), `constant` (`Maybe([4]f32)`).
@@ -124,8 +130,10 @@ vao_destroy :: proc(ctx: ^Context, handle: VAO_Handle)
 
 ```odin
 texture_create                :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bool)
+texture_create_slice          :: proc(ctx: ^Context, desc: Texture_Desc, data: []$T) -> (Texture_Handle, bool)
 texture_update                :: proc(ctx: ^Context, handle: Texture_Handle, desc: Texture_Desc) -> bool
 texture_subimage              :: proc(ctx: ^Context, handle: Texture_Handle, data: []byte, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
+texture_subimage_slice        :: proc(ctx: ^Context, handle: Texture_Handle, data: []$T, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0) -> bool
 texture_subimage_from_buffer  :: proc(ctx: ^Context, handle: Texture_Handle, buf: Buffer_Handle, byte_offset: uintptr = 0, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, z: i32 = 0, d: i32 = 1, level: i32 = 0, face: i32 = 0, image_size: int = 0) -> bool
 texture_copy_from_framebuffer :: proc(ctx: ^Context, handle: Texture_Handle, src_fbo: Maybe(Framebuffer_Handle) = nil, src_x: i32 = 0, src_y: i32 = 0, w: i32 = 0, h: i32 = 0, dst_x: i32 = 0, dst_y: i32 = 0, level: i32 = 0, face: i32 = 0, dst_z: i32 = 0) -> bool
 texture_resize                :: proc(ctx: ^Context, handle: Texture_Handle, width, height: i32, depth: i32 = 1) -> bool
@@ -198,20 +206,24 @@ default_pipeline_state           :: proc(width, height: i32) -> Pipeline_State
 // Live Disk Shader Hot-Reload Watcher (oregl/shader_watch.odin [!js] / oregl/shader_watch_js.odin [js no-op])
 shader_watcher_init               :: proc(ctx: ^Context, poll_interval_s: f64 = 0.25) -> Shader_Watcher
 shader_watcher_destroy            :: proc(w: ^Shader_Watcher)
+shader_watcher_set_base_dir       :: proc(w: ^Shader_Watcher, base_dir: string)
 shader_watcher_watch_include      :: proc(w: ^Shader_Watcher, name, path: string) -> bool
 shader_watcher_watch_command      :: proc(w: ^Shader_Watcher, cmd: Command_Handle, vert_path: string = "", frag_path: string = "") -> bool
 shader_watcher_watch_compute_pass :: proc(w: ^Shader_Watcher, pass: Compute_Pass, frag_path: string) -> bool
+shader_watcher_watch_scatter_pass :: proc(w: ^Shader_Watcher, pass: Scatter_Pass, vert_path: string, frag_path: string = "") -> bool
 shader_watcher_watch_tf           :: proc(w: ^Shader_Watcher, tf: ^TF_Ping_Pong, vert_path: string) -> bool
 shader_watcher_poll               :: proc(w: ^Shader_Watcher, dt: f64) -> (reloaded: int, failed: int)
 
-draw                             :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
-draw_scoped                      :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool
+draw                             :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args = {}) -> bool
+draw_u                           :: proc(ctx: ^Context, handle: Command_Handle, uniforms: ..Uniform_Binding) -> bool
+draw_scoped                      :: proc(ctx: ^Context, args: Draw_Args = {}) -> bool
+draw_scoped_u                    :: proc(ctx: ^Context, uniforms: ..Uniform_Binding) -> bool
 draw_batch                       :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) -> bool
 draw_batch_count                 :: proc(ctx: ^Context, handle: Command_Handle, count: int) -> bool
 
-scope_begin                      :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> bool
+scope_begin                      :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args = {}) -> bool
 scope_end                        :: proc(ctx: ^Context)
-scope_call                       :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool
+scope_call                       :: proc(ctx: ^Context, handle: Command_Handle, args: Draw_Args, user_data: rawptr, body: proc(ctx: ^Context, user_data: rawptr)) -> bool
 
 pass_begin                       :: proc(ctx: ^Context, desc: Pass_Desc) -> bool
 pass_end                         :: proc(ctx: ^Context)
@@ -235,26 +247,31 @@ ping_pong_upload       :: proc(ctx: ^Context, pp: ^Ping_Pong, data: []byte, atta
 ping_pong_upload_slice :: proc(ctx: ^Context, pp: ^Ping_Pong, data: []$T, attachment: int = 0) -> bool
 ping_pong_clear        :: proc(ctx: ^Context, pp: ^Ping_Pong, color: [4]f32)
 ping_pong_resize       :: proc(ctx: ^Context, pp: ^Ping_Pong, width, height: i32) -> bool
-ping_pong_readback     :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []byte, attachment: int = 0) -> bool
-ping_pong_readback_f32 :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []f32, attachment: int = 0) -> bool
-ping_pong_destroy      :: proc(ctx: ^Context, pp: ^Ping_Pong)
+ping_pong_readback       :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []byte, attachment: int = 0) -> bool
+ping_pong_readback_slice :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []$T, attachment: int = 0) -> bool
+ping_pong_readback_f32   :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []f32, attachment: int = 0) -> bool
+ping_pong_destroy        :: proc(ctx: ^Context, pp: ^Ping_Pong)
 
 // Compute Pass
-compute_pass_create    :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_Pass, bool)
-compute_pass_dispatch  :: proc(ctx: ^Context, pass: Compute_Pass, dst_fbo: Framebuffer_Handle, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
-compute_pass_step      :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_name: string = "u_state", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
-compute_pass_step_mrt  :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_names: []string, extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
-compute_pass_step_3d   :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong_3D, state_uniform_name: string = "u_state", layer_uniform_name: string = "u_layer", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
-compute_pass_destroy   :: proc(ctx: ^Context, pass: ^Compute_Pass)
+compute_pass_create        :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_Pass, bool)
+compute_pass_reload_shader :: proc(ctx: ^Context, pass: Compute_Pass, frag: string = "", defines: []Shader_Define = nil, replace_defines: bool = false) -> bool
+compute_pass_dispatch      :: proc(ctx: ^Context, pass: Compute_Pass, dst_fbo: Framebuffer_Handle, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil) -> bool
+compute_pass_present       :: proc(ctx: ^Context, pass: Compute_Pass, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, viewport: Maybe(Viewport_State) = nil) -> bool
+compute_pass_step          :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_name: string = "u_state", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
+compute_pass_step_mrt      :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong, state_uniform_names: []string, extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
+compute_pass_step_3d       :: proc(ctx: ^Context, pass: Compute_Pass, pp: ^Ping_Pong_3D, state_uniform_name: string = "u_state", layer_uniform_name: string = "u_layer", extra_uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, sampler: Sampler_Handle = {}) -> bool
+compute_pass_destroy       :: proc(ctx: ^Context, pass: ^Compute_Pass)
 
 // 3D / Layered Ping-Pong
-ping_pong_3d_create         :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pong_3D, bool)
-ping_pong_3d_read_texture   :: proc(pp: ^Ping_Pong_3D) -> Texture_Handle
-ping_pong_3d_write_fbo      :: proc(pp: ^Ping_Pong_3D, layer: i32) -> Framebuffer_Handle
-ping_pong_3d_swap           :: proc(pp: ^Ping_Pong_3D)
-ping_pong_3d_upload         :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []byte) -> bool
-ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []byte) -> bool
-ping_pong_3d_destroy        :: proc(ctx: ^Context, pp: ^Ping_Pong_3D)
+ping_pong_3d_create               :: proc(ctx: ^Context, desc: Ping_Pong_3D_Desc) -> (Ping_Pong_3D, bool)
+ping_pong_3d_read_texture         :: proc(pp: ^Ping_Pong_3D) -> Texture_Handle
+ping_pong_3d_write_fbo            :: proc(pp: ^Ping_Pong_3D, layer: i32) -> Framebuffer_Handle
+ping_pong_3d_swap                 :: proc(pp: ^Ping_Pong_3D)
+ping_pong_3d_upload               :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []byte) -> bool
+ping_pong_3d_upload_slice         :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []$T) -> bool
+ping_pong_3d_readback_layer       :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []byte) -> bool
+ping_pong_3d_readback_layer_slice :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []$T) -> bool
+ping_pong_3d_destroy              :: proc(ctx: ^Context, pp: ^Ping_Pong_3D)
 
 // Reduction Pyramid
 reduction_create         :: proc(ctx: ^Context, width, height: i32, op: Reduction_Op = .Sum, format: Texture_Format = .RGBA32F) -> (Reduction_Pyramid, bool)
@@ -270,22 +287,28 @@ tf_ping_pong_step           :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, uniforms: 
 tf_ping_pong_read_buffer    :: proc(tf: ^TF_Ping_Pong) -> Buffer_Handle
 tf_ping_pong_read_buffer_at :: proc(tf: ^TF_Ping_Pong, slot: int) -> Buffer_Handle
 tf_ping_pong_read_vao       :: proc(tf: ^TF_Ping_Pong) -> VAO_Handle
-tf_ping_pong_readback       :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool
-tf_ping_pong_readback_at    :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool
-tf_ping_pong_reload_shader  :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: string = "") -> bool
-tf_ping_pong_destroy        :: proc(ctx: ^Context, tf: ^TF_Ping_Pong)
+tf_ping_pong_readback          :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> bool
+tf_ping_pong_readback_slice    :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []$T) -> bool
+tf_ping_pong_readback_at       :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool
+tf_ping_pong_readback_at_slice :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []$T) -> bool
+tf_ping_pong_reload_shader     :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: string = "") -> bool
+tf_ping_pong_destroy           :: proc(ctx: ^Context, tf: ^TF_Ping_Pong)
 
 // Async PBO Readback
 async_readback_create      :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Async_Readback, bool)
 async_readback_begin       :: proc(ctx: ^Context, rb: ^Async_Readback, fbo: Framebuffer_Handle, attachment: i32 = 0, x: i32 = 0, y: i32 = 0) -> bool
 async_readback_ready_count :: proc(rb: ^Async_Readback) -> int
+async_readback_can_begin   :: proc(rb: ^Async_Readback) -> bool
 async_readback_is_ready    :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool
 async_readback_poll        :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool
+async_readback_poll_slice  :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []$T) -> bool
 async_readback_read        :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool
+async_readback_read_slice  :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []$T) -> bool
 async_readback_destroy     :: proc(ctx: ^Context, rb: ^Async_Readback)
 
 // Scatter Pass & Parallel Prefix Scan (oregl/gpgpu.odin)
 scatter_pass_create        :: proc(ctx: ^Context, desc: Scatter_Pass_Desc) -> (Scatter_Pass, bool)
+scatter_pass_reload_shader :: proc(ctx: ^Context, pass: Scatter_Pass, vert: string = "", frag: string = "", defines: []Shader_Define = nil, replace_defines: bool = false) -> bool
 scatter_pass_dispatch      :: proc(ctx: ^Context, pass: Scatter_Pass, dst_fbo: Framebuffer_Handle, point_count: i32, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, vao: Maybe(VAO_Handle) = nil, clear_first: bool = true, clear_color: Maybe([4]f32) = nil) -> bool
 scatter_pass_destroy       :: proc(ctx: ^Context, pass: ^Scatter_Pass)
 
@@ -409,6 +432,7 @@ Buffer_Desc :: struct {
     size:       int,
     data:       []byte,
     persistent: bool,          // Retain CPU copy for WebGL2 context restore
+    label:      string,        // Optional GPU object label (glObjectLabel on Desktop GL)
 }
 
 Elements_Desc :: struct {
@@ -418,6 +442,7 @@ Elements_Desc :: struct {
     count:      i32,
     data:       []byte,
     persistent: bool,
+    label:      string,
 }
 
 Texture_Desc :: struct {
@@ -433,6 +458,7 @@ Texture_Desc :: struct {
     alignment:    i32,            // default 1
     data:         []byte,
     cube_faces:   [6][]byte,
+    label:        string,
 }
 
 Sampler_Desc :: struct {
@@ -442,6 +468,7 @@ Sampler_Desc :: struct {
     compare_mode: bool,
     compare_func: Compare_Func,
     min_lod, max_lod: Maybe(f32),
+    label:        string,
 }
 
 Framebuffer_Desc :: struct {
@@ -457,6 +484,7 @@ Framebuffer_Desc :: struct {
     depth_format:     Texture_Format,
     depth_attachment: Framebuffer_Attachment,
     samples:          i32,
+    label:            string,
 }
 
 Command_Desc :: struct {
@@ -474,6 +502,16 @@ Command_Desc :: struct {
     primitive:        Maybe(Primitive),
     count, offset, instances: Maybe(i32),
     profile:          Maybe(bool),
+    label:            string,
+}
+
+Command_Stats :: struct {
+    draw_count:       u64,
+    cpu_time_ns:      i64,
+    last_cpu_time_ns: i64,
+    gpu_time_ns:      u64,
+    last_gpu_time_ns: u64,
+    gpu_samples:      u64,
 }
 
 Draw_Args :: struct {
@@ -490,12 +528,17 @@ Draw_Args :: struct {
 Pass_Desc :: struct {
     framebuffer:        Framebuffer_Handle,
     viewport:           Maybe(Viewport_State),
+    state:              State_Overrides,
+    ubos:               []UBO_Binding,
     clear_color:        Maybe([4]f32),
+    clear_colors:       []Maybe([4]f32),
     clear_color_i32:    Maybe([4]i32),
     clear_color_u32:    Maybe([4]u32),
     clear_depth:        Maybe(f32),
     clear_stencil:      Maybe(i32),
     resolve_fbo:        Framebuffer_Handle,
+    resolve_attachment: i32,
+    resolve_depth:      bool,
     resolve_filter:     Filter_Mode,
     invalidate_color:   bool,
     invalidate_depth:   bool,

@@ -87,9 +87,10 @@ oregl.shader_register_include(ctx, "gothic_materials.glsl", MAT_INC)
 cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{vert = MESH_VERT, frag = MESH_FRAG, vao = mesh_vao})
 
 watcher := oregl.shader_watcher_init(ctx, poll_interval_s = 0.25)
-oregl.shader_watcher_watch_include(&watcher, "gothic_materials.glsl", "examples/gothic_rt/shaders/gothic_materials.glsl")
-oregl.shader_watcher_watch_command(&watcher, cmd, "examples/gothic_rt/shaders/gbuffer_inst.vert", "examples/gothic_rt/shaders/gbuffer.frag")
-// Also available: shader_watcher_watch_compute_pass(&watcher, pass, path) and shader_watcher_watch_tf(&watcher, &tf, path)
+oregl.shader_watcher_set_base_dir(&watcher, "examples/gothic_rt/shaders")
+oregl.shader_watcher_watch_include(&watcher, "gothic_materials.glsl", "gothic_materials.glsl")
+oregl.shader_watcher_watch_command(&watcher, cmd, "gbuffer_inst.vert", "gbuffer.frag")
+// Also available: shader_watcher_watch_compute_pass(&watcher, pass, path), shader_watcher_watch_scatter_pass(&watcher, sp, vert_path, frag_path), and shader_watcher_watch_tf(&watcher, &tf, path)
 
 // Each frame:
 reloaded, failed := oregl.shader_watcher_poll(&watcher, f64(dt))

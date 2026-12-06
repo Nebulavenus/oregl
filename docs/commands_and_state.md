@@ -90,8 +90,8 @@ if oregl.scope_begin(ctx, gbuf_scope) {
         depth = f32(1.0),
     })
 
-    _ = oregl.draw(ctx, box_cmd, &box_args)
-    _ = oregl.draw(ctx, sphere_cmd, &sphere_args)
+    _ = oregl.draw(ctx, box_cmd, {instances = i32(box_count)})
+    _ = oregl.draw(ctx, sphere_cmd, {instances = i32(sph_count)})
     _ = oregl.draw(ctx, cloth_cmd)
 }
 ```
@@ -99,8 +99,9 @@ if oregl.scope_begin(ctx, gbuf_scope) {
 ### Scope Capabilities
 - **Zero-allocation stack**: Scopes push onto a fixed-depth stack inside `Context` and restore previous state, shaders, uniforms, UBOs, and attributes cleanly on `scope_end`.
 - **Single-stage shader composition**: A parent scope can supply only `frag` (e.g., a shared G-Buffer material shader) while child commands supply only `vert` (e.g., static mesh vs. skinned mesh vs. cloth), or vice versa—`oregl` compiles/caches the combined program automatically.
-- **`draw_scoped(ctx, &args)`**: Issues a draw directly using the currently active scoped program, state, and bindings without needing a child command handle.
-- **`scope_call(ctx, handle, &args, user_data, body)`**: Callback-style alternative to `scope_begin`/`scope_end`.
+- **`draw_scoped(ctx, args)` / `draw_scoped_u(ctx, ..Uniform_Binding)`**: Issues a draw directly using the currently active scoped program, state, and bindings without needing a child command handle.
+- **`draw_u(ctx, handle, ..Uniform_Binding)`**: Concise variadic-uniform draw for single draws without constructing a `Draw_Args` struct or counting array elements.
+- **`scope_call(ctx, handle, args, user_data, body)`**: Callback-style alternative to `scope_begin`/`scope_end`.
 
 ---
 
@@ -161,7 +162,7 @@ flush_render_queue :: proc(ctx: ^oregl.Context, queue: []Render_Item) {
             i += 1
         }
         if i - start == 1 {
-            _ = oregl.draw(ctx, cmd, &batch[start])
+            _ = oregl.draw(ctx, cmd, batch[start])
         } else {
             _ = oregl.draw_batch(ctx, cmd, batch[start:i])
         }
@@ -171,15 +172,12 @@ flush_render_queue :: proc(ctx: ^oregl.Context, queue: []Render_Item) {
 
 During gameplay traversal, push `Render_Item`s into a `[dynamic]Render_Item` backed by `context.temp_allocator` (along with any per-draw `Uniform_Binding` slices), call `flush_render_queue(ctx, queue[:])`, and call `free_all(context.temp_allocator)` at the end of the frame. For a full multi-pass guide (64-bit bit layouts, `temp_allocator` slice-lifetime safety, combining with `oregl` scopes, and auto-instancing via `Transient_Buffer`), see [`docs/render_queue.md`](render_queue.md).
 
-### Hardware Instancing & Matrix Attributes
+### Hardware Instancing, Matrix Attributes & Struct Layouts
 
-Set `divisor = 1` on per-instance `Attribute_Desc` entries, and pass `instances` on `Command_Desc` or `Draw_Args`. For `mat2`/`mat3`/`mat4` vertex attributes, set `matrix_cols = 2..4` to automatically expand consecutive locations:
+Set `divisor = 1` on per-instance `Attribute_Desc` entries, and pass `instances` on `Command_Desc` or `Draw_Args`. For `mat2`/`mat3`/`mat4` vertex attributes, set `matrix_cols = 2..4` to automatically expand consecutive locations, or derive the full interleaved layout automatically from an Odin struct with `attributes_from_struct`:
 
 ```odin
-attrs := [2]oregl.Attribute_Desc{
-    {location = 0, buffer = quad_vbo, size = 3, type = .F32, stride = size_of([3]f32)},
-    {location = 1, buffer = inst_vbo, size = 4, type = .F32, stride = size_of(matrix[4, 4]f32), divisor = 1, matrix_cols = 4},
-}
+inst_attrs, _ := oregl.attributes_from_struct(Instance_Data, inst_vbo, start_location = 3, divisor = 1)
 ```
 
 ### `Transient_Buffer`: Per-Frame Streaming Ring
@@ -199,8 +197,7 @@ if buf, off, ok := oregl.transient_alloc_slice(ctx, &ring, particles[:count], al
         {location = 0, buffer = quad_vbo, size = 2, type = .F32, stride = size_of([2]f32)},
         {location = 1, buffer = buf, size = 4, type = .F32, stride = size_of(Particle), offset = off, divisor = 1},
     }
-    args := oregl.Draw_Args{attributes = attrs[:], instances = i32(count)}
-    _ = oregl.draw(ctx, particle_cmd, &args)
+    _ = oregl.draw(ctx, particle_cmd, {attributes = attrs[:], instances = i32(count)})
 }
 ```
 
@@ -215,21 +212,22 @@ defer oregl.transient_destroy(ctx, &ubo_ring)
 oregl.transient_reset(ctx, &ubo_ring)
 if mat_ubo, ok := oregl.transient_alloc_ubo(ctx, &ubo_ring, "MaterialUBO", &mat_data); ok {
     ubos := [1]oregl.UBO_Binding{mat_ubo}
-    args := oregl.Draw_Args{ubos = ubos[:]}
-    _ = oregl.draw(ctx, mesh_cmd, &args)
+    _ = oregl.draw(ctx, mesh_cmd, {ubos = ubos[:]})
 }
 ```
 
 ### Scoped Render Passes (`pass_begin` / `pass_end`)
 
-Bundle target FBO binding, viewport/scissor setup, float or typed integer clears (`clear_color`, `clear_color_i32`, `clear_color_u32`, `clear_depth`, `clear_stencil`), MSAA resolve (`resolve_fbo`), mobile TBDR attachment invalidation (`invalidate_color`/`invalidate_depth`/`invalidate_stencil`), scope-balance checks, and GPU debug markers (`debug_label`) into one declarative scope:
+Bundle target FBO binding, viewport/scissor setup, pass-level `state` overrides and `ubos`, uniform or per-attachment MRT float clears (`clear_color`, `clear_colors`), typed integer clears (`clear_color_i32`, `clear_color_u32`), `clear_depth`/`clear_stencil`, MSAA color/depth resolve (`resolve_fbo`, `resolve_attachment`, `resolve_depth`), mobile TBDR attachment invalidation (`invalidate_color`/`invalidate_depth`/`invalidate_stencil`), scope-balance checks, and GPU debug markers (`debug_label`) into one declarative scope:
 
 ```odin
 if oregl.pass_begin(ctx, oregl.Pass_Desc{
     framebuffer      = msaa_fbo,
+    ubos             = {{block_name = "CameraBlock", buffer = cam_ubo}},
     clear_color      = [4]f32{0.04, 0.05, 0.08, 1.0},
     clear_depth      = 1.0,
     resolve_fbo      = resolve_fbo,
+    resolve_depth    = true,
     invalidate_depth = true,
     debug_label      = "MainScenePass",
 }) {
@@ -238,7 +236,7 @@ if oregl.pass_begin(ctx, oregl.Pass_Desc{
 }
 ```
 
-For integer or mixed float+integer MRT framebuffers (such as an `.R32UI` visibility buffer), pass `clear_color_u32` or `clear_color_i32` (float `clear_color` alone is rejected on integer FBOs).
+For purely integer FBOs (such as an `.R32UI` visibility buffer), pass `clear_color_u32` or `clear_color_i32` (float `clear_color` alone is rejected on purely integer FBOs). On mixed float+integer MRT FBOs, float `clear_color` or `clear_colors` clears only the float attachments while leaving integer attachments untouched unless `clear_color_i32`/`clear_color_u32` is also specified.
 
 ### Live Shader Hot-Reload (`command_reload_shader`)
 
@@ -331,9 +329,10 @@ Enable profiling globally via `Init_Options{profile = true}` (or `oregl.set_prof
 // Each frame:
 _ = oregl.poll_timers(ctx)
 stats := oregl.command_stats(ctx, my_cmd)
-if stats.gpu_samples > 0 {
-    avg_gpu_ms := f64(stats.gpu_time_ns) / f64(stats.gpu_samples) / 1e6
-    avg_cpu_ms := f64(stats.cpu_time_ns) / f64(stats.draw_count) / 1e6
+if stats.last_gpu_time_ns > 0 {
+    last_gpu_ms := f64(stats.last_gpu_time_ns) / 1e6
+    avg_gpu_ms  := f64(stats.gpu_time_ns) / f64(stats.gpu_samples) / 1e6
+    last_cpu_ms := f64(stats.last_cpu_time_ns) / 1e6
 }
 ```
 

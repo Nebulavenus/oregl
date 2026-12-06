@@ -105,6 +105,8 @@ Compute_Pass_Desc :: struct {
 	uniforms: []Uniform_Binding,
 	ubos:     []UBO_Binding,
 	blend:    Maybe(Blend_State),
+	profile:  Maybe(bool),
+	label:    string,
 }
 
 Compute_Pass :: struct {
@@ -386,6 +388,10 @@ ping_pong_readback :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []byte, attachmen
 	}, dst)
 }
 
+ping_pong_readback_slice :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []$T, attachment: int = 0) -> bool {
+	return ping_pong_readback(ctx, pp, slice.to_bytes(dst), attachment)
+}
+
 ping_pong_readback_f32 :: proc(ctx: ^Context, pp: ^Ping_Pong, dst: []f32, attachment: int = 0) -> bool {
 	if pp == nil || attachment < 0 || attachment >= pp.color_count {
 		report_misuse(ctx, .GPGPU, "ping_pong_readback_f32 invalid ping-pong or attachment index out of range")
@@ -413,6 +419,8 @@ compute_pass_create :: proc(ctx: ^Context, desc: Compute_Pass_Desc) -> (Compute_
 		ubos      = desc.ubos,
 		primitive = .Triangles,
 		count     = 3,
+		profile   = desc.profile,
+		label     = desc.label,
 		state = State_Overrides{
 			depth              = Depth_State{enable = false, mask = false, func = .Always, range_near = 0, range_far = 1},
 			blend              = blend_state,
@@ -437,6 +445,16 @@ compute_pass_destroy :: proc(ctx: ^Context, pass: ^Compute_Pass) {
 	pass.cmd = {}
 }
 
+compute_pass_reload_shader :: proc(
+	ctx: ^Context,
+	pass: Compute_Pass,
+	frag: string = "",
+	defines: []Shader_Define = nil,
+	replace_defines: bool = false,
+) -> bool {
+	return command_reload_shader(ctx, pass.cmd, "", frag, defines, replace_defines)
+}
+
 compute_pass_dispatch :: proc(
 	ctx: ^Context,
 	pass: Compute_Pass,
@@ -453,15 +471,36 @@ compute_pass_dispatch :: proc(
 		report_misuse(ctx, .GPGPU, "compute_pass_dispatch called with invalid target Framebuffer_Handle")
 		return false
 	}
-	args := Draw_Args{
+	return draw(ctx, pass.cmd, Draw_Args{
 		uniforms = uniforms,
 		ubos     = ubos,
 		state = State_Overrides{
 			framebuffer = dst_fbo,
 			viewport    = Viewport_State{x = 0, y = 0, w = fb_res.width, h = fb_res.height, use_full_fb = false},
 		},
+	})
+}
+
+compute_pass_present :: proc(
+	ctx: ^Context,
+	pass: Compute_Pass,
+	uniforms: []Uniform_Binding = nil,
+	ubos: []UBO_Binding = nil,
+	viewport: Maybe(Viewport_State) = nil,
+) -> bool {
+	if !command_is_valid(ctx, pass.cmd) {
+		report_misuse(ctx, .GPGPU, "compute_pass_present called with invalid Compute_Pass")
+		return false
 	}
-	return draw(ctx, pass.cmd, &args)
+	vp: Maybe(Viewport_State) = viewport != nil ? viewport : viewport_full_fb()
+	return draw(ctx, pass.cmd, Draw_Args{
+		uniforms = uniforms,
+		ubos     = ubos,
+		state = State_Overrides{
+			framebuffer = Framebuffer_Handle{},
+			viewport    = vp,
+		},
+	})
 }
 
 compute_pass_step :: proc(
@@ -516,6 +555,7 @@ compute_pass_step_mrt :: proc(
 	state_uniform_names: []string,
 	extra_uniforms: []Uniform_Binding = nil,
 	ubos: []UBO_Binding = nil,
+	sampler: Sampler_Handle = {},
 ) -> bool {
 	if pp == nil {
 		report_misuse(ctx, .GPGPU, "compute_pass_step_mrt called with nil Ping_Pong")
@@ -540,8 +580,9 @@ compute_pass_step_mrt :: proc(
 
 	for i in 0 ..< n_state {
 		bindings[i] = Uniform_Binding{
-			name  = state_uniform_names[i],
-			value = ping_pong_read_texture(ctx, pp, i),
+			name    = state_uniform_names[i],
+			value   = ping_pong_read_texture(ctx, pp, i),
+			sampler = sampler,
 		}
 	}
 	for u, i in extra_uniforms {
@@ -1049,12 +1090,20 @@ tf_ping_pong_readback :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []byte) -> 
 	return buffer_read(ctx, tf.buffers[tf.current], dst, 0)
 }
 
+tf_ping_pong_readback_slice :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, dst: []$T) -> bool {
+	return tf_ping_pong_readback(ctx, tf, slice.to_bytes(dst))
+}
+
 tf_ping_pong_readback_at :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []byte) -> bool {
 	if tf == nil || slot < 0 || slot >= tf.buffer_count {
 		report_misuse(ctx, .GPGPU, "tf_ping_pong_readback_at invalid TF_Ping_Pong or slot out of range")
 		return false
 	}
 	return buffer_read(ctx, tf.separate_buffers[tf.current][slot], dst, 0)
+}
+
+tf_ping_pong_readback_at_slice :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, slot: int, dst: []$T) -> bool {
+	return tf_ping_pong_readback_at(ctx, tf, slot, slice.to_bytes(dst))
 }
 
 tf_ping_pong_reload_shader :: proc(ctx: ^Context, tf: ^TF_Ping_Pong, vert: string = "") -> bool {
@@ -1306,6 +1355,10 @@ ping_pong_3d_upload :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []byte) -> b
 	return texture_subimage(ctx, pp.textures[pp.current], data, 0, 0, pp.width, pp.height, 0, pp.depth)
 }
 
+ping_pong_3d_upload_slice :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, data: []$T) -> bool {
+	return ping_pong_3d_upload(ctx, pp, slice.to_bytes(data))
+}
+
 ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []byte) -> bool {
 	if pp == nil || layer < 0 || int(layer) >= len(pp.layer_fbos[pp.current]) {
 		report_misuse(ctx, .GPGPU, "ping_pong_3d_readback_layer invalid Ping_Pong_3D or layer out of range")
@@ -1320,6 +1373,10 @@ ping_pong_3d_readback_layer :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32
 		attachment  = 0,
 		format      = pp.format,
 	}, dst)
+}
+
+ping_pong_3d_readback_layer_slice :: proc(ctx: ^Context, pp: ^Ping_Pong_3D, layer: i32, dst: []$T) -> bool {
+	return ping_pong_3d_readback_layer(ctx, pp, layer, slice.to_bytes(dst))
 }
 
 compute_pass_step_3d :: proc(
@@ -1553,6 +1610,10 @@ async_readback_ready_count :: proc(rb: ^Async_Readback) -> int {
 	return rb.count
 }
 
+async_readback_can_begin :: proc(rb: ^Async_Readback) -> bool {
+	return rb != nil && rb.byte_size > 0 && rb.count < ASYNC_READBACK_SLOTS
+}
+
 async_readback_is_ready :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool {
 	if ctx.context_lost || rb == nil {
 		return false
@@ -1573,6 +1634,14 @@ async_readback_poll :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> 
 		return false
 	}
 	return async_readback_read(ctx, rb, dst)
+}
+
+async_readback_poll_slice :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []$T) -> bool {
+	return async_readback_poll(ctx, rb, slice.to_bytes(dst))
+}
+
+async_readback_read_slice :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []$T) -> bool {
+	return async_readback_read(ctx, rb, slice.to_bytes(dst))
 }
 
 async_readback_read :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool {
@@ -1653,6 +1722,8 @@ Scatter_Pass_Desc :: struct {
 	ubos:       []UBO_Binding,
 	vao:        VAO_Handle,
 	attributes: []Attribute_Desc,
+	profile:    Maybe(bool),
+	label:      string,
 }
 
 Scatter_Pass :: struct {
@@ -1799,6 +1870,8 @@ scatter_pass_create :: proc(ctx: ^Context, desc: Scatter_Pass_Desc) -> (Scatter_
 		vao        = desc.vao,
 		attributes = desc.attributes,
 		primitive  = .Points,
+		profile    = desc.profile,
+		label      = desc.label,
 		state = State_Overrides{
 			depth              = Depth_State{enable = false, mask = false, func = .Always, range_near = 0, range_far = 1},
 			blend              = blend,
@@ -1900,7 +1973,7 @@ scatter_pass_dispatch :: proc(
 		return true
 	}
 
-	args := Draw_Args{
+	return draw(ctx, pass.cmd, Draw_Args{
 		count    = point_count,
 		uniforms = uniforms,
 		ubos     = ubos,
@@ -1909,8 +1982,18 @@ scatter_pass_dispatch :: proc(
 			framebuffer = dst_fbo,
 			viewport    = Viewport_State{x = 0, y = 0, w = fb_res.width, h = fb_res.height, use_full_fb = false},
 		},
-	}
-	return draw(ctx, pass.cmd, &args)
+	})
+}
+
+scatter_pass_reload_shader :: proc(
+	ctx: ^Context,
+	pass: Scatter_Pass,
+	vert: string = "",
+	frag: string = "",
+	defines: []Shader_Define = nil,
+	replace_defines: bool = false,
+) -> bool {
+	return command_reload_shader(ctx, pass.cmd, vert, frag, defines, replace_defines)
 }
 
 scatter_pass_destroy :: proc(ctx: ^Context, pass: ^Scatter_Pass) {

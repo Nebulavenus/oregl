@@ -55,7 +55,7 @@ Odin zero-initializes omitted struct fields. `oregl` orders its enums so zero va
 
 ### Where `oregl` Allocates (on `ctx.allocator`)
 - **Resource creation, updates & shader hot-reload**: `*_create`, `*_update` (when resizing persistent CPU shadow copies), `shader_register_include`, `command_create`, `command_reload_shader`, and `tf_ping_pong_reload_shader` (deep-clones shader sources, uniform names/slices, UBO bindings, and attributes so caller slices need not outlive creation).
-- **Scoped overrides**: `scope_begin` clones any scoped `uniforms`, `ubos`, or named `attributes` passed via `Draw_Args` onto `ctx.allocator` (and frees them in `scope_end`) so stack-allocated `Draw_Args` remain safe across the entire scope. State-only / shader-only scopes perform zero allocations.
+- **Scoped overrides**: `scope_begin` and `pass_begin` clone any scoped `uniforms`, `ubos`, or named `attributes` onto `ctx.allocator` (and free them in `scope_end`/`pass_end`) so stack-allocated slices remain safe across the entire scope/pass. State-only / shader-only scopes and passes without UBOs perform zero allocations.
 - **Rare heap fallbacks**:
   - `[]bool` uniform slices exceeding `64` elements.
   - `compute_pass_step` / `compute_pass_step_mrt` / `compute_pass_step_3d` exceeding `32` total uniform bindings.
@@ -69,7 +69,8 @@ Once resources and commands are created, **`draw`, `draw_batch`, `draw_scoped`, 
 - **Validation Modes (`Validation_Mode`)**: `.Default` resolves to `.Assert` under `-debug` (`ODIN_DEBUG`) and `.Strict` (reject with `false` + `ctx.last_error`, no panic) in release. Override via `Init_Options.validation` or `set_validation_mode(ctx, mode)` (`.Off`, `.Warn`, `.Strict`, `.Assert`).
 - **Link-Time Uniform & UBO Introspection**: Every linked shader program populates `active_uniforms` (`glGetActiveUniform`) and caches UBO block data sizes (`GL_UNIFORM_BLOCK_DATA_SIZE`), enabling draw-time validation of Odin-to-GLSL uniform types, array lengths, sampler/texture target & format & `compare_mode` compatibility, and UBO offset alignment (`limits.uniform_buffer_offset_alignment`) + block size bounds.
 - **No Silent Fallbacks**: Invalid handles, stale FBOs, zero-initialized `Depth_State`/`Stencil_State` traps, non-positive viewport/scissor/texture/FBO sizes, negative draw offsets/instances, mipmap filters on 1-level or integer textures, overlapping `buffer_copy`, full `Async_Readback` rings, and zero-FBO `compute_pass_dispatch` are explicitly rejected instead of coerced.
-- **Package Boundary Enforcement**: Internal ref-counting, texture-unit pinning, state-sync, and context-restore helpers are locked with `@(private="package")`.
+- **Package Boundary Enforcement**: Internal pool helpers (`pool_*`), GL enum/format mappers (`oregl/gl_internal.odin`), backend factories (`create_*backend`), ref-counting, texture-unit pinning, state-sync, and context-restore helpers are locked with `@(private="package")` (`#+private package`).
+- **GPU Object Labels & Diagnostics**: All 8 resource/command descriptors accept `label: string` (wired to `glObjectLabel` on Desktop GL, no-op on WebGL2, counted via `Mock_Backend_State.label_calls` in Mock); shader compile/link diagnostics emit under `Debug_Category.Shader`; `Command_Stats` tracks both cumulative (`cpu_time_ns`, `gpu_time_ns`, `gpu_samples`) and latest resolved per-frame durations (`last_cpu_time_ns`, `last_gpu_time_ns`).
 
 ### Uniform Lookup Cost
 - **`Command_Desc.uniforms` & `Command_Desc.ubos`**: Locations and UBO block indices are pre-resolved once in `command_create` (`uniform_locs` / `ubo_indices`) — **O(1) array index** at draw time.

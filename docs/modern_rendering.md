@@ -62,7 +62,7 @@ args := oregl.Draw_Args{
     elements = mesh.ebo,
     uniforms = u[:],
 }
-_ = oregl.draw(ctx, pull_cmd, &args)
+_ = oregl.draw(ctx, pull_cmd, args)
 ```
 
 ```glsl
@@ -153,7 +153,7 @@ args := oregl.Draw_Args{
     count    = mesh.index_count,
     uniforms = u[:],
 }
-_ = oregl.draw(ctx, full_pull_cmd, &args)
+_ = oregl.draw(ctx, full_pull_cmd, args)
 ```
 
 ```glsl
@@ -245,7 +245,7 @@ args := oregl.Draw_Args{
         {name = "u_viewport",   value = [2]f32{f32(vp.w), f32(vp.h)}},
     },
 }
-_ = oregl.draw(ctx, wide_line_cmd, &args)
+_ = oregl.draw(ctx, wide_line_cmd, args)
 ```
 
 ```glsl
@@ -352,7 +352,7 @@ skinned_geo_cmd, _ := oregl.command_create(ctx, oregl.Command_Desc{
 
 if oregl.scope_begin(ctx, shadow_pass_scope) {
     defer oregl.scope_end(ctx)
-    _ = oregl.draw(ctx, skinned_geo_cmd, &character_args)
+    _ = oregl.draw(ctx, skinned_geo_cmd, character_args)
 }
 ```
 

@@ -90,6 +90,7 @@ gl_core_procs_loaded :: proc() -> bool {
 	       gl.impl_CopyBufferSubData != nil
 }
 
+@(private="package")
 create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) -> (GL_Backend, bool) {
 	if !gl_core_procs_loaded() {
 		return {}, false
@@ -984,6 +985,16 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				return
 			}
 			gl.PopDebugGroup()
+		},
+		object_label = proc(b: ^GL_Backend, identifier: GL_Enum, id: u32, label: string) {
+			if id == 0 || len(label) == 0 || gl.impl_ObjectLabel == nil {
+				return
+			}
+			s := cast(^Desktop_GL_State)b.data
+			buf: [256]byte
+			cs, heap := gl_make_cstring(label, buf[:], s.allocator)
+			defer if heap { delete(cs, s.allocator) }
+			gl.ObjectLabel(u32(identifier), id, i32(len(label)), cs)
 		},
 		enable_debug_output = proc(b: ^GL_Backend, ctx: ^Context, enable: bool) -> bool {
 			if gl.impl_DebugMessageCallback == nil {

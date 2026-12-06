@@ -14,12 +14,14 @@ Pool :: struct($T: typeid) {
 	count:     int,
 }
 
+@(private="package")
 pool_init :: proc(p: ^Pool($T), allocator: runtime.Allocator) {
 	p.slots = make([dynamic]Pool_Slot(T), allocator)
 	p.free_list = make([dynamic]u32, allocator)
 	p.count = 0
 }
 
+@(private="package")
 pool_destroy :: proc(p: ^Pool($T)) {
 	delete(p.slots)
 	delete(p.free_list)
@@ -28,6 +30,7 @@ pool_destroy :: proc(p: ^Pool($T)) {
 	p.count = 0
 }
 
+@(private="package")
 pool_alloc :: proc(p: ^Pool($T), item: T) -> Handle {
 	idx: u32
 	if len(p.free_list) > 0 {
@@ -49,6 +52,7 @@ pool_alloc :: proc(p: ^Pool($T), item: T) -> Handle {
 	return Handle{id = idx + 1, gen = 1}
 }
 
+@(private="package")
 pool_is_valid :: proc(p: ^Pool($T), h: Handle) -> bool {
 	if h.id == 0 {
 		return false
@@ -61,6 +65,7 @@ pool_is_valid :: proc(p: ^Pool($T), h: Handle) -> bool {
 	return slot.alive && slot.gen == h.gen
 }
 
+@(private="package")
 pool_get :: proc(p: ^Pool($T), h: Handle) -> (^T, bool) {
 	if !pool_is_valid(p, h) {
 		return nil, false
@@ -68,6 +73,7 @@ pool_get :: proc(p: ^Pool($T), h: Handle) -> (^T, bool) {
 	return &p.slots[h.id - 1].item, true
 }
 
+@(private="package")
 pool_free :: proc(p: ^Pool($T), h: Handle) -> (T, bool) {
 	zero: T
 	if !pool_is_valid(p, h) {

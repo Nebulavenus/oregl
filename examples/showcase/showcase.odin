@@ -2,7 +2,6 @@ package showcase
 
 import "core:math"
 import "core:math/linalg"
-import "core:slice"
 import "../../oregl"
 
 Scene_Id :: enum i32 {
@@ -316,13 +315,16 @@ mesh_create_gpu :: proc(ctx: ^oregl.Context, verts: []Mesh_Vertex, indices: []u1
 		oregl.buffer_destroy(ctx, vbo)
 		return {}, false
 	}
+	mesh_attrs, mok := oregl.attributes_from_struct(Mesh_Vertex, vbo, start_location = 0, allocator = ctx.allocator)
+	if !mok {
+		oregl.elements_destroy(ctx, ebo)
+		oregl.buffer_destroy(ctx, vbo)
+		return {}, false
+	}
+	defer delete(mesh_attrs, ctx.allocator)
 	vao, aok := oregl.vao_create(ctx, oregl.VAO_Desc{
-		attributes = {
-			{location = 0, buffer = vbo, size = 3, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, pos)},
-			{location = 1, buffer = vbo, size = 3, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, normal)},
-			{location = 2, buffer = vbo, size = 2, stride = size_of(Mesh_Vertex), offset = offset_of(Mesh_Vertex, uv)},
-		},
-		elements = ebo,
+		attributes = mesh_attrs,
+		elements   = ebo,
 	})
 	if !aok {
 		oregl.elements_destroy(ctx, ebo)
@@ -448,7 +450,7 @@ update_camera_ubo :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [
 		cam_pos   = {eye[0], eye[1], eye[2], 1.0},
 		time_res  = {sc.time, f32(sc.width), f32(sc.height), f32(sc.frame_index)},
 	}
-	oregl.buffer_subdata(sc.ctx, sc.camera_ubo, slice.bytes_from_ptr(&data, size_of(Camera_UBO_Data)), 0)
+	oregl.buffer_subdata_value(sc.ctx, sc.camera_ubo, &data, 0)
 }
 
 CAMERA_UBO_GLSL :: `layout(std140) uniform CameraUBO {

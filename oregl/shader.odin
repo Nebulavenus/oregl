@@ -515,27 +515,31 @@ compile_and_link_program :: proc(
 
 	vs := b.create_shader(b, GL_VERTEX_SHADER)
 	if vs == 0 {
-		set_error(ctx, "failed to create vertex shader")
+		report_issue(ctx, .Error, .Shader, "failed to create vertex shader", false)
 		return 0, false
 	}
 	b.shader_source(b, vs, vs_src)
 	vs_ok, vs_log := b.compile_shader(b, vs)
 	if !vs_ok {
-		set_error(ctx, vs_log)
+		msg := fmt.aprintf("vertex shader compile error: %s", vs_log, allocator = ctx.allocator)
+		defer delete(msg, ctx.allocator)
+		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_shader(b, vs)
 		return 0, false
 	}
 
 	fs := b.create_shader(b, GL_FRAGMENT_SHADER)
 	if fs == 0 {
-		set_error(ctx, "failed to create fragment shader")
+		report_issue(ctx, .Error, .Shader, "failed to create fragment shader", false)
 		b.delete_shader(b, vs)
 		return 0, false
 	}
 	b.shader_source(b, fs, fs_src)
 	fs_ok, fs_log := b.compile_shader(b, fs)
 	if !fs_ok {
-		set_error(ctx, fs_log)
+		msg := fmt.aprintf("fragment shader compile error: %s", fs_log, allocator = ctx.allocator)
+		defer delete(msg, ctx.allocator)
+		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_shader(b, vs)
 		b.delete_shader(b, fs)
 		return 0, false
@@ -543,7 +547,7 @@ compile_and_link_program :: proc(
 
 	prog := b.create_program(b)
 	if prog == 0 {
-		set_error(ctx, "failed to create shader program")
+		report_issue(ctx, .Error, .Shader, "failed to create shader program", false)
 		b.delete_shader(b, vs)
 		b.delete_shader(b, fs)
 		return 0, false
@@ -570,7 +574,9 @@ compile_and_link_program :: proc(
 	b.delete_shader(b, fs)
 
 	if !link_ok {
-		set_error(ctx, link_log)
+		msg := fmt.aprintf("program link error: %s", link_log, allocator = ctx.allocator)
+		defer delete(msg, ctx.allocator)
+		report_issue(ctx, .Error, .Shader, msg, false)
 		b.delete_program(b, prog)
 		return 0, false
 	}

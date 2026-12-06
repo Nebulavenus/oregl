@@ -1,5 +1,7 @@
 package oregl
 
+import "base:runtime"
+
 Const_Attrib_Entry :: struct {
 	loc:   u32,
 	value: [4]f32,
@@ -27,6 +29,122 @@ VAO_Desc :: struct {
 	count:      Maybe(i32),
 	offset:     Maybe(i32),
 	instances:  Maybe(i32),
+	label:      string,
+}
+
+@(private="package")
+scalar_type_to_attrib :: proc(ti: ^runtime.Type_Info) -> (Data_Type, bool, bool) {
+	base := runtime.type_info_base(ti)
+	#partial switch info in base.variant {
+	case ^runtime.Type_Info_Float:
+		if base.size == 4 {
+			return .F32, false, true
+		}
+	case ^runtime.Type_Info_Integer:
+		if info.signed {
+			switch base.size {
+			case 1: return .I8, true, true
+			case 2: return .I16, true, true
+			case 4: return .I32, true, true
+			}
+		} else {
+			switch base.size {
+			case 1: return .U8, true, true
+			case 2: return .U16, true, true
+			case 4: return .U32, true, true
+			}
+		}
+	}
+	return .F32, false, false
+}
+
+attributes_from_struct :: proc(
+	$T: typeid,
+	buffer: Buffer_Handle,
+	start_location: i32 = 0,
+	divisor: u32 = 0,
+	base_offset: uintptr = 0,
+	allocator := context.temp_allocator,
+) -> ([]Attribute_Desc, bool) {
+	base := runtime.type_info_base(type_info_of(T))
+	si, is_struct := base.variant.(^runtime.Type_Info_Struct)
+	if !is_struct || si.field_count <= 0 {
+		return nil, false
+	}
+	n := int(si.field_count)
+	out := make([]Attribute_Desc, n, allocator)
+	loc := start_location
+	stride := i32(size_of(T))
+	for i in 0 ..< n {
+		fti := runtime.type_info_base(si.types[i])
+		off := base_offset + si.offsets[i]
+		#partial switch fv in fti.variant {
+		case ^runtime.Type_Info_Array:
+			if fv.count < 1 || fv.count > 4 {
+				delete(out, allocator)
+				return nil, false
+			}
+			dt, is_int, dt_ok := scalar_type_to_attrib(fv.elem)
+			if !dt_ok {
+				delete(out, allocator)
+				return nil, false
+			}
+			out[i] = Attribute_Desc{
+				location = loc,
+				buffer   = buffer,
+				size     = i32(fv.count),
+				type     = dt,
+				integer  = is_int,
+				stride   = stride,
+				offset   = off,
+				divisor  = divisor,
+			}
+			loc += 1
+		case ^runtime.Type_Info_Matrix:
+			if fv.row_count < 2 || fv.row_count > 4 || fv.column_count < 2 || fv.column_count > 4 {
+				delete(out, allocator)
+				return nil, false
+			}
+			if fv.layout != .Column_Major || fv.elem_stride != fv.row_count {
+				delete(out, allocator)
+				return nil, false
+			}
+			dt, is_int, dt_ok := scalar_type_to_attrib(fv.elem)
+			if !dt_ok || dt != .F32 || is_int {
+				delete(out, allocator)
+				return nil, false
+			}
+			out[i] = Attribute_Desc{
+				location    = loc,
+				buffer      = buffer,
+				size        = i32(fv.row_count),
+				type        = .F32,
+				stride      = stride,
+				offset      = off,
+				divisor     = divisor,
+				matrix_cols = i32(fv.column_count),
+			}
+			loc += i32(fv.column_count)
+		case:
+			dt, is_int, dt_ok := scalar_type_to_attrib(fti)
+			if !dt_ok {
+				delete(out, allocator)
+				return nil, false
+			}
+			out[i] = Attribute_Desc{
+				location = loc,
+				buffer   = buffer,
+				size     = 1,
+				type     = dt,
+				integer  = is_int,
+				stride   = stride,
+				offset   = off,
+				divisor  = divisor,
+			}
+			loc += 1
+		}
+	}
+	return out, true
 }
 
 @(private="package")
@@ -352,6 +470,7 @@ vao_create :: proc(ctx: ^Context, desc: VAO_Desc) -> (VAO_Handle, bool) {
 	}
 
 	res.attributes = clone_attributes(ctx, desc.attributes)
+	apply_object_label(ctx, GL_VERTEX_ARRAY, gl_id, desc.label)
 	handle := VAO_Handle(pool_alloc(&ctx.vaos, res))
 	ctx.stats.vao_count += 1
 	return handle, true

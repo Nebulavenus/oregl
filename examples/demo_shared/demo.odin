@@ -157,11 +157,7 @@ demo_init :: proc(ctx: ^oregl.Context) -> (Demo, bool) {
 	}
 
 	ubo_init := Frame_UBO{time = 0, aspect = 1.0, attractor = {0, 0}}
-	d.frame_ubo, ok = oregl.buffer_create(ctx, oregl.Buffer_Desc{
-		target = .Uniform,
-		usage  = .Dynamic_Draw,
-		data   = slice.bytes_from_ptr(&ubo_init, size_of(Frame_UBO)),
-	})
+	d.frame_ubo, ok = oregl.buffer_create_value(ctx, &ubo_init, .Uniform, .Dynamic_Draw, label = "demo_frame_ubo")
 	if !ok {
 		demo_destroy(&d)
 		return {}, false
@@ -224,10 +220,11 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 	clamped_dt := clamp(dt, 0.001, 0.05)
 	if !d.watcher_ready {
 		d.watcher = oregl.shader_watcher_init(d.ctx, 0.25)
-		oregl.shader_watcher_watch_compute_pass(&d.watcher, d.sim_pass, "examples/demo_shared/shaders/sim.frag")
-		oregl.shader_watcher_watch_command(&d.watcher, d.display_cmd, "", "examples/demo_shared/shaders/display.frag")
-		oregl.shader_watcher_watch_command(&d.watcher, d.particle_cmd, "examples/demo_shared/shaders/particle_draw.vert", "examples/demo_shared/shaders/particle_draw.frag")
-		oregl.shader_watcher_watch_tf(&d.watcher, &d.particles, "examples/demo_shared/shaders/particle_tf.vert")
+		oregl.shader_watcher_set_base_dir(&d.watcher, "examples/demo_shared/shaders")
+		oregl.shader_watcher_watch_compute_pass(&d.watcher, d.sim_pass, "sim.frag")
+		oregl.shader_watcher_watch_command(&d.watcher, d.display_cmd, "", "display.frag")
+		oregl.shader_watcher_watch_command(&d.watcher, d.particle_cmd, "particle_draw.vert", "particle_draw.frag")
+		oregl.shader_watcher_watch_tf(&d.watcher, &d.particles, "particle_tf.vert")
 		d.watcher_ready = true
 	}
 	_, _ = oregl.shader_watcher_poll(&d.watcher, f64(clamped_dt))
@@ -239,7 +236,7 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		aspect    = f32(d.ctx.width) / f32(max(d.ctx.height, 1)),
 		attractor = {math.cos(d.time * 0.9) * 0.45, math.sin(d.time * 1.3) * 0.45},
 	}
-	oregl.buffer_subdata(d.ctx, d.frame_ubo, slice.bytes_from_ptr(&ubo_data, size_of(Frame_UBO)))
+	oregl.buffer_subdata_value(d.ctx, d.frame_ubo, &ubo_data)
 
 	sim_uniforms := [2]oregl.Uniform_Binding{
 		{name = "u_texel", value = [2]f32{1.0 / f32(GRID_SIZE), 1.0 / f32(GRID_SIZE)}},
@@ -261,20 +258,11 @@ demo_step :: proc(d: ^Demo, dt: f32) {
 		color = [4]f32{0.02, 0.03, 0.06, 1.0},
 	})
 
-	display_uniforms := [1]oregl.Uniform_Binding{
-		{name = "u_field", value = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)},
-	}
-	display_args := oregl.Draw_Args{
-		uniforms = display_uniforms[:],
-	}
-	oregl.draw(d.ctx, d.display_cmd, &display_args)
+	oregl.draw_u(d.ctx, d.display_cmd, {name = "u_field", value = oregl.ping_pong_read_texture(d.ctx, &d.field, 0)})
 
 	if oregl.scope_begin(d.ctx, d.particle_scope) {
 		defer oregl.scope_end(d.ctx)
-		p_args := oregl.Draw_Args{
-			vao = d.particle_vaos[d.particles.current],
-		}
-		oregl.draw(d.ctx, d.particle_cmd, &p_args)
+		oregl.draw(d.ctx, d.particle_cmd, {vao = d.particle_vaos[d.particles.current]})
 	}
 }
 
@@ -351,7 +339,7 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 			_ = oregl.fence_wait(ctx, f)
 			oregl.fence_destroy(ctx, f)
 			pbo_vec: [4]f32
-			if oregl.async_readback_poll(ctx, &arb, slice.to_bytes(pbo_vec[:])) || oregl.async_readback_read(ctx, &arb, slice.to_bytes(pbo_vec[:])) {
+			if oregl.async_readback_poll_slice(ctx, &arb, pbo_vec[:]) || oregl.async_readback_read_slice(ctx, &arb, pbo_vec[:]) {
 				pbo_ok = abs(pbo_vec[0] - sum_vec[0]) < 0.01 && abs(pbo_vec[1] - sum_vec[1]) < 0.01
 			}
 		}
@@ -365,7 +353,7 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 			defer oregl.async_readback_destroy(ctx, &rarb)
 			if oregl.async_readback_begin(ctx, &rarb, rfb) {
 				r_val: [1]f32
-				if oregl.async_readback_read(ctx, &rarb, slice.to_bytes(r_val[:])) {
+				if oregl.async_readback_read_slice(ctx, &rarb, r_val[:]) {
 					r32f_pbo_ok = abs(r_val[0] - 7.5) < 0.01
 				}
 			}
@@ -383,7 +371,7 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 				if ufb, ufb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 1, height = 1, colors = {{texture = utex}}}); ufb_ok {
 					defer oregl.framebuffer_destroy(ctx, ufb)
 					u_read: [4]f32
-					if oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = ufb, format = .RGBA32F}, slice.to_bytes(u_read[:])) {
+					if oregl.read_pixels_slice(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = ufb, format = .RGBA32F}, u_read[:]) {
 						unpack_ok = abs(u_read[0] - 6.25) < 0.01
 					}
 				}
@@ -434,7 +422,7 @@ demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f
 	}); stok {
 		defer oregl.texture_destroy(ctx, stex)
 		spix := [2][4]u8{{255, 0, 0, 255}, {0, 255, 0, 255}}
-		if oregl.texture_subimage(ctx, stex, slice.to_bytes(spix[:])) {
+		if oregl.texture_subimage_slice(ctx, stex, spix[:]) {
 			s_near, snok := oregl.sampler_create(ctx, oregl.Sampler_Desc{min_filter = .Nearest, mag_filter = .Nearest, wrap_s = .Clamp_To_Edge, wrap_t = .Clamp_To_Edge})
 			s_lin, slok := oregl.sampler_create(ctx, oregl.Sampler_Desc{min_filter = .Linear, mag_filter = .Linear, wrap_s = .Clamp_To_Edge, wrap_t = .Clamp_To_Edge})
 			if snok && slok {
@@ -460,12 +448,12 @@ void main() {
 						state = oregl.State_Overrides{framebuffer = sfb, depth = oregl.depth_state(enable = false, mask = false)},
 					}); scok {
 						defer oregl.command_destroy(ctx, scmd)
-						su := [2]oregl.Uniform_Binding{
+						if oregl.draw_u(
+							ctx,
+							scmd,
 							{name = "u_near", value = stex, sampler = s_near},
 							{name = "u_lin", value = stex, sampler = s_lin},
-						}
-						sargs := oregl.Draw_Args{uniforms = su[:]}
-						if oregl.draw(ctx, scmd, &sargs) {
+						) {
 							out_px: [4]u8
 							if oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = sfb, format = .RGBA8}, out_px[:]) {
 								n_sharp := (out_px[0] == 255 && out_px[1] == 0) || (out_px[0] == 0 && out_px[1] == 255)
@@ -525,13 +513,13 @@ void main() {
 									matrix[2, 2]f32{1, 0, 0, 1},
 									matrix[2, 2]f32{2, 0, 0, 2},
 								}
-								au := [3]oregl.Uniform_Binding{
+								if oregl.draw_u(
+									ctx,
+									acmd,
 									{name = "u_arr", value = atex},
 									{name = "u_u2a", value = du2[:]},
 									{name = "u_m2a", value = dm2[:]},
-								}
-								aargs := oregl.Draw_Args{uniforms = au[:]}
-								if oregl.draw(ctx, acmd, &aargs) {
+								) {
 									apx: [4 * 4 * 4]u8
 									if oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 4, framebuffer = afb, format = .RGBA8}, apx[:]) {
 										ext_feat_ok = apx[0] == 255 && apx[1] == 255 && apx[2] == 255 && apx[3] == 255

@@ -52,6 +52,7 @@ Texture_Desc :: struct {
 	alignment:    i32,
 	data:         []byte,
 	cube_faces:   [6][]byte,
+	label:        string,
 }
 
 Sampler_Resource :: struct {
@@ -79,6 +80,7 @@ Sampler_Desc :: struct {
 	compare_func: Compare_Func,
 	min_lod:      Maybe(f32),
 	max_lod:      Maybe(f32),
+	label:        string,
 }
 
 @(private="package")
@@ -801,11 +803,34 @@ texture_create :: proc(ctx: ^Context, desc: Texture_Desc) -> (Texture_Handle, bo
 	}
 
 	b.bind_texture(b, gl_target, 0)
+	apply_object_label(ctx, GL_TEXTURE, gl_id, desc.label)
 
 	h_tex := Texture_Handle(pool_alloc(&ctx.textures, res))
 	ctx.stats.texture_count += 1
 	ctx.stats.texture_bytes += res.bytes
 	return h_tex, true
+}
+
+texture_create_slice :: proc(ctx: ^Context, desc: Texture_Desc, data: []$T) -> (Texture_Handle, bool) {
+	d := desc
+	d.data = slice.to_bytes(data)
+	return texture_create(ctx, d)
+}
+
+texture_subimage_slice :: proc(
+	ctx: ^Context,
+	handle: Texture_Handle,
+	data: []$T,
+	x: i32 = 0,
+	y: i32 = 0,
+	w: i32 = 0,
+	h: i32 = 0,
+	z: i32 = 0,
+	d: i32 = 1,
+	level: i32 = 0,
+	face: i32 = 0,
+) -> bool {
+	return texture_subimage(ctx, handle, slice.to_bytes(data), x, y, w, h, z, d, level, face)
 }
 
 texture_subimage :: proc(
@@ -1556,6 +1581,7 @@ sampler_create :: proc(ctx: ^Context, desc: Sampler_Desc) -> (Sampler_Handle, bo
 		max_lod      = desc.max_lod,
 	}
 	apply_sampler_params(ctx, gl_id, &res)
+	apply_object_label(ctx, GL_SAMPLER, gl_id, desc.label)
 	h := Sampler_Handle(pool_alloc(&ctx.samplers, res))
 	ctx.stats.sampler_count += 1
 	return h, true

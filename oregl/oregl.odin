@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -77,12 +78,16 @@ Pass_Frame :: struct {
 	prev_state:         Pipeline_State,
 	framebuffer:        Framebuffer_Handle,
 	resolve_fbo:        Framebuffer_Handle,
+	resolve_attachment: i32,
+	resolve_depth:      bool,
 	resolve_filter:     Filter_Mode,
 	invalidate_color:   bool,
 	invalidate_depth:   bool,
 	invalidate_stencil: bool,
 	has_debug_group:    bool,
 	entry_scope_depth:  int,
+	ubo_start:          int,
+	owned_ubo_start:    int,
 }
 
 Context :: struct {
@@ -385,7 +390,7 @@ renderbuffer_is_valid :: proc(ctx: ^Context, h: Renderbuffer_Handle) -> bool {
 }
 
 framebuffer_is_valid :: proc(ctx: ^Context, h: Framebuffer_Handle) -> bool {
-	return ctx != nil && (h.id == 0 || pool_is_valid(&ctx.framebuffers, Handle(h)))
+	return ctx != nil && pool_is_valid(&ctx.framebuffers, Handle(h))
 }
 
 framebuffer_cube_is_valid :: proc(ctx: ^Context, h: Framebuffer_Cube_Handle) -> bool {
@@ -1467,6 +1472,7 @@ poll_timers :: proc(ctx: ^Context) -> int {
 			if !ps.disjoint {
 				if cmd, ok := pool_get(&ctx.commands, Handle(ps.cmd)); ok {
 					cmd.stats.gpu_time_ns += ps.sum_ns
+					cmd.stats.last_gpu_time_ns = ps.sum_ns
 					cmd.stats.gpu_samples += 1
 				}
 			}
@@ -1679,6 +1685,15 @@ clear_color_attachment_u32 :: proc(ctx: ^Context, fb: Maybe(Framebuffer_Handle),
 	ctx.state_dirty = true
 }
 
+@(private="package")
+apply_object_label :: proc(ctx: ^Context, identifier: GL_Enum, id: u32, label: string) {
+	if ctx == nil || id == 0 || len(label) == 0 || ctx.backend.object_label == nil {
+		return
+	}
+	ctx.backend.object_label(&ctx.backend, identifier, id, label)
+}
+
+@(private="package")
 f32_to_f16_bits :: proc(v: f32) -> u16 {
 	bits := transmute(u32)v
 	sign := u16((bits >> 16) & 0x8000)
@@ -1951,6 +1966,10 @@ read_pixels :: proc(ctx: ^Context, opts: Read_Options, dst: []byte) -> bool {
 	b.read_pixels(b, opts.x, opts.y, w, h, xfer.gl_format, xfer.gl_type, tmp)
 	repack_readback_pixels(fmt_to_use, pixel_count, tmp, dst[:needed])
 	return true
+}
+
+read_pixels_slice :: proc(ctx: ^Context, opts: Read_Options, dst: []$T) -> bool {
+	return read_pixels(ctx, opts, slice.to_bytes(dst))
 }
 
 blit_framebuffer :: proc(ctx: ^Context, opts: Blit_Options) -> bool {
