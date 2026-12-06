@@ -236,8 +236,8 @@ odin build native -out:build/app.exe -o:speed    # Optimized release build (Vali
 odin build wasm -target:js_wasm32 -out:build/web/app.wasm -o:speed
 
 # Stage index.html and odin.js into build/web/:
-# - Copy `examples/wasm/odin.js` (patched for WebGL2 PBOs, GetSyncParameter, and GetQueryParameter
-#   until the upstream Odin PR merges; see docs/limitations.md).
+# - Copy `vendor/odin_patches/odin.js` (or run `.\build.ps1 sync-odin-js` to patch fresh upstream odin.js
+#   with `vendor/odin_patches/webgl2_pbo_odin_js.patch` until the upstream Odin PR merges; see docs/limitations.md).
 # - For apps not using PBO/sync/queries, `$(odin root)/core/sys/wasm/js/odin.js` also works.
 
 # 3. Serve over HTTP (browsers block WebAssembly streaming over file://):

@@ -1,6 +1,6 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "debug", "release", "clean")]
+    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "sync-odin-js", "debug", "release", "clean")]
     [string]$Action = "build",
 
     [ValidateSet("default", "gothic", "showcase")]
@@ -76,8 +76,13 @@ function Ensure-WebDir {
     if (-not (Test-Path $WebDir)) {
         New-Item -ItemType Directory -Path $WebDir -Force | Out-Null
     }
-    if (Test-Path "examples/wasm/odin.js") {
-        Copy-Item "examples/wasm/odin.js" "$WebDir/odin.js" -Force
+    if (Test-Path "scripts/stage_odin_js.ps1") {
+        & "$PSScriptRoot/scripts/stage_odin_js.ps1" -Destination "$WebDir/odin.js"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to stage odin.js"
+        }
+    } elseif (Test-Path "vendor/odin_patches/odin.js") {
+        Copy-Item "vendor/odin_patches/odin.js" "$WebDir/odin.js" -Force
     } else {
         $odinRoot = Get-OdinRoot
         if ($odinRoot) {
@@ -230,6 +235,13 @@ switch ($Action) {
     }
     "shaders" {
         Invoke-ValidateShaders
+    }
+    "sync-odin-js" {
+        Write-Host "Syncing & verifying odin.js patch against upstream Odin..." -ForegroundColor Cyan
+        & "$PSScriptRoot/scripts/stage_odin_js.ps1" -RefreshFallback
+        if ($LASTEXITCODE -ne 0) {
+            throw "sync-odin-js failed"
+        }
     }
     "test" {
         Ensure-BuildDir

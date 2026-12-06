@@ -10,18 +10,18 @@ For a dedicated reference of **hard platform, browser spec, OpenGL 3.3 Core, and
 
 | Issue | Status | Details |
 |---|---|---|
-| Missing PBO support in `odin.js` (`BindBuffer(PIXEL_PACK_BUFFER)`, `ReadnPixels`, `Tex*Image{2,3}D`, `CompressedTex*Image{2,3}D`) | **Fixed (PR open)** | Patched in `examples/wasm/odin.js` and submitted in `odin-fork` (`fix-webgl2-pbo`). |
-| `odin.js` bugs: `DeleteSync` calling `deleteSampler`, `ClientWaitSync`/`WaitSync` `BigInt` timeout, `GetActiveUniforms` return, `GetError` not clearing `lastError`, `UseProgram(0)`, `DeleteProgram`, zero-handle binds | **Fixed (PR open)** | Patched in `examples/wasm/odin.js` and submitted in `odin-fork`. |
+| Missing PBO support in `odin.js` (`BindBuffer(PIXEL_PACK_BUFFER)`, `ReadnPixels`, `Tex*Image{2,3}D`, `CompressedTex*Image{2,3}D`) | **Fixed (PR open)** | Maintained as a clean unified patch in `vendor/odin_patches/webgl2_pbo_odin_js.patch` (auto-applied onto upstream `odin.js` at WASM build time via `scripts/stage_odin_js.ps1`, keeping `$(odin root)` clean for `git pull`) and submitted in `odin-fork` (`fix-webgl2-pbo`). |
+| `odin.js` bugs: `DeleteSync` calling `deleteSampler`, `ClientWaitSync`/`WaitSync` `BigInt` timeout, `GetActiveUniforms` return, `GetError` not clearing `lastError`, `UseProgram(0)`, `DeleteProgram`, zero-handle binds | **Fixed (PR open)** | Maintained in `vendor/odin_patches/webgl2_pbo_odin_js.patch` and submitted in `odin-fork`. |
 | `vendor:wasm/WebGL` bugs: `CompressedTex{Sub}Image2DSlice` recursion, `GetQuery`/`ClientWaitSync` return types | **Fixed (PR open)** | Fixed in `odin-fork`; `oregl` avoids the recursive slice helpers. |
-| Missing `GetQueryParameter` and `GetSyncParameter` in `odin.js` & `vendor:wasm/WebGL` | **Fixed (PR open) + Bridged** | Added in `examples/wasm/odin.js` and `odin-fork`. Temporarily declared via `foreign webgl2_raw` in `oregl/backend_webgl2.odin` until the PR merges and the local Odin SDK is updated. |
-| `CompressedTexSubImage3D` missing `zoffset` in installed `vendor:wasm/WebGL/webgl2.odin` | **Partially Open (Blocked on SDK update)** | Fixed in `examples/wasm/odin.js` and `odin-fork`, but Odin rejects redeclaring a foreign proc with a different signature against the installed SDK. On `js_wasm32`, `oregl` supports full compressed 3D/2D-Array uploads (`x == 0 && y == 0 && z == 0`) via `webgl.CompressedTexImage3D`; partial sub-region updates (`x/y/z > 0`) on WebGL2 await the SDK update. |
+| Missing `GetQueryParameter` and `GetSyncParameter` in `odin.js` & `vendor:wasm/WebGL` | **Fixed (PR open) + Bridged** | Added in `vendor/odin_patches/webgl2_pbo_odin_js.patch` and `odin-fork`. Temporarily declared via `foreign webgl2_raw` in `oregl/backend_webgl2.odin` until the PR merges and the local Odin SDK is updated. |
+| `CompressedTexSubImage3D` missing `zoffset` in installed `vendor:wasm/WebGL/webgl2.odin` | **Partially Open (Blocked on SDK update)** | Fixed in `vendor/odin_patches/webgl2_pbo_odin_js.patch` and `odin-fork`, but Odin rejects redeclaring a foreign proc with a different signature against the installed SDK. On `js_wasm32`, `oregl` supports full compressed 3D/2D-Array uploads (`x == 0 && y == 0 && z == 0`) via `webgl.CompressedTexImage3D`; partial sub-region updates (`x/y/z > 0`) on WebGL2 await the SDK update. |
 | `BindBufferBase` / `BindBufferRange` missing `buffer == 0` null guard in `odin.js` | **Open (Minor, Upstream)** | `this.buffers[buffer]` passes `undefined` instead of `null` only if unbinding `0` before any buffer has been created in the context. Left unpatched in `odin.js` (low impact). |
 | `Uniform{1,2,3,4}uiv`, `UniformMatrix{2,3,4}fv` only accept single elements in `vendor:wasm/WebGL` | **Mitigated in `oregl`** | `oregl/backend_webgl2.odin` loops over `odin.js`'s contiguous `loc + i` entries, and `oregl/shader.odin` + `oregl/command.odin` validate slice lengths via link-time active uniform introspection (falling back to cached `program_uniform_array_len` clamping) so excess elements cannot overwrite adjacent uniforms. |
 
 ### Post-PR Cleanup Checklist
 Once `odin-fork` (`fix-webgl2-pbo`) merges upstream and the local Odin toolchain is updated:
 1. Delete the `foreign webgl2_raw` block in `oregl/backend_webgl2.odin` and switch to `webgl.GetSyncParameter`, `webgl.GetQueryParameter`, and `webgl.CompressedTexSubImage3D` (enabling partial-offset compressed 3D/2D-Array subimages on WebGL2).
-2. Delete the local `examples/wasm/odin.js` override so `build.ps1` copies Odin's built-in `odin.js`.
+2. Delete `vendor/odin_patches/` and `scripts/stage_odin_js.ps1` so `build.ps1` copies Odin's built-in `odin.js` directly.
 
 ---
 
