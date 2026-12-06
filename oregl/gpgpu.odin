@@ -1466,3 +1466,416 @@ async_readback_destroy :: proc(ctx: ^Context, rb: ^Async_Readback) {
 	}
 	rb^ = {}
 }
+
+Scatter_Op :: enum {
+	Overwrite,
+	Add,
+	Min,
+	Max,
+}
+
+Scatter_Pass_Desc :: struct {
+	vert:       string,
+	frag:       string,
+	op:         Scatter_Op,
+	defines:    []Shader_Define,
+	uniforms:   []Uniform_Binding,
+	ubos:       []UBO_Binding,
+	vao:        VAO_Handle,
+	attributes: []Attribute_Desc,
+}
+
+Scatter_Pass :: struct {
+	cmd: Command_Handle,
+	op:  Scatter_Op,
+}
+
+GPGPU_SCATTER_DEFAULT_FRAG :: `#version 300 es
+precision highp float;
+in vec4 v_value;
+out vec4 o_out;
+void main() {
+	o_out = v_value;
+}
+`
+
+GPGPU_SCAN_STEP_FRAG :: `#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform ivec2 u_size;
+uniform int u_stride;
+out vec4 o_out;
+void main() {
+	ivec2 coord = ivec2(gl_FragCoord.xy);
+	int idx = coord.y * u_size.x + coord.x;
+	vec4 val = texelFetch(u_src, coord, 0);
+	int prev = idx - u_stride;
+	if (prev >= 0) {
+		ivec2 pcoord = ivec2(prev % u_size.x, prev / u_size.x);
+		val += texelFetch(u_src, pcoord, 0);
+	}
+	o_out = val;
+}
+`
+
+Prefix_Scan :: struct {
+	pp:     Ping_Pong,
+	pass:   Compute_Pass,
+	width:  i32,
+	height: i32,
+	format: Texture_Format,
+}
+
+@(private="package")
+scatter_default_clear_value :: proc(op: Scatter_Op, fmt: Texture_Format) -> [4]f32 {
+	switch op {
+	case .Overwrite, .Add:
+		return {0, 0, 0, 0}
+	case .Min:
+		#partial switch fmt {
+		case .R16F, .RG16F, .RGBA16F:
+			return {65504.0, 65504.0, 65504.0, 65504.0}
+		case .R11F_G11F_B10F:
+			return {65024.0, 65024.0, 65024.0, 65024.0}
+		case .R32F, .RG32F, .RGBA32F:
+			return {1e30, 1e30, 1e30, 1e30}
+		}
+		return {1.0, 1.0, 1.0, 1.0}
+	case .Max:
+		#partial switch fmt {
+		case .R16F, .RG16F, .RGBA16F:
+			return {-65504.0, -65504.0, -65504.0, -65504.0}
+		case .R11F_G11F_B10F:
+			return {0.0, 0.0, 0.0, 0.0}
+		case .R32F, .RG32F, .RGBA32F:
+			return {-1e30, -1e30, -1e30, -1e30}
+		}
+		return {0.0, 0.0, 0.0, 0.0}
+	}
+	return {0, 0, 0, 0}
+}
+
+@(private="package")
+framebuffer_attachment_format :: proc(ctx: ^Context, fb: ^Framebuffer_Resource, idx: int) -> (Texture_Format, bool) {
+	if idx < 0 || idx >= fb.color_count {
+		return .RGBA8, false
+	}
+	if fb.color_textures[idx].id != 0 {
+		if tres, tok := pool_get(&ctx.textures, Handle(fb.color_textures[idx])); tok {
+			return tres.format, true
+		}
+	} else if fb.color_rbs[idx].id != 0 {
+		if rb, rok := pool_get(&ctx.renderbuffers, Handle(fb.color_rbs[idx])); rok {
+			return rb.format, true
+		}
+	}
+	return .RGBA8, false
+}
+
+scatter_pass_create :: proc(ctx: ^Context, desc: Scatter_Pass_Desc) -> (Scatter_Pass, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create scatter pass while context is lost")
+		return {}, false
+	}
+	if len(desc.vert) == 0 {
+		report_misuse(ctx, .GPGPU, "scatter_pass_create requires a vertex shader")
+		return {}, false
+	}
+
+	blend := blend_disabled()
+	switch desc.op {
+	case .Overwrite:
+		blend = blend_disabled()
+	case .Add:
+		blend = Blend_State{
+			enable    = true,
+			src_rgb   = .One,
+			dst_rgb   = .One,
+			src_alpha = .One,
+			dst_alpha = .One,
+			eq_rgb    = .Add,
+			eq_alpha  = .Add,
+		}
+	case .Min:
+		blend = Blend_State{
+			enable    = true,
+			src_rgb   = .One,
+			dst_rgb   = .One,
+			src_alpha = .One,
+			dst_alpha = .One,
+			eq_rgb    = .Min,
+			eq_alpha  = .Min,
+		}
+	case .Max:
+		blend = Blend_State{
+			enable    = true,
+			src_rgb   = .One,
+			dst_rgb   = .One,
+			src_alpha = .One,
+			dst_alpha = .One,
+			eq_rgb    = .Max,
+			eq_alpha  = .Max,
+		}
+	}
+
+	frag_src := len(desc.frag) > 0 ? desc.frag : GPGPU_SCATTER_DEFAULT_FRAG
+
+	cmd, ok := command_create(ctx, Command_Desc{
+		vert       = desc.vert,
+		frag       = frag_src,
+		defines    = desc.defines,
+		uniforms   = desc.uniforms,
+		ubos       = desc.ubos,
+		vao        = desc.vao,
+		attributes = desc.attributes,
+		primitive  = .Points,
+		state = State_Overrides{
+			depth              = Depth_State{enable = false, mask = false, func = .Always, range_near = 0, range_far = 1},
+			blend              = blend,
+			stencil            = Stencil_State{enable = false},
+			cull               = Cull_State{enable = false, face = .Back},
+			color_mask         = [4]bool{true, true, true, true},
+			scissor            = Scissor_State{enable = false},
+			rasterizer_discard = false,
+		},
+	})
+	if !ok {
+		return {}, false
+	}
+	return Scatter_Pass{cmd = cmd, op = desc.op}, true
+}
+
+scatter_pass_dispatch :: proc(
+	ctx: ^Context,
+	pass: Scatter_Pass,
+	dst_fbo: Framebuffer_Handle,
+	point_count: i32,
+	uniforms: []Uniform_Binding = nil,
+	ubos: []UBO_Binding = nil,
+	vao: Maybe(VAO_Handle) = nil,
+	clear_first: bool = true,
+	clear_color: Maybe([4]f32) = nil,
+) -> bool {
+	if ctx.context_lost {
+		return false
+	}
+	if !command_is_valid(ctx, pass.cmd) {
+		report_misuse(ctx, .GPGPU, "scatter_pass_dispatch called with invalid Scatter_Pass")
+		return false
+	}
+	if dst_fbo.id == 0 {
+		report_misuse(ctx, .GPGPU, "scatter_pass_dispatch requires a non-zero target Framebuffer_Handle")
+		return false
+	}
+	fb_res, fok := pool_get(&ctx.framebuffers, Handle(dst_fbo))
+	if !fok {
+		report_misuse(ctx, .GPGPU, "scatter_pass_dispatch called with invalid target Framebuffer_Handle")
+		return false
+	}
+	if fb_res.color_count <= 0 {
+		report_misuse(ctx, .GPGPU, "scatter_pass_dispatch target framebuffer must have at least one color attachment")
+		return false
+	}
+	if point_count < 0 {
+		report_misuse(ctx, .GPGPU, "scatter_pass_dispatch point_count cannot be negative")
+		return false
+	}
+
+	if pass.op != .Overwrite {
+		for i in 0 ..< fb_res.color_count {
+			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
+			if !has_fmt {
+				continue
+			}
+			info := texture_format_info(att_fmt)
+			if info.is_integer {
+				report_misuse(ctx, .GPGPU, "scatter_pass_dispatch blending ops (Add/Min/Max) cannot target integer framebuffers")
+				return false
+			}
+			if is_float32_color_format(att_fmt) && !ctx.limits.float_blend {
+				report_misuse(ctx, .GPGPU, "scatter_pass_dispatch blending into 32-bit float framebuffer requires EXT_float_blend")
+				return false
+			}
+		}
+	}
+
+	if clear_first {
+		for i in 0 ..< fb_res.color_count {
+			att_fmt, has_fmt := framebuffer_attachment_format(ctx, fb_res, i)
+			if !has_fmt {
+				continue
+			}
+			info := texture_format_info(att_fmt)
+			if info.is_integer {
+				cv := [4]f32{0, 0, 0, 0}
+				if c, has_c := clear_color.?; has_c {
+					cv = c
+				}
+				if is_signed_int_texture_format(att_fmt) {
+					clear_color_attachment_i32(ctx, dst_fbo, i32(i), {i32(cv[0]), i32(cv[1]), i32(cv[2]), i32(cv[3])})
+				} else {
+					clear_color_attachment_u32(ctx, dst_fbo, i32(i), {u32(max(cv[0], 0)), u32(max(cv[1], 0)), u32(max(cv[2], 0)), u32(max(cv[3], 0))})
+				}
+			} else {
+				cv := scatter_default_clear_value(pass.op, att_fmt)
+				if c, has_c := clear_color.?; has_c {
+					cv = c
+				}
+				clear_color_attachment_f32(ctx, dst_fbo, i32(i), cv)
+			}
+		}
+	}
+
+	if point_count == 0 {
+		return true
+	}
+
+	args := Draw_Args{
+		count    = point_count,
+		uniforms = uniforms,
+		ubos     = ubos,
+		vao      = vao,
+		state = State_Overrides{
+			framebuffer = dst_fbo,
+			viewport    = Viewport_State{x = 0, y = 0, w = fb_res.width, h = fb_res.height, use_full_fb = false},
+		},
+	}
+	return draw(ctx, pass.cmd, &args)
+}
+
+scatter_pass_destroy :: proc(ctx: ^Context, pass: ^Scatter_Pass) {
+	if pass == nil {
+		return
+	}
+	if pass.cmd.id != 0 {
+		command_destroy(ctx, pass.cmd)
+	}
+	pass^ = {}
+}
+
+prefix_scan_create :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Prefix_Scan, bool) {
+	if ctx.context_lost {
+		set_error(ctx, "cannot create prefix scan while context is lost")
+		return {}, false
+	}
+	if width <= 0 || height <= 0 {
+		report_misuse(ctx, .GPGPU, "prefix_scan_create width and height must be positive")
+		return {}, false
+	}
+	info := texture_format_info(format)
+	if !info.is_float || info.is_integer || info.is_depth || info.is_stencil || info.is_compressed {
+		report_misuse(ctx, .GPGPU, "prefix_scan_create requires a floating-point color texture format")
+		return {}, false
+	}
+
+	pp, pp_ok := ping_pong_create(ctx, Ping_Pong_Desc{
+		width  = width,
+		height = height,
+		format = format,
+		filter = .Nearest,
+		wrap   = .Clamp_To_Edge,
+	})
+	if !pp_ok {
+		return {}, false
+	}
+
+	pass, p_ok := compute_pass_create(ctx, Compute_Pass_Desc{
+		frag = GPGPU_SCAN_STEP_FRAG,
+	})
+	if !p_ok {
+		ping_pong_destroy(ctx, &pp)
+		return {}, false
+	}
+
+	return Prefix_Scan{
+		pp     = pp,
+		pass   = pass,
+		width  = width,
+		height = height,
+		format = format,
+	}, true
+}
+
+prefix_scan_run :: proc(ctx: ^Context, scan: ^Prefix_Scan, input_tex: Texture_Handle) -> (Texture_Handle, bool) {
+	if ctx.context_lost {
+		return {}, false
+	}
+	if scan == nil || scan.width <= 0 || scan.height <= 0 || !command_is_valid(ctx, scan.pass.cmd) {
+		report_misuse(ctx, .GPGPU, "prefix_scan_run called with invalid Prefix_Scan")
+		return {}, false
+	}
+	tres, tok := pool_get(&ctx.textures, Handle(input_tex))
+	if !tok {
+		report_misuse(ctx, .GPGPU, "prefix_scan_run called with invalid input texture handle")
+		return {}, false
+	}
+	if tres.target != .Tex_2D {
+		report_misuse(ctx, .GPGPU, "prefix_scan_run requires a Tex_2D input texture")
+		return {}, false
+	}
+	tinfo := texture_format_info(tres.format)
+	if tinfo.is_integer || tinfo.is_depth || tinfo.is_stencil || tinfo.is_compressed {
+		report_misuse(ctx, .GPGPU, "prefix_scan_run requires a non-integer, non-depth, uncompressed color texture")
+		return {}, false
+	}
+	if tres.width != scan.width || tres.height != scan.height {
+		report_misuse(ctx, .GPGPU, "prefix_scan_run input texture size does not match Prefix_Scan dimensions")
+		return {}, false
+	}
+
+	total := i64(scan.width) * i64(scan.height)
+	if total == 1 {
+		uniforms := [3]Uniform_Binding{
+			{name = "u_src", value = input_tex},
+			{name = "u_size", value = [2]i32{scan.width, scan.height}},
+			{name = "u_stride", value = i32(1)},
+		}
+		if !compute_pass_dispatch(ctx, scan.pass, ping_pong_write_fbo(&scan.pp), uniforms[:]) {
+			return {}, false
+		}
+		ping_pong_swap(&scan.pp)
+		return ping_pong_read_texture(ctx, &scan.pp, 0), true
+	}
+
+	stride := i64(1)
+	first_pass := true
+	for stride < total {
+		src_tex := first_pass ? input_tex : ping_pong_read_texture(ctx, &scan.pp, 0)
+		uniforms := [3]Uniform_Binding{
+			{name = "u_src", value = src_tex},
+			{name = "u_size", value = [2]i32{scan.width, scan.height}},
+			{name = "u_stride", value = i32(stride)},
+		}
+		if !compute_pass_dispatch(ctx, scan.pass, ping_pong_write_fbo(&scan.pp), uniforms[:]) {
+			return {}, false
+		}
+		ping_pong_swap(&scan.pp)
+		first_pass = false
+		stride *= 2
+	}
+
+	return ping_pong_read_texture(ctx, &scan.pp, 0), true
+}
+
+prefix_scan_result_fbo :: proc(scan: ^Prefix_Scan) -> Framebuffer_Handle {
+	if scan == nil {
+		return {}
+	}
+	return ping_pong_read_fbo(&scan.pp)
+}
+
+prefix_scan_result_texture :: proc(ctx: ^Context, scan: ^Prefix_Scan) -> Texture_Handle {
+	if scan == nil {
+		return {}
+	}
+	return ping_pong_read_texture(ctx, &scan.pp, 0)
+}
+
+prefix_scan_destroy :: proc(ctx: ^Context, scan: ^Prefix_Scan) {
+	if scan == nil {
+		return
+	}
+	compute_pass_destroy(ctx, &scan.pass)
+	ping_pong_destroy(ctx, &scan.pp)
+	scan^ = {}
+}

@@ -149,11 +149,19 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 		},
 		has_extension = proc(b: ^GL_Backend, name: string) -> bool {
 			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" ||
-			   name == "OES_texture_float_linear" {
+			   name == "EXT_float_blend" || name == "OES_texture_float_linear" {
 				return true
 			}
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return gl.impl_GetQueryObjectui64v != nil
+			}
+			if name == "WEBGL_compressed_texture_etc" {
+				major, minor: i32
+				gl.GetIntegerv(gl.MAJOR_VERSION, &major)
+				gl.GetIntegerv(gl.MINOR_VERSION, &minor)
+				if major > 4 || (major == 4 && minor >= 3) {
+					return true
+				}
 			}
 			if gl.impl_GetStringi == nil {
 				return false
@@ -169,6 +177,15 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 					}
 					if name == "EXT_texture_filter_anisotropic" &&
 					   (ext == "GL_EXT_texture_filter_anisotropic" || ext == "GL_ARB_texture_filter_anisotropic") {
+						return true
+					}
+					if name == "WEBGL_compressed_texture_s3tc" && ext == "GL_EXT_texture_compression_s3tc" {
+						return true
+					}
+					if name == "WEBGL_compressed_texture_etc" && ext == "GL_ARB_ES3_compatibility" {
+						return true
+					}
+					if name == "WEBGL_compressed_texture_astc" && ext == "GL_KHR_texture_compression_astc_ldr" {
 						return true
 					}
 				}

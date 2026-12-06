@@ -492,6 +492,8 @@ query_limits :: proc(ctx: ^Context) {
 	r_str := b.get_string(b, GL_RENDERER)
 	ver_str := b.get_string(b, GL_VERSION)
 	glsl_str := b.get_string(b, GL_SHADING_LANGUAGE_VERSION)
+	color_buffer_float := b.enable_extension(b, "EXT_color_buffer_float")
+	color_buffer_half_float := b.enable_extension(b, "EXT_color_buffer_half_float") || color_buffer_float
 	ctx.limits = Limits{
 		max_texture_size                = b.get_integer(b, GL_MAX_TEXTURE_SIZE),
 		max_cube_map_size               = b.get_integer(b, GL_MAX_CUBE_MAP_TEXTURE_SIZE),
@@ -511,8 +513,13 @@ query_limits :: proc(ctx: ^Context) {
 		max_viewport_dims               = b.get_integer2(b, GL_MAX_VIEWPORT_DIMS),
 		max_varying_vectors             = b.get_integer(b, GL_MAX_VARYING_VECTORS),
 		max_anisotropy                  = 1.0,
-		color_buffer_float              = b.enable_extension(b, "EXT_color_buffer_float"),
+		color_buffer_float              = color_buffer_float,
+		color_buffer_half_float         = color_buffer_half_float,
+		float_blend                     = b.enable_extension(b, "EXT_float_blend"),
 		texture_float_linear            = b.enable_extension(b, "OES_texture_float_linear"),
+		compressed_texture_s3tc         = b.enable_extension(b, "WEBGL_compressed_texture_s3tc"),
+		compressed_texture_etc          = b.enable_extension(b, "WEBGL_compressed_texture_etc"),
+		compressed_texture_astc         = b.enable_extension(b, "WEBGL_compressed_texture_astc"),
 		timer_query                     = b.enable_extension(b, "EXT_disjoint_timer_query_webgl2"),
 		is_webgl2                       = b.kind == .WebGL2,
 		vendor                          = len(v_str) > 0 ? strings.clone(v_str, ctx.allocator) : "",

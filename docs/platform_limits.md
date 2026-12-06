@@ -41,7 +41,15 @@ These constraints are mandated by the Khronos WebGL 2.0 specification and browse
 
 ### 1.7 No Compute Shaders or SSBOs
 - **Spec Limit:** WebGL2 is based on OpenGL ES 3.0 and does not provide compute shaders (`GL_COMPUTE_SHADER`) or Shader Storage Buffer Objects (`GL_SHADER_STORAGE_BUFFER`).
-- **`oregl` Behavior:** General-purpose GPU compute is implemented via fragment-shader ping-pong (`Ping_Pong`, `Ping_Pong_3D`, `Compute_Pass`, `Reduction_Pyramid`), vertex-shader Transform Feedback (`TF_Ping_Pong`), and PBO readbacks (`Async_Readback`).
+- **`oregl` Behavior:** General-purpose GPU compute is implemented via fragment-shader ping-pong (`Ping_Pong`, `Ping_Pong_3D`, `Compute_Pass`, `Reduction_Pyramid`, `Prefix_Scan`), `GL_POINTS` scatter (`Scatter_Pass`), vertex-shader Transform Feedback (`TF_Ping_Pong`), and PBO readbacks (`Async_Readback`).
+
+### 1.8 Floating-Point & Integer FBO Blending (`EXT_float_blend`)
+- **Spec Limit:** WebGL 2 forbids hardware blending on 32-bit floating-point render targets (`R32F`, `RG32F`, `RGBA32F`) unless `EXT_float_blend` is enabled, and both WebGL 2 and OpenGL 3.3 Core forbid hardware blending on integer attachments (`R32UI`, `RGBA32I`, etc.).
+- **`oregl` Behavior:** `oregl` probes and enables `EXT_float_blend` at init (`ctx.limits.float_blend`; always `true` on Desktop GL 3.3 Core) and validates `blend.enable` against active FBO attachment formats at draw time (and in `scatter_pass_dispatch`). Use `.RGBA16F` when `ctx.limits.float_blend == false`.
+
+### 1.9 Half-Float FBO Fallback (`EXT_color_buffer_half_float`) & Compressed Texture Extensions
+- **Spec Limit:** On some mobile/Safari WebGL2 devices, `EXT_color_buffer_float` is absent while `EXT_color_buffer_half_float` allows `.RGBA16F` color attachments and renderbuffers (`.R16F`, `.RG16F`, `.R32F`, `.RG32F`, `.RGBA32F`, and `.R11F_G11F_B10F` still require `EXT_color_buffer_float`). Similarly, WebGL2 rejects compressed formats (`BC1_*`/`BC3_RGBA`, `ETC2_*`, `ASTC_4x4`) with `GL_INVALID_ENUM` unless their corresponding extension is enabled, and Desktop OpenGL 3.3 Core exposes them via `GL_EXT_texture_compression_s3tc`, `GL_ARB_ES3_compatibility` (or GL 4.3+), and `GL_KHR_texture_compression_astc_ldr`.
+- **`oregl` Behavior:** `oregl` automatically probes and enables `EXT_color_buffer_half_float`, `WEBGL_compressed_texture_s3tc`, `WEBGL_compressed_texture_etc`, and `WEBGL_compressed_texture_astc` at init, exposes them as `Limits.{color_buffer_half_float, compressed_texture_s3tc, compressed_texture_etc, compressed_texture_astc}`, and validates FBO/renderbuffer/texture creation against those flags.
 
 ---
 

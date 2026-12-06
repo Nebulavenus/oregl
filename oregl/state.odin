@@ -292,6 +292,45 @@ validate_pipeline_state :: proc(ctx: ^Context, s: Pipeline_State) -> bool {
 }
 
 @(private="package")
+validate_draw_framebuffer_blend :: proc(ctx: ^Context, s: Pipeline_State) -> bool {
+	if !s.blend.enable || s.rasterizer_discard || s.framebuffer.id == 0 {
+		return true
+	}
+	fb, ok := pool_get(&ctx.framebuffers, Handle(s.framebuffer))
+	if !ok {
+		return true
+	}
+	for i in 0 ..< fb.color_count {
+		fmt: Texture_Format
+		has_fmt := false
+		if fb.color_textures[i].id != 0 {
+			if tres, tok := pool_get(&ctx.textures, Handle(fb.color_textures[i])); tok {
+				fmt = tres.format
+				has_fmt = true
+			}
+		} else if fb.color_rbs[i].id != 0 {
+			if rb, rok := pool_get(&ctx.renderbuffers, Handle(fb.color_rbs[i])); rok {
+				fmt = rb.format
+				has_fmt = true
+			}
+		}
+		if !has_fmt {
+			continue
+		}
+		info := texture_format_info(fmt)
+		if info.is_integer {
+			report_misuse(ctx, .State, "hardware blending cannot be enabled when drawing to an integer framebuffer attachment")
+			return false
+		}
+		if is_float32_color_format(fmt) && !ctx.limits.float_blend {
+			report_misuse(ctx, .State, "blending into a 32-bit float framebuffer attachment requires EXT_float_blend (limits.float_blend)")
+			return false
+		}
+	}
+	return true
+}
+
+@(private="package")
 bind_framebuffer_internal :: proc(ctx: ^Context, fb: Framebuffer_Handle) -> bool {
 	b := &ctx.backend
 	if fb.id == 0 {

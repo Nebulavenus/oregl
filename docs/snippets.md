@@ -503,6 +503,30 @@ if oregl.async_readback_poll(ctx, &rb, dst_bytes) {
 _ = oregl.async_readback_begin(ctx, &rb, sim_fbo, attachment = 0)
 ```
 
+### `Scatter_Pass` (`GL_POINTS` Scatter & Emulated Float Atomics)
+
+```odin
+sc, _ := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{
+    vert = HISTOGRAM_SCATTER_VERT, // emits NDC texel center, gl_PointSize = 1.0, out vec4 v_value
+    op   = .Add,                   // .Overwrite, .Add, .Min, or .Max
+})
+defer oregl.scatter_pass_destroy(ctx, &sc)
+
+// Scatter from texture via gl_VertexID (or pass vao = oregl.tf_ping_pong_read_vao(&tf)):
+_ = oregl.scatter_pass_dispatch(ctx, sc, histogram_fbo, point_count = 65536, uniforms = u[:], clear_first = true)
+```
+
+### `Prefix_Scan` (Hillis-Steele Parallel Inclusive Prefix Sum)
+
+```odin
+scan, _ := oregl.prefix_scan_create(ctx, width = 256, height = 256, format = .R32F)
+defer oregl.prefix_scan_destroy(ctx, &scan)
+
+scanned_tex, ok := oregl.prefix_scan_run(ctx, &scan, predicate_tex)
+// Read back total count from bottom-right texel (width - 1, height - 1) without stalling:
+_ = oregl.async_readback_begin(ctx, &count_rb, oregl.prefix_scan_result_fbo(&scan), 0, 255, 255)
+```
+
 ---
 
 ## 8. Fence Sync, Queries & Timers

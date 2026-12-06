@@ -79,6 +79,22 @@ test_gl_real_draw_state_mrt_gpgpu_and_tf :: proc(t: ^testing.T) {
 
 	ctx := h.ctx
 	testing.expect(t, ctx.limits.color_buffer_float, "desktop GL 3.3 should support float color attachments")
+	testing.expect(t, ctx.limits.color_buffer_half_float, "desktop GL 3.3 should support half-float color attachments")
+	testing.expect_value(t, ctx.limits.compressed_texture_s3tc, oregl.has_extension(ctx, "WEBGL_compressed_texture_s3tc"))
+	testing.expect_value(t, ctx.limits.compressed_texture_etc, oregl.has_extension(ctx, "WEBGL_compressed_texture_etc"))
+	testing.expect_value(t, ctx.limits.compressed_texture_astc, oregl.has_extension(ctx, "WEBGL_compressed_texture_astc"))
+	if ctx.limits.compressed_texture_s3tc {
+		bc1_block := [8]byte{0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+		bc1_tex, bc1_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+			width  = 4,
+			height = 4,
+			format = .BC1_RGBA,
+			data   = bc1_block[:],
+		})
+		testing.expect(t, bc1_ok)
+		oregl.texture_destroy(ctx, bc1_tex)
+		testing.expect_value(t, oregl.check_gl_errors(ctx, "compressed_s3tc"), oregl.GL_NO_ERROR)
+	}
 
 	solid_vert := `#version 300 es
 in vec2 a_pos;
@@ -1425,5 +1441,217 @@ void main() {
 
 	oregl.pop_debug_group(ctx)
 	testing.expect_value(t, oregl.check_gl_errors(ctx, "hardening"), oregl.GL_NO_ERROR)
+
+	oregl.push_debug_group(ctx, "GPGPUExtRealGL")
+	testing.expect(t, ctx.limits.float_blend)
+
+	HIST_VERT :: `#version 300 es
+precision highp float;
+uniform sampler2D u_samples;
+out vec4 v_value;
+void main() {
+	vec4 s = texelFetch(u_samples, ivec2(gl_VertexID, 0), 0);
+	if (s.x < 0.0) {
+		gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+		gl_PointSize = 0.0;
+		v_value = vec4(0.0);
+		return;
+	}
+	float bin = s.x;
+	float ndc_x = ((bin + 0.5) / 4.0) * 2.0 - 1.0;
+	gl_Position = vec4(ndc_x, 0.0, 0.0, 1.0);
+	gl_PointSize = 1.0;
+	v_value = vec4(s.y, s.z, 0.0, 1.0);
+}
+`
+	hist_samples := [10][4]f32{
+		{0, 1, 5, 0},
+		{2, 2, 10, 0},
+		{-1, 99, 99, 0},
+		{0, 4, 2, 0},
+		{1, 7, 3, 0},
+		{2, 3, 20, 0},
+		{2, 5, 1, 0},
+		{-1, 50, 50, 0},
+		{0, 2, 9, 0},
+		{2, 1, 15, 0},
+	}
+	hist_in_tex, hin_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width  = 10,
+		height = 1,
+		format = .RGBA32F,
+		data   = slice.to_bytes(hist_samples[:]),
+	})
+	hist_fbo32, hf32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 1, color_format = .RGBA32F})
+	hist_fbo16, hf16_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 1, color_format = .RGBA16F})
+	testing.expect(t, hin_ok && hf32_ok && hf16_ok)
+	defer oregl.texture_destroy(ctx, hist_in_tex)
+	defer oregl.framebuffer_destroy(ctx, hist_fbo32)
+	defer oregl.framebuffer_destroy(ctx, hist_fbo16)
+
+	sc_add, sca_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = HIST_VERT, op = .Add})
+	sc_min, scm_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = HIST_VERT, op = .Min})
+	sc_max, scx_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = HIST_VERT, op = .Max})
+	testing.expect(t, sca_ok && scm_ok && scx_ok)
+	defer oregl.scatter_pass_destroy(ctx, &sc_add)
+	defer oregl.scatter_pass_destroy(ctx, &sc_min)
+	defer oregl.scatter_pass_destroy(ctx, &sc_max)
+
+	hist_u := [1]oregl.Uniform_Binding{{name = "u_samples", value = hist_in_tex}}
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_add, hist_fbo32, 10, hist_u[:]))
+	hist_out: [4][4]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 1, framebuffer = hist_fbo32, format = .RGBA32F}, slice.to_bytes(hist_out[:])))
+	testing.expect(t, math.abs(hist_out[0][0] - 7.0) < 0.001 && math.abs(hist_out[0][3] - 3.0) < 0.001)
+	testing.expect(t, math.abs(hist_out[1][0] - 7.0) < 0.001 && math.abs(hist_out[1][3] - 1.0) < 0.001)
+	testing.expect(t, math.abs(hist_out[2][0] - 11.0) < 0.001 && math.abs(hist_out[2][3] - 4.0) < 0.001)
+	testing.expect(t, math.abs(hist_out[3][0] - 0.0) < 0.001 && math.abs(hist_out[3][3] - 0.0) < 0.001)
+
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_min, hist_fbo32, 10, hist_u[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 1, framebuffer = hist_fbo32, format = .RGBA32F}, slice.to_bytes(hist_out[:])))
+	testing.expect(t, math.abs(hist_out[0][1] - 2.0) < 0.001 && math.abs(hist_out[2][1] - 1.0) < 0.001)
+
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_max, hist_fbo32, 10, hist_u[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 1, framebuffer = hist_fbo32, format = .RGBA32F}, slice.to_bytes(hist_out[:])))
+	testing.expect(t, math.abs(hist_out[0][1] - 9.0) < 0.001 && math.abs(hist_out[2][1] - 20.0) < 0.001)
+
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_min, hist_fbo16, 10, hist_u[:]))
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 1, framebuffer = hist_fbo16, format = .RGBA32F}, slice.to_bytes(hist_out[:])))
+	testing.expect(t, math.abs(hist_out[0][1] - 2.0) < 0.01 && math.abs(hist_out[3][0] - 65504.0) < 1.0)
+
+	VAO_SCATTER_VERT :: `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 a_bin_val;
+out vec4 v_value;
+void main() {
+	float ndc_x = ((a_bin_val.x + 0.5) / 2.0) * 2.0 - 1.0;
+	gl_Position = vec4(ndc_x, 0.0, 0.0, 1.0);
+	gl_PointSize = 1.0;
+	v_value = vec4(a_bin_val.y, 0.0, 0.0, 1.0);
+}
+`
+	vsc_pts := [4][2]f32{{0, 10}, {1, 20}, {0, 5}, {1, 3}}
+	vsc_vbo, vsc_vbo_ok := oregl.buffer_create_slice(ctx, vsc_pts[:])
+	vsc_vao, vsc_vao_ok := oregl.vao_create(ctx, oregl.VAO_Desc{attributes = {{location = 0, buffer = vsc_vbo, size = 2, stride = 8}}})
+	vsc_fbo, vsc_fbo_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 2, height = 1, color_format = .RGBA32F})
+	vsc_pass, vsc_p_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = VAO_SCATTER_VERT, op = .Add})
+	testing.expect(t, vsc_vbo_ok && vsc_vao_ok && vsc_fbo_ok && vsc_p_ok)
+	defer oregl.buffer_destroy(ctx, vsc_vbo)
+	defer oregl.vao_destroy(ctx, vsc_vao)
+	defer oregl.framebuffer_destroy(ctx, vsc_fbo)
+	defer oregl.scatter_pass_destroy(ctx, &vsc_pass)
+
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, vsc_pass, vsc_fbo, 4, vao = vsc_vao))
+	vsc_out: [2][4]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 2, height = 1, framebuffer = vsc_fbo, format = .RGBA32F}, slice.to_bytes(vsc_out[:])))
+	testing.expect(t, math.abs(vsc_out[0][0] - 15.0) < 0.001 && math.abs(vsc_out[1][0] - 23.0) < 0.001)
+
+	npot_in: [15]f32
+	for i in 0 ..< 15 {
+		npot_in[i] = f32(i + 1)
+	}
+	scan_in_tex, sin_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		width  = 5,
+		height = 3,
+		format = .R32F,
+		data   = slice.to_bytes(npot_in[:]),
+	})
+	ps_npot, psn_ok := oregl.prefix_scan_create(ctx, 5, 3, .R32F)
+	testing.expect(t, sin_ok && psn_ok)
+	defer oregl.texture_destroy(ctx, scan_in_tex)
+	defer oregl.prefix_scan_destroy(ctx, &ps_npot)
+
+	_, sr_ok := oregl.prefix_scan_run(ctx, &ps_npot, scan_in_tex)
+	testing.expect(t, sr_ok)
+	npot_out: [15]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{
+		width       = 5,
+		height      = 3,
+		framebuffer = oregl.prefix_scan_result_fbo(&ps_npot),
+		format      = .R32F,
+	}, slice.to_bytes(npot_out[:])))
+	scan_expected_sum: f32 = 0
+	for i in 0 ..< 15 {
+		scan_expected_sum += f32(i + 1)
+		testing.expect(t, math.abs(npot_out[i] - scan_expected_sum) < 0.001)
+	}
+
+	one_val := [1]f32{42.0}
+	one_tex, ot_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 1, height = 1, format = .R32F, data = slice.to_bytes(one_val[:])})
+	ps_one, pso_ok := oregl.prefix_scan_create(ctx, 1, 1, .R32F)
+	testing.expect(t, ot_ok && pso_ok)
+	defer oregl.texture_destroy(ctx, one_tex)
+	defer oregl.prefix_scan_destroy(ctx, &ps_one)
+	_, s1_ok := oregl.prefix_scan_run(ctx, &ps_one, one_tex)
+	testing.expect(t, s1_ok)
+	one_out: [1]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 1, height = 1, framebuffer = oregl.prefix_scan_result_fbo(&ps_one), format = .R32F}, slice.to_bytes(one_out[:])))
+	testing.expect(t, math.abs(one_out[0] - 42.0) < 0.001)
+
+	COMPACT_VERT :: `#version 300 es
+precision highp float;
+uniform sampler2D u_data;
+uniform sampler2D u_pred;
+uniform sampler2D u_scan;
+uniform ivec2 u_size;
+out vec4 v_value;
+void main() {
+	int idx = gl_VertexID;
+	ivec2 sc = ivec2(idx % u_size.x, idx / u_size.x);
+	if (texelFetch(u_pred, sc, 0).x < 0.5) {
+		gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+		gl_PointSize = 0.0;
+		v_value = vec4(0.0);
+		return;
+	}
+	int dst_idx = int(round(texelFetch(u_scan, sc, 0).x)) - 1;
+	ivec2 dc = ivec2(dst_idx % u_size.x, dst_idx / u_size.x);
+	vec2 ndc = ((vec2(dc) + 0.5) / vec2(u_size)) * 2.0 - 1.0;
+	gl_Position = vec4(ndc, 0.0, 1.0);
+	gl_PointSize = 1.0;
+	v_value = texelFetch(u_data, sc, 0);
+}
+`
+	comp_data := [8][4]f32{
+		{10, 0, 0, 1}, {20, 0, 0, 1}, {30, 0, 0, 1}, {40, 0, 0, 1},
+		{50, 0, 0, 1}, {60, 0, 0, 1}, {70, 0, 0, 1}, {80, 0, 0, 1},
+	}
+	comp_pred := [8]f32{1, 0, 1, 1, 0, 0, 1, 0}
+	cd_tex, cd_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 2, format = .RGBA32F, data = slice.to_bytes(comp_data[:])})
+	cp_tex, cpred_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 2, format = .R32F, data = slice.to_bytes(comp_pred[:])})
+	c_scan, cs_ok := oregl.prefix_scan_create(ctx, 4, 2, .R32F)
+	c_scatter, csc_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = COMPACT_VERT, op = .Overwrite})
+	c_out_fbo, co_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 2, color_format = .RGBA32F})
+	c_count_rb, crb_ok := oregl.async_readback_create(ctx, 1, 1, .R32F)
+	testing.expect(t, cd_ok && cpred_ok && cs_ok && csc_ok && co_ok && crb_ok)
+	defer oregl.texture_destroy(ctx, cd_tex)
+	defer oregl.texture_destroy(ctx, cp_tex)
+	defer oregl.prefix_scan_destroy(ctx, &c_scan)
+	defer oregl.scatter_pass_destroy(ctx, &c_scatter)
+	defer oregl.framebuffer_destroy(ctx, c_out_fbo)
+	defer oregl.async_readback_destroy(ctx, &c_count_rb)
+
+	scanned_tex, sc_run_ok := oregl.prefix_scan_run(ctx, &c_scan, cp_tex)
+	testing.expect(t, sc_run_ok)
+	c_uniforms := [4]oregl.Uniform_Binding{
+		{name = "u_data", value = cd_tex},
+		{name = "u_pred", value = cp_tex},
+		{name = "u_scan", value = scanned_tex},
+		{name = "u_size", value = [2]i32{4, 2}},
+	}
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, c_scatter, c_out_fbo, 8, c_uniforms[:]))
+	testing.expect(t, oregl.async_readback_begin(ctx, &c_count_rb, oregl.prefix_scan_result_fbo(&c_scan), 0, 3, 1))
+	alive_f32: [1]f32
+	testing.expect(t, oregl.async_readback_read(ctx, &c_count_rb, slice.to_bytes(alive_f32[:])))
+	testing.expect(t, math.abs(alive_f32[0] - 4.0) < 0.001)
+
+	comp_out: [8][4]f32
+	testing.expect(t, oregl.read_pixels(ctx, oregl.Read_Options{width = 4, height = 2, framebuffer = c_out_fbo, format = .RGBA32F}, slice.to_bytes(comp_out[:])))
+	testing.expect(t, math.abs(comp_out[0][0] - 10.0) < 0.001)
+	testing.expect(t, math.abs(comp_out[1][0] - 30.0) < 0.001)
+	testing.expect(t, math.abs(comp_out[2][0] - 40.0) < 0.001)
+	testing.expect(t, math.abs(comp_out[3][0] - 70.0) < 0.001)
+
+	oregl.pop_debug_group(ctx)
+	testing.expect_value(t, oregl.check_gl_errors(ctx, "gpgpu_scatter_scan"), oregl.GL_NO_ERROR)
 	testing.expect_value(t, oregl.get_error(ctx), oregl.GL_NO_ERROR)
 }

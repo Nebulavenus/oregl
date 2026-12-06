@@ -1591,3 +1591,210 @@ test_hardening_validation_and_debug_mock :: proc(t: ^testing.T) {
 	oregl.elements_destroy(ctx, ebo_u16)
 	oregl.buffer_destroy(ctx, vbo)
 }
+
+@(test)
+test_scatter_prefix_scan_and_float_blend_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	ms := oregl.mock_state(ctx)
+	testing.expect(t, ms != nil)
+	testing.expect(t, ctx.limits.float_blend)
+
+	f32_fb, f32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 1, color_format = .RGBA32F})
+	f16_fb, f16_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 1, color_format = .RGBA16F})
+	int_fb, int_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 1, color_format = .R32UI})
+	depth_fb, depth_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, no_color = true, depth = true})
+	testing.expect(t, f32_ok && f16_ok && int_ok && depth_ok)
+
+	blend_cmd, bc_ok := oregl.command_create(ctx, oregl.Command_Desc{
+		vert  = MOCK_VERT,
+		frag  = MOCK_FRAG,
+		count = 3,
+		state = oregl.State_Overrides{blend = oregl.blend_additive()},
+	})
+	testing.expect(t, bc_ok)
+
+	int_blend_args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = int_fb}}
+	testing.expect(t, !oregl.draw(ctx, blend_cmd, &int_blend_args))
+
+	f32_blend_args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = f32_fb}}
+	testing.expect(t, oregl.draw(ctx, blend_cmd, &f32_blend_args))
+
+	ctx.limits.float_blend = false
+	testing.expect(t, !oregl.draw(ctx, blend_cmd, &f32_blend_args))
+	f16_blend_args := oregl.Draw_Args{state = oregl.State_Overrides{framebuffer = f16_fb}}
+	testing.expect(t, oregl.draw(ctx, blend_cmd, &f16_blend_args))
+	ctx.limits.float_blend = true
+
+	_, bad_sc_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = "", op = .Add})
+	testing.expect(t, !bad_sc_ok)
+
+	sc_add, sca_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = MOCK_VERT, op = .Add})
+	sc_min, scm_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = MOCK_VERT, op = .Min})
+	sc_max, scx_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = MOCK_VERT, op = .Max})
+	sc_ow, sco_ok := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{vert = MOCK_VERT, op = .Overwrite})
+	testing.expect(t, sca_ok && scm_ok && scx_ok && sco_ok)
+
+	testing.expect(t, !oregl.scatter_pass_dispatch(ctx, sc_add, {}, 4))
+	testing.expect(t, !oregl.scatter_pass_dispatch(ctx, sc_add, depth_fb, 4))
+	testing.expect(t, !oregl.scatter_pass_dispatch(ctx, sc_add, f32_fb, -1))
+	testing.expect(t, !oregl.scatter_pass_dispatch(ctx, sc_add, int_fb, 4))
+
+	ctx.limits.float_blend = false
+	testing.expect(t, !oregl.scatter_pass_dispatch(ctx, sc_add, f32_fb, 4))
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_add, f16_fb, 4))
+	ctx.limits.float_blend = true
+
+	draws_before := ms.draw_arrays_calls
+	clears_before := ms.clear_calls
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_add, f32_fb, 0, clear_first = true))
+	testing.expect_value(t, ms.draw_arrays_calls, draws_before)
+	testing.expect_value(t, ms.clear_calls, clears_before + 1)
+
+	vbo, vbo_ok := oregl.buffer_create(ctx, oregl.Buffer_Desc{target = .Array, size = 64})
+	vao, vao_ok := oregl.vao_create(ctx, oregl.VAO_Desc{attributes = {{location = 0, buffer = vbo, size = 2}}})
+	testing.expect(t, vbo_ok && vao_ok)
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_add, f32_fb, 8, vao = vao))
+	testing.expect_value(t, ms.last_draw_mode, oregl.GL_POINTS)
+	testing.expect_value(t, ms.last_draw_count, i32(8))
+
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_min, f16_fb, 4))
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_max, f32_fb, 4))
+	testing.expect(t, oregl.scatter_pass_dispatch(ctx, sc_ow, int_fb, 4))
+
+	_, bad_ps_dims := oregl.prefix_scan_create(ctx, 0, 4, .RGBA32F)
+	_, bad_ps_unorm := oregl.prefix_scan_create(ctx, 4, 4, .RGBA8)
+	_, bad_ps_int := oregl.prefix_scan_create(ctx, 4, 4, .R32UI)
+	_, bad_ps_depth := oregl.prefix_scan_create(ctx, 4, 4, .Depth24)
+	testing.expect(t, !bad_ps_dims && !bad_ps_unorm && !bad_ps_int && !bad_ps_depth)
+
+	ps4x4, ps4_ok := oregl.prefix_scan_create(ctx, 4, 4, .R32F)
+	ps1x1, ps1_ok := oregl.prefix_scan_create(ctx, 1, 1, .R32F)
+	ps5x3, ps5_ok := oregl.prefix_scan_create(ctx, 5, 3, .RGBA32F)
+	testing.expect(t, ps4_ok && ps1_ok && ps5_ok)
+
+	tex4x4, t4_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .R32F})
+	tex1x1, t1_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 1, height = 1, format = .R32F})
+	tex5x3, t5_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 5, height = 3, format = .RGBA32F})
+	tex3d, t3_ok := oregl.texture_create(ctx, oregl.Texture_Desc{target = .Tex_3D, width = 4, height = 4, depth = 2, format = .R32F})
+	tex_int, ti_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .R32UI})
+	testing.expect(t, t4_ok && t1_ok && t5_ok && t3_ok && ti_ok)
+
+	_, bad_size := oregl.prefix_scan_run(ctx, &ps4x4, tex1x1)
+	_, bad_3d := oregl.prefix_scan_run(ctx, &ps4x4, tex3d)
+	_, bad_int_in := oregl.prefix_scan_run(ctx, &ps4x4, tex_int)
+	testing.expect(t, !bad_size && !bad_3d && !bad_int_in)
+
+	d0 := ms.draw_arrays_calls
+	res4, r4_ok := oregl.prefix_scan_run(ctx, &ps4x4, tex4x4)
+	testing.expect(t, r4_ok && res4.id != 0)
+	testing.expect_value(t, ms.draw_arrays_calls - d0, 4)
+	testing.expect_value(t, oregl.prefix_scan_result_texture(ctx, &ps4x4), res4)
+	testing.expect(t, oregl.prefix_scan_result_fbo(&ps4x4).id != 0)
+
+	d1 := ms.draw_arrays_calls
+	res1, r1_ok := oregl.prefix_scan_run(ctx, &ps1x1, tex1x1)
+	testing.expect(t, r1_ok && res1.id != 0)
+	testing.expect_value(t, ms.draw_arrays_calls - d1, 1)
+
+	d5 := ms.draw_arrays_calls
+	res5, r5_ok := oregl.prefix_scan_run(ctx, &ps5x3, tex5x3)
+	testing.expect(t, r5_ok && res5.id != 0)
+	testing.expect_value(t, ms.draw_arrays_calls - d5, 4)
+
+	testing.expect_value(t, ms.double_delete_count, 0)
+
+	oregl.texture_destroy(ctx, tex_int)
+	oregl.texture_destroy(ctx, tex3d)
+	oregl.texture_destroy(ctx, tex5x3)
+	oregl.texture_destroy(ctx, tex1x1)
+	oregl.texture_destroy(ctx, tex4x4)
+	oregl.prefix_scan_destroy(ctx, &ps5x3)
+	oregl.prefix_scan_destroy(ctx, &ps1x1)
+	oregl.prefix_scan_destroy(ctx, &ps4x4)
+	oregl.vao_destroy(ctx, vao)
+	oregl.buffer_destroy(ctx, vbo)
+	oregl.scatter_pass_destroy(ctx, &sc_ow)
+	oregl.scatter_pass_destroy(ctx, &sc_max)
+	oregl.scatter_pass_destroy(ctx, &sc_min)
+	oregl.scatter_pass_destroy(ctx, &sc_add)
+	oregl.command_destroy(ctx, blend_cmd)
+	oregl.framebuffer_destroy(ctx, depth_fb)
+	oregl.framebuffer_destroy(ctx, int_fb)
+	oregl.framebuffer_destroy(ctx, f16_fb)
+	oregl.framebuffer_destroy(ctx, f32_fb)
+}
+
+@(test)
+test_half_float_and_compressed_extension_limits_mock :: proc(t: ^testing.T) {
+	ctx, ok := oregl.init(oregl.Init_Options{
+		backend    = .Mock,
+		width      = 64,
+		height     = 64,
+		validation = .Strict,
+	})
+	testing.expect(t, ok)
+	defer oregl.destroy(ctx)
+
+	testing.expect(t, ctx.limits.color_buffer_float)
+	testing.expect(t, ctx.limits.color_buffer_half_float)
+	testing.expect(t, ctx.limits.compressed_texture_s3tc)
+	testing.expect(t, ctx.limits.compressed_texture_etc)
+	testing.expect(t, ctx.limits.compressed_texture_astc)
+
+	ctx.limits.color_buffer_float = false
+	ctx.limits.color_buffer_half_float = true
+	f16_fb, f16_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA16F})
+	testing.expect(t, f16_ok)
+	f16_rb, f16_rb_ok := oregl.renderbuffer_create(ctx, oregl.Renderbuffer_Desc{width = 4, height = 4, format = .RGBA16F})
+	testing.expect(t, f16_rb_ok)
+	_, r16_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .R16F})
+	_, rg16_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RG16F})
+	_, f32_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA32F})
+	_, r11_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .R11F_G11F_B10F})
+	_, f32_rb_ok := oregl.renderbuffer_create(ctx, oregl.Renderbuffer_Desc{width = 4, height = 4, format = .RGBA32F})
+	testing.expect(t, !r16_ok && !rg16_ok && !f32_ok && !r11_ok && !f32_rb_ok)
+	oregl.renderbuffer_destroy(ctx, f16_rb)
+	oregl.framebuffer_destroy(ctx, f16_fb)
+
+	ctx.limits.color_buffer_half_float = false
+	_, f16_denied_fb := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{width = 4, height = 4, color_format = .RGBA16F})
+	_, f16_denied_rb := oregl.renderbuffer_create(ctx, oregl.Renderbuffer_Desc{width = 4, height = 4, format = .RGBA16F})
+	testing.expect(t, !f16_denied_fb && !f16_denied_rb)
+	ctx.limits.color_buffer_float = true
+	ctx.limits.color_buffer_half_float = true
+
+	block8 := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	block16 := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
+	bc1_tex, bc1_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .BC1_RGBA, data = block8[:]})
+	etc_tex, etc_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .ETC2_RGB8, data = block8[:]})
+	astc_tex, astc_ok := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .ASTC_4x4, data = block16[:]})
+	testing.expect(t, bc1_ok && etc_ok && astc_ok)
+	oregl.texture_destroy(ctx, astc_tex)
+	oregl.texture_destroy(ctx, etc_tex)
+	oregl.texture_destroy(ctx, bc1_tex)
+
+	ctx.limits.compressed_texture_s3tc = false
+	_, bc1_denied := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .BC1_RGB, data = block8[:]})
+	_, bc3_denied := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .BC3_RGBA, data = block16[:]})
+	testing.expect(t, !bc1_denied && !bc3_denied)
+	ctx.limits.compressed_texture_s3tc = true
+
+	ctx.limits.compressed_texture_etc = false
+	_, etc_denied := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .ETC2_RGBA8, data = block16[:]})
+	testing.expect(t, !etc_denied)
+	ctx.limits.compressed_texture_etc = true
+
+	ctx.limits.compressed_texture_astc = false
+	_, astc_denied := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .ASTC_4x4, data = block16[:]})
+	testing.expect(t, !astc_denied)
+	ctx.limits.compressed_texture_astc = true
+}

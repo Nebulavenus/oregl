@@ -78,9 +78,14 @@ Mock_Backend_State :: struct {
 	mock_query_available:    bool,
 	mock_timer_supported:    bool,
 	mock_timer_disjoint:     bool,
-	mock_color_buffer_float: bool,
-	mock_texture_float_linear: bool,
-	mock_max_anisotropy:     f32,
+	mock_color_buffer_float:      bool,
+	mock_color_buffer_half_float: bool,
+	mock_float_blend:             bool,
+	mock_texture_float_linear:    bool,
+	mock_compressed_s3tc:         bool,
+	mock_compressed_etc:          bool,
+	mock_compressed_astc:         bool,
+	mock_max_anisotropy:          f32,
 	last_program:            u32,
 	last_fbo:                u32,
 	last_vao:                u32,
@@ -186,7 +191,12 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 	state.mock_query_available = true
 	state.mock_timer_supported = true
 	state.mock_color_buffer_float = true
+	state.mock_color_buffer_half_float = true
+	state.mock_float_blend = true
 	state.mock_texture_float_linear = true
+	state.mock_compressed_s3tc = true
+	state.mock_compressed_etc = true
+	state.mock_compressed_astc = true
 	state.mock_max_anisotropy = 16.0
 	state.live_buffer_ids = make(map[u32]bool, 16, allocator)
 	state.live_texture_ids = make(map[u32]bool, 16, allocator)
@@ -308,11 +318,26 @@ create_mock_backend :: proc(opts: Init_Options, allocator: runtime.Allocator) ->
 			if name == "EXT_disjoint_timer_query_webgl2" {
 				return s.mock_timer_supported
 			}
-			if name == "EXT_color_buffer_float" || name == "EXT_color_buffer_half_float" {
+			if name == "EXT_color_buffer_float" {
 				return s.mock_color_buffer_float
+			}
+			if name == "EXT_color_buffer_half_float" {
+				return s.mock_color_buffer_half_float
+			}
+			if name == "EXT_float_blend" {
+				return s.mock_float_blend
 			}
 			if name == "OES_texture_float_linear" {
 				return s.mock_texture_float_linear
+			}
+			if name == "WEBGL_compressed_texture_s3tc" {
+				return s.mock_compressed_s3tc
+			}
+			if name == "WEBGL_compressed_texture_etc" {
+				return s.mock_compressed_etc
+			}
+			if name == "WEBGL_compressed_texture_astc" {
+				return s.mock_compressed_astc
 			}
 			if name == "EXT_texture_filter_anisotropic" {
 				return s.mock_max_anisotropy > 1.0

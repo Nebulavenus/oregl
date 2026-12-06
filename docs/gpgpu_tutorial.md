@@ -1,6 +1,6 @@
 # GPGPU Compute Tutorial
 
-WebGL2 and OpenGL 3.3 Core do not have compute shaders, so `oregl` provides five first-class GPGPU primitives in [`oregl/gpgpu.odin`](../oregl/gpgpu.odin) that cover nearly every GPU simulation and data-parallel workload portably across browser and desktop.
+WebGL2 and OpenGL 3.3 Core do not have compute shaders, so `oregl` provides seven first-class GPGPU primitives in [`oregl/gpgpu.odin`](../oregl/gpgpu.odin) covering gather, scatter, reduction, prefix sum, vertex-buffer transform feedback, and non-blocking readback portably across browser and desktop.
 
 | Primitive | Use Case | GPU Mechanism |
 | --- | --- | --- |
@@ -9,6 +9,8 @@ WebGL2 and OpenGL 3.3 Core do not have compute shaders, so `oregl` provides five
 | `Reduction_Pyramid` | Global sum, min, max, average over 2D grids (incl. NPOT) | Hierarchical halving passes down to `1x1` |
 | `TF_Ping_Pong` | Particle systems, boids, vertex physics, stream transforms (AOS or SOA) | Transform Feedback with `RASTERIZER_DISCARD` |
 | `Async_Readback` | Non-blocking GPU → CPU readbacks without pipeline stalls | 2-slot `PIXEL_PACK_BUFFER` ring + `Fence_Sync` |
+| `Scatter_Pass` | Histograms, particle-to-grid (P2G) splatting, Physarum trails, cell bounds | `GL_POINTS` scatter with ROP blending (`.Overwrite`/`.Add`/`.Min`/`.Max`) |
+| `Prefix_Scan` | Parallel inclusive prefix sum, CDFs, Summed-Area Tables, stream compaction | Hillis-Steele recursive doubling ($\lceil\log_2 N\rceil$ passes) |
 
 ---
 
@@ -213,3 +215,83 @@ _ = oregl.async_readback_begin(ctx, &rb, fbo, attachment = 0)
 Per the WebGL2 spec, fence syncs never signal within the **same JS event-loop turn**. Call `async_readback_begin` on frame `N` and collect the result via `async_readback_poll` on frame `N+1` or `N+2`. Both `read_pixels` and `Async_Readback` automatically handle WebGL2's restricted format/type readback rules and repack 1/2/3-channel and half-float formats transparently.
 
 For full implementation details, see [`docs/gpgpu_readback.md`](gpgpu_readback.md).
+
+---
+
+## 6. Point Scatter & Emulated Float Atomics (`Scatter_Pass`)
+
+`Compute_Pass` only supports **gather** (reading anywhere, writing only to `gl_FragCoord`). `Scatter_Pass` in [`oregl/gpgpu.odin`](../oregl/gpgpu.odin) is its exact dual: it draws `point_count` `GL_POINTS` primitives where your vertex shader computes the destination texel `(dst_x, dst_y)`, outputs its NDC center with `gl_PointSize = 1.0`, and lets the hardware ROP blending unit serialize colliding writes atomically:
+
+- `.Overwrite` — blending disabled (collision-free scatter; also works on integer targets with a custom fragment shader).
+- `.Add` — emulates `atomicAdd` (`GL_ONE, GL_ONE`, `GL_FUNC_ADD`).
+- `.Min` / `.Max` — emulates `atomicMin` / `atomicMax` (`GL_MIN` / `GL_MAX`), with automatic format-aware clear sentinels (`±65504.0` for `RGBA16F`, `±1e30` for `RGBA32F`, `1.0`/`0.0` for UNORM).
+- To skip writing an element, output `gl_Position = vec4(2.0, 2.0, 0.0, 1.0);` so the hardware clipper discards it before rasterization.
+
+```odin
+HIST_VERT :: `#version 300 es
+precision highp float;
+uniform sampler2D u_hdr_img;
+uniform ivec2 u_img_size;
+out vec4 v_value;
+void main() {
+    ivec2 p = ivec2(gl_VertexID % u_img_size.x, gl_VertexID / u_img_size.x);
+    float lum = dot(texelFetch(u_hdr_img, p, 0).rgb, vec3(0.2126, 0.7152, 0.0722));
+    float bin = clamp(floor(lum * 255.0), 0.0, 255.0);
+    float ndc_x = ((bin + 0.5) / 256.0) * 2.0 - 1.0;
+    gl_Position = vec4(ndc_x, 0.0, 0.0, 1.0);
+    gl_PointSize = 1.0;
+    v_value = vec4(1.0, 0.0, 0.0, 1.0);
+}
+`
+
+sc, _ := oregl.scatter_pass_create(ctx, oregl.Scatter_Pass_Desc{
+    vert = HIST_VERT,
+    op   = .Add,
+})
+defer oregl.scatter_pass_destroy(ctx, &sc)
+
+// Works with either gl_VertexID texture pulling OR a VAO (e.g., vao = oregl.tf_ping_pong_read_vao(&tf)):
+_ = oregl.scatter_pass_dispatch(ctx, sc, hist_fbo, img_w * img_h, uniforms[:], clear_first = true)
+```
+
+> **Hardware note**: Blending into `.R32F`/`.RG32F`/`.RGBA32F` targets on WebGL 2 requires `ctx.limits.float_blend` (`EXT_float_blend`). Use `.RGBA16F` when `ctx.limits.float_blend == false`, and never enable `.Add`/`.Min`/`.Max` on integer FBO attachments (OpenGL/WebGL 2 forbid integer blending, and `oregl` rejects it explicitly).
+
+---
+
+## 7. Parallel Inclusive Prefix Sum (`Prefix_Scan`)
+
+`Prefix_Scan` implements a Hillis-Steele recursive-doubling inclusive scan over any 2D floating-point texture (`width × height`, including non-power-of-two and `1×1`) in $\lceil\log_2(W \times H)\rceil$ passes:
+
+```odin
+scan, _ := oregl.prefix_scan_create(ctx, w, h, format = .R32F)
+defer oregl.prefix_scan_destroy(ctx, &scan)
+
+scanned_tex, ok := oregl.prefix_scan_run(ctx, &scan, input_tex)
+// Exclusive scan at index i is simply: inclusive[i] - input[i]
+// Total sum is stored at the bottom-right texel (w - 1, h - 1) of oregl.prefix_scan_result_fbo(&scan).
+```
+
+Use `.R32F` for single-channel counts/CDFs (exact integers up to $2^{24} = 16{,}777{,}216$ at 4× less bandwidth than `.RGBA32F`).
+
+---
+
+## 8. Recipe: GPU Stream Compaction (`Prefix_Scan` + `Scatter_Pass`)
+
+Because real engines compact arbitrary layouts (multi-texture MRT particles, instance IDs, or active voxels), `oregl` composes stream compaction directly from `Prefix_Scan` + `Scatter_Pass` (`.Overwrite`) + a `1×1` `Async_Readback`:
+
+1. Write `1.0` (keep) or `0.0` (discard) to a `W × H` `.R32F` predicate texture `pred_tex`.
+2. Run `scanned_tex, _ := oregl.prefix_scan_run(ctx, &scan, pred_tex)`.
+3. Run a `Scatter_Pass` (`.Overwrite`) with `W * H` points: discard when `pred < 0.5`, otherwise splat element `idx` (or just its compacted index `float(idx)`) to `dst_idx = int(round(scanned[idx])) - 1`.
+4. Optionally kick off a non-blocking `1×1` `Async_Readback` at `(W - 1, H - 1)` of `oregl.prefix_scan_result_fbo(&scan)` to read `alive_count` on the next frame with zero stalls.
+
+---
+
+## 9. Recipe: Amortized GPU Bitonic Sort (and When to Sort on CPU)
+
+A full Batcher bitonic merge sort over $N = 2^k$ items takes $\frac{k(k+1)}{2}$ compare-and-swap passes (`55` passes for `1,024`, `78` for `4,096`, `136` for `65,536`).
+
+- **When CPU sorting wins:** If your keys are available on the CPU (e.g., translucent meshes or `< 16,384` billboard particles), sorting in Odin via `slice.sort_by_key` and streaming via `Transient_Buffer` takes `< 0.3 ms` and **1 upload**—typically much faster than 78–136 WebGL 2 FBO switches (see [`docs/render_queue.md`](render_queue.md)).
+- **When GPU bitonic sort wins:** When keys live exclusively on the GPU (e.g., GPU-simulated particles or spatial-hash cells) and you **amortize** `4–8` compare-and-swap `Compute_Pass` steps per frame across a `Ping_Pong` `RGBA32F` texture storing `vec4(key, payload_xyz)`:
+  - Maintain `(stage, step)` counters in Odin (`stage` doubles `2 .. N`, `step` halves `stage/2 .. 1`).
+  - Each step computes `partner = idx ^ u_step`, `asc = ((idx & u_stage) == 0u)`, `keep_min = ((idx & u_step) == 0u) == asc`, and outputs `(keep_min ? a.x < b.x : a.x >= b.x) ? a : b`.
+  - After a few frames of temporal coherence, particles remain nearly sorted at a fraction of a millisecond per frame.

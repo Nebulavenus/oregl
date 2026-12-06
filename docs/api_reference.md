@@ -255,6 +255,17 @@ async_readback_is_ready    :: proc(ctx: ^Context, rb: ^Async_Readback) -> bool
 async_readback_poll        :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool
 async_readback_read        :: proc(ctx: ^Context, rb: ^Async_Readback, dst: []byte) -> bool
 async_readback_destroy     :: proc(ctx: ^Context, rb: ^Async_Readback)
+
+// Scatter Pass & Parallel Prefix Scan (oregl/gpgpu.odin)
+scatter_pass_create        :: proc(ctx: ^Context, desc: Scatter_Pass_Desc) -> (Scatter_Pass, bool)
+scatter_pass_dispatch      :: proc(ctx: ^Context, pass: Scatter_Pass, dst_fbo: Framebuffer_Handle, point_count: i32, uniforms: []Uniform_Binding = nil, ubos: []UBO_Binding = nil, vao: Maybe(VAO_Handle) = nil, clear_first: bool = true, clear_color: Maybe([4]f32) = nil) -> bool
+scatter_pass_destroy       :: proc(ctx: ^Context, pass: ^Scatter_Pass)
+
+prefix_scan_create         :: proc(ctx: ^Context, width, height: i32, format: Texture_Format = .RGBA32F) -> (Prefix_Scan, bool)
+prefix_scan_run            :: proc(ctx: ^Context, scan: ^Prefix_Scan, input_tex: Texture_Handle) -> (Texture_Handle, bool)
+prefix_scan_result_fbo     :: proc(scan: ^Prefix_Scan) -> Framebuffer_Handle
+prefix_scan_result_texture :: proc(ctx: ^Context, scan: ^Prefix_Scan) -> Texture_Handle
+prefix_scan_destroy        :: proc(ctx: ^Context, scan: ^Prefix_Scan)
 ```
 
 ---
@@ -309,8 +320,10 @@ Limits :: struct {
     max_viewport_dims:                                        [2]i32,
     max_varying_vectors:                                      i32,
     max_anisotropy:                                           f32,
-    color_buffer_float, texture_float_linear:                 bool,
-    timer_query, is_webgl2:                                   bool,
+    color_buffer_float, color_buffer_half_float:              bool,
+    float_blend, texture_float_linear:                        bool,
+    compressed_texture_s3tc, compressed_texture_etc:          bool,
+    compressed_texture_astc, timer_query, is_webgl2:          bool,
     vendor, renderer, version, glsl_version:                  string,
 }
 

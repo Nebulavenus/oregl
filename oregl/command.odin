@@ -1595,6 +1595,9 @@ draw :: proc(ctx: ^Context, handle: Command_Handle, args: ^Draw_Args = nil) -> b
 	if !sync_pipeline_state(ctx, desired) {
 		return false
 	}
+	if !validate_draw_framebuffer_blend(ctx, desired) {
+		return false
+	}
 	ctx.state_dirty = true
 
 	prog := &ctx.programs[prog_idx]
@@ -1706,6 +1709,9 @@ draw_scoped :: proc(ctx: ^Context, args: ^Draw_Args = nil) -> bool {
 		desired = apply_state_overrides(ctx, desired, args.state)
 	}
 	if !sync_pipeline_state(ctx, desired) {
+		return false
+	}
+	if !validate_draw_framebuffer_blend(ctx, desired) {
 		return false
 	}
 	ctx.state_dirty = true
@@ -1935,9 +1941,10 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 		item := &items[i]
 
 		has_state := !state_overrides_empty(item.state)
+		active_item_state := base_state
 		if has_state {
-			item_state := apply_state_overrides(ctx, base_state, item.state)
-			if !sync_pipeline_state(ctx, item_state) {
+			active_item_state = apply_state_overrides(ctx, base_state, item.state)
+			if !sync_pipeline_state(ctx, active_item_state) {
 				return false
 			}
 			prev_had_state_override = true
@@ -1946,6 +1953,9 @@ draw_batch :: proc(ctx: ^Context, handle: Command_Handle, items: []Draw_Args) ->
 				return false
 			}
 			prev_had_state_override = false
+		}
+		if !validate_draw_framebuffer_blend(ctx, active_item_state) {
+			return false
 		}
 
 		if item.state.framebuffer != nil {

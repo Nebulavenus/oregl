@@ -97,6 +97,28 @@ is_float32_color_format :: proc(fmt: Texture_Format) -> bool {
 }
 
 @(private="package")
+validate_compressed_format_supported :: proc(ctx: ^Context, fmt: Texture_Format) -> bool {
+	#partial switch fmt {
+	case .BC1_RGB, .BC1_RGBA, .BC3_RGBA:
+		if !ctx.limits.compressed_texture_s3tc {
+			report_misuse(ctx, .Resource, "S3TC/BC1/BC3 compressed texture format is not supported on this context")
+			return false
+		}
+	case .ETC2_RGB8, .ETC2_RGBA8:
+		if !ctx.limits.compressed_texture_etc {
+			report_misuse(ctx, .Resource, "ETC2 compressed texture format is not supported on this context")
+			return false
+		}
+	case .ASTC_4x4:
+		if !ctx.limits.compressed_texture_astc {
+			report_misuse(ctx, .Resource, "ASTC compressed texture format is not supported on this context")
+			return false
+		}
+	}
+	return true
+}
+
+@(private="package")
 calc_mip_levels :: proc(w, h, d: i32) -> i32 {
 	m := max(w, max(h, d))
 	if m <= 1 {
@@ -225,6 +247,9 @@ validate_texture_desc_params :: proc(
 	}
 
 	info := texture_format_info(desc.format)
+	if info.is_compressed && !validate_compressed_format_supported(ctx, desc.format) {
+		return false
+	}
 	if desc.mipmap && (info.is_integer || info.is_depth || info.is_stencil || info.is_compressed) {
 		report_misuse(ctx, .Resource, "cannot generate mipmaps for integer, depth, stencil, or compressed texture")
 		return false

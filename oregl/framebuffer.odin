@@ -90,9 +90,16 @@ validate_renderbuffer_params :: proc(ctx: ^Context, fmt: Texture_Format, w, h, s
 		report_misuse(ctx, .Framebuffer, "compressed formats cannot be used for renderbuffers")
 		return false
 	}
-	if info.is_float && !info.is_depth && !ctx.limits.color_buffer_float {
-		report_misuse(ctx, .Framebuffer, "floating-point color renderbuffer requires color_buffer_float support")
-		return false
+	if info.is_float && !info.is_depth {
+		if fmt == .RGBA16F {
+			if !ctx.limits.color_buffer_half_float && !ctx.limits.color_buffer_float {
+				report_misuse(ctx, .Framebuffer, "RGBA16F renderbuffer requires color_buffer_half_float or color_buffer_float support")
+				return false
+			}
+		} else if !ctx.limits.color_buffer_float {
+			report_misuse(ctx, .Framebuffer, "floating-point color renderbuffer requires color_buffer_float support")
+			return false
+		}
 	}
 	return true
 }
@@ -104,9 +111,16 @@ validate_color_renderable :: proc(ctx: ^Context, fmt: Texture_Format) -> bool {
 		report_misuse(ctx, .Framebuffer, "compressed, depth, or stencil format cannot be used as a color attachment")
 		return false
 	}
-	if info.is_float && !ctx.limits.color_buffer_float {
-		report_misuse(ctx, .Framebuffer, "floating-point color attachment requires color_buffer_float support")
-		return false
+	if info.is_float {
+		if fmt == .RGBA16F {
+			if !ctx.limits.color_buffer_half_float && !ctx.limits.color_buffer_float {
+				report_misuse(ctx, .Framebuffer, "RGBA16F color attachment requires color_buffer_half_float or color_buffer_float support")
+				return false
+			}
+		} else if !ctx.limits.color_buffer_float {
+			report_misuse(ctx, .Framebuffer, "floating-point color attachment requires color_buffer_float support")
+			return false
+		}
 	}
 	return true
 }
