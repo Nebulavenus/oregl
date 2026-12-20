@@ -7,7 +7,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-@(private="file")
+@(private="package")
 discover_shader_dirs_rec :: proc(dir: string, out: ^[dynamic]string, allocator: runtime.Allocator) {
 	infos, err := os.read_all_directory_by_path(dir, allocator)
 	if err != nil {
@@ -21,6 +21,9 @@ discover_shader_dirs_rec :: proc(dir: string, out: ^[dynamic]string, allocator: 
 
 	for fi in infos {
 		if fi.type != .Directory {
+			continue
+		}
+		if strings.has_prefix(fi.name, ".") || fi.name == "build" || fi.name == "ref" || fi.name == "node_modules" {
 			continue
 		}
 		if fi.name == "shaders" {
@@ -103,7 +106,7 @@ process_shader_dir :: proc(
 
 	if check_only {
 		if !existing_matches {
-			fmt.eprintfln("shdc check failed: %s is out of date (run .\\build.ps1 shaders)", mod.out_path)
+			fmt.eprintfln("shdc check failed: %s is out of date (re-run oregl_shdc)", mod.out_path)
 			return false
 		}
 		fmt.printfln("shdc check ok: %s (%d shaders, %d structs/UBOs, %d programs)",
@@ -126,6 +129,21 @@ process_shader_dir :: proc(
 	return true
 }
 
+@(private="file")
+print_usage :: proc() {
+	fmt.println("usage: oregl_shdc [-all | -root <dir> | -dir <shaders_dir>] [-out <file.odin>] [-pkg <pkg>] [-oregl <import>] [-check] [-help]")
+	fmt.println("")
+	fmt.println("options:")
+	fmt.println("  -all            Scan for */shaders/shaders.json (examples/ if present, else '.')")
+	fmt.println("  -root <dir>     Root directory to scan recursively for shaders/shaders.json")
+	fmt.println("  -dir <dir>      Process a specific shader directory (repeatable)")
+	fmt.println("  -out <file>     Override output Odin file path")
+	fmt.println("  -pkg <name>     Override generated Odin package name")
+	fmt.println("  -oregl <import> Override oregl import path (e.g. shared:oregl/oregl)")
+	fmt.println("  -check          Verify generated files are up to date without writing")
+	fmt.println("  -help, -h       Print this help message and exit")
+}
+
 main :: proc() {
 	alloc := context.allocator
 	args := os.args[1:]
@@ -138,6 +156,7 @@ main :: proc() {
 		delete(dirs)
 	}
 
+	root_dir := ""
 	pkg_override := ""
 	out_override := ""
 	oregl_override := ""
@@ -147,12 +166,18 @@ main :: proc() {
 	i := 0
 	for i < len(args) {
 		a := args[i]
-		if a == "-all" || a == "--all" {
+		if a == "-help" || a == "--help" || a == "-h" {
+			print_usage()
+			return
+		} else if a == "-all" || a == "--all" {
 			scan_all = true
 			i += 1
 		} else if a == "-check" || a == "--check" {
 			check_only = true
 			i += 1
+		} else if (a == "-root" || a == "--root") && i + 1 < len(args) {
+			root_dir = args[i + 1]
+			i += 2
 		} else if (a == "-dir" || a == "--dir") && i + 1 < len(args) {
 			append(&dirs, strings.clone(args[i + 1], alloc))
 			i += 2
@@ -166,14 +191,19 @@ main :: proc() {
 			oregl_override = args[i + 1]
 			i += 2
 		} else {
-			fmt.eprintfln("usage: oregl_shdc [-all | -dir <shaders_dir>] [-out <file.odin>] [-pkg <pkg>] [-oregl <import>] [-check]")
+			fmt.eprintfln("unknown or incomplete argument: %s", a)
+			print_usage()
 			os.exit(1)
 		}
 	}
 
 	if scan_all || len(dirs) == 0 {
-		if os.exists("examples") {
+		if len(root_dir) > 0 {
+			discover_shader_dirs_rec(root_dir, &dirs, alloc)
+		} else if os.exists("examples") {
 			discover_shader_dirs_rec("examples", &dirs, alloc)
+		} else {
+			discover_shader_dirs_rec(".", &dirs, alloc)
 		}
 	}
 

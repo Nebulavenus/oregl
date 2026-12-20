@@ -34,7 +34,10 @@ oregl/
 ├── examples/
 │   ├── demo_shared/           # Cross-platform GPGPU + instanced rendering demo logic
 │   ├── wasm/                  # #+build js — WebGL2 entry point + index.html harness
-│   ├── native/                # #+build !js — Windows SDL3 + OpenGL 3.3 Core runner
+│   ├── native/                # #+build !js — Desktop SDL3 + OpenGL 3.3 Core runner
+│   ├── minimal/               # Minimal copy-paste starter renderer (rotating triangle)
+│   ├── minimal_native/        # #+build !js — SDL3 + OpenGL 3.3 Core runner for minimal starter
+│   ├── minimal_wasm/          # #+build js — WebGL2 runner + index.html for minimal starter
 │   ├── render3d_rt/           # Cross-platform Hybrid G-Buffer + RT + XPBD showcase
 │   ├── render3d_rt_wasm/      # #+build js — WebGL2 runner + Inspector UI for Render3D RT
 │   ├── render3d_rt_native/    # #+build !js — Native SDL3 + OpenGL runner for Render3D RT
@@ -62,7 +65,8 @@ oregl/
 │   └── browser_compatibility.md # Tested browser matrix & browser-specific WebGL2 quirks/mitigations
 ├── scripts/
 │   └── validate_shaders.ps1   # Vulkan SDK glslangValidator ES 3.00 + GL 330 + stage-link validator
-├── build.ps1                  # Portable library-ready build script (help, check-lib, check, test, smoke, examples, shaders, shdc, wasm, native, serve, release, clean)
+├── build.ps1                  # Cross-platform PowerShell build script (Windows, Linux, macOS)
+├── LICENSE                    # MIT License (including regl inspiration notice)
 ├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document
 ├── AGENTS.md                  # Agent instructions and conventions

@@ -4,7 +4,37 @@ This tutorial walks through structuring a cross-platform `oregl` app that compil
 
 ---
 
-## 1. Recommended Project Layout
+## 1. Integrating `oregl` into Your Project
+
+`oregl` is **versionless** and targets **latest Odin**. It has zero windowing-library dependency — on `!js` it only imports `vendor:OpenGL`, and on `js_wasm32` it only imports `vendor:wasm/WebGL`.
+
+Choose whichever layout fits your project:
+
+- **Odin `shared:` collection (simplest):**
+  ```bash
+  git clone <repo-url> "$(odin root)/shared/oregl"
+  ```
+  ```odin
+  import oregl "shared:oregl/oregl"
+  ```
+- **Custom `-collection` flag:**
+  ```bash
+  odin build my_app -collection:oregl=path/to/oregl
+  ```
+  ```odin
+  import oregl "oregl:oregl"
+  ```
+- **Git submodule / vendoring:**
+  ```bash
+  git submodule add <repo-url> vendor/oregl
+  ```
+  ```odin
+  import oregl "vendor/oregl/oregl"
+  ```
+
+For a runnable copy-paste starter, see [`examples/minimal`](../examples/minimal) (`app.odin`), [`examples/minimal_native`](../examples/minimal_native), and [`examples/minimal_wasm`](../examples/minimal_wasm).
+
+### Recommended App Layout
 
 Keep all rendering logic in a target-agnostic package, with thin platform entrypoints:
 
@@ -12,9 +42,9 @@ Keep all rendering logic in a target-agnostic package, with thin platform entryp
 my_app/
 ├── app/                # Platform-agnostic rendering using `oregl`
 │   └── app.odin
-├── native/             # #+build !js — SDL3 window + OpenGL 3.3 Core loader
+├── native/             # #+build !js — SDL3 / GLFW window + OpenGL 3.3 Core loader
 │   └── main.odin
-└── wasm/               # #+build js  — WebGL2 canvas init + exported step()
+└── wasm/               # #+build js  — WebGL2 canvas init + exported frame_step()
     ├── main.odin
     └── index.html
 ```
@@ -22,6 +52,8 @@ my_app/
 ---
 
 ## 2. Bootstrapping Each Target
+
+`Init_Options.backend` defaults to `.Auto` — it resolves automatically to `.WebGL2` on `js_wasm32` and `.OpenGL` on desktop targets.
 
 ### Desktop Native (`vendor:sdl3` + `vendor:OpenGL`)
 
@@ -68,7 +100,6 @@ main :: proc() {
     sdl.GetWindowSizeInPixels(win, &w, &h)
 
     ctx, ok := oregl.init(oregl.Init_Options{
-        backend = .OpenGL,
         width   = w,
         height  = h,
         profile = true,
@@ -107,9 +138,28 @@ main :: proc() {
 }
 ```
 
+### Alternative Desktop Native Loader (`vendor:glfw` + `vendor:OpenGL`)
+
+Because `oregl` only expects a current OpenGL 3.3 Core context loaded with `vendor:OpenGL`, GLFW (or any other window library) works identically:
+
+```odin
+import gl "vendor:OpenGL"
+import "vendor:glfw"
+import oregl "shared:oregl/oregl"
+
+glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, 3)
+glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, 3)
+glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+win := glfw.CreateWindow(960, 640, "oregl app", nil, nil)
+glfw.MakeContextCurrent(win)
+gl.load_up_to(3, 3, glfw.gl_set_proc_address)
+w, h := glfw.GetFramebufferSize(win)
+ctx, ok := oregl.init(oregl.Init_Options{width = w, height = h})
+```
+
 ### WebAssembly (`js_wasm32` + WebGL2)
 
-On WebGL2, pass the HTML `<canvas id="...">` to `oregl.init` and export a `step` function driven by `requestAnimationFrame`:
+On WebGL2, pass the HTML `<canvas id="...">` to `oregl.init` and export a `frame_step` function driven by `requestAnimationFrame`:
 
 ```odin
 #+build js
@@ -126,7 +176,6 @@ g_ready: bool
 
 main :: proc() {
     ctx, ok := oregl.init(oregl.Init_Options{
-        backend   = .WebGL2,
         canvas_id = "oregl-canvas",
         antialias = true,
         depth     = true,
@@ -244,10 +293,12 @@ odin build native -out:build/app.exe -o:speed    # Optimized release build (Vali
 odin build wasm -target:js_wasm32 -out:build/web/app.wasm -o:speed
 
 # Stage index.html and odin.js into build/web/:
-# - Copy `$(odin root)/core/sys/wasm/js/odin.js` directly (requires Odin with PR #8734+ for WebGL2 PBO/sync/query support).
+# - Copy `$(odin root)/core/sys/wasm/js/odin.js` directly (latest Odin includes WebGL2 PBO/sync/query support).
 
-# 3. Serve over HTTP (browsers block WebAssembly streaming over file://):
-python -m http.server 8080 --directory build/web
+# 3. Serve over HTTP (browsers block WebAssembly streaming over file://).
+#    In this repo, use `.\build.ps1 serve -Demo minimal` (or `pwsh ./build.ps1 serve -Demo minimal`
+#    on Linux/macOS), which sends `Cache-Control: no-store` so switching demos never serves stale HTML.
+#    For your own server, ensure `.wasm` maps to `application/wasm` and disable caching during dev.
 # Then open http://localhost:8080
 ```
 

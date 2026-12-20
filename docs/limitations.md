@@ -8,6 +8,8 @@ For a dedicated reference of **hard platform, browser spec, OpenGL 3.3 Core, and
 
 ## 1. Upstream Odin SDK (`js_wasm32` / `odin.js` / `vendor:wasm/WebGL`)
 
+`oregl` targets **latest Odin**, which ships all merged WebGL2 PBO, sync, query, and compressed-3D fixes directly in upstream `odin.js` and `vendor:wasm/WebGL`.
+
 | Issue | Status | Details |
 |---|---|---|
 | Missing PBO support in `odin.js` (`BindBuffer(PIXEL_PACK_BUFFER)`, `ReadnPixels`, `Tex*Image{2,3}D`, `CompressedTex*Image{2,3}D`) | **Fixed (Merged in Odin PR #8734)** | Merged upstream in Odin commit `5245bfa56`. `oregl` now stages upstream `$(odin root)/core/sys/wasm/js/odin.js` directly. |

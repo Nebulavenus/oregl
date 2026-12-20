@@ -389,3 +389,79 @@ void main() { o = vec4(1.0); }
 	testing.expect(t, strings.contains(unk_err, "MissingStruct"))
 	delete(unk_err, alloc)
 }
+
+@(test)
+test_shdc_discovery_and_external_import :: proc(t: ^testing.T) {
+	alloc := context.allocator
+	tdir, td_err := os.temp_dir(alloc)
+	testing.expect(t, td_err == nil)
+	defer delete(tdir, alloc)
+
+	root := fmt.aprintf("%s/oregl_shdc_disc_%d", tdir, time.now()._nsec, allocator = alloc)
+	defer delete(root, alloc)
+	testing.expect(t, os.make_directory(root) == nil)
+	defer os.remove(root)
+
+	sub_dirs := [4]string{"src", ".git", "build", "ref"}
+	created_parents := make([dynamic]string, alloc)
+	created_sdirs := make([dynamic]string, alloc)
+	created_files := make([dynamic]string, alloc)
+	defer {
+		for f in created_files {
+			os.remove(f)
+			delete(f, alloc)
+		}
+		delete(created_files)
+		for d in created_sdirs {
+			os.remove(d)
+			delete(d, alloc)
+		}
+		delete(created_sdirs)
+		for d in created_parents {
+			os.remove(d)
+			delete(d, alloc)
+		}
+		delete(created_parents)
+	}
+
+	for sub in sub_dirs {
+		parent, _ := filepath.join({root, sub}, alloc)
+		sdir, _ := filepath.join({parent, "shaders"}, alloc)
+		manifest, _ := filepath.join({sdir, "shaders.json"}, alloc)
+		testing.expect(t, os.make_directory(parent) == nil)
+		append(&created_parents, parent)
+		testing.expect(t, os.make_directory(sdir) == nil)
+		append(&created_sdirs, sdir)
+		manifest_body := sub == "src" ? `{"links":[{"name":"simple","vert":"@fullscreen","frag":"simple.frag"}]}` : "{}"
+		testing.expect(t, os.write_entire_file_from_string(manifest, manifest_body) == nil)
+		append(&created_files, manifest)
+	}
+
+	src_frag, _ := filepath.join({root, "src", "shaders", "simple.frag"}, alloc)
+	testing.expect(t, os.write_entire_file_from_string(src_frag, "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main(){ o = vec4(1.0); }\n") == nil)
+	append(&created_files, src_frag)
+
+	found := make([dynamic]string, alloc)
+	defer {
+		for d in found {
+			delete(d, alloc)
+		}
+		delete(found)
+	}
+	discover_shader_dirs_rec(root, &found, alloc)
+	testing.expect_value(t, len(found), 1)
+	if len(found) == 1 {
+		testing.expect(t, strings.has_suffix(found[0], "/src/shaders"))
+		mod, err_msg, ok := load_shader_module(found[0], "ext_pkg", "", "shared:oregl/oregl", alloc)
+		testing.expect(t, ok, err_msg)
+		if !ok {
+			delete(err_msg, alloc)
+			return
+		}
+		defer shader_module_destroy(&mod, alloc)
+		code := generate_odin_code(&mod, alloc)
+		defer delete(code, alloc)
+		testing.expect(t, strings.contains(code, "package ext_pkg"))
+		testing.expect(t, strings.contains(code, `import oregl "shared:oregl/oregl"`))
+	}
+}

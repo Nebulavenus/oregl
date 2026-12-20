@@ -247,7 +247,7 @@ shader_source_map_intern :: proc(m: ^Shader_Source_Map, name: string, source: st
 	return len(m.files) - 1
 }
 
-@(private="package")
+@(private="file")
 shader_source_line :: proc(src: string, line_no: int) -> (string, bool) {
 	if line_no < 1 {
 		return "", false
@@ -263,12 +263,12 @@ shader_source_line :: proc(src: string, line_no: int) -> (string, bool) {
 	return "", false
 }
 
-@(private="package")
+@(private="file")
 is_ascii_digit :: proc(c: byte) -> bool {
 	return c >= '0' && c <= '9'
 }
 
-@(private="package")
+@(private="file")
 parse_uint_at :: proc(s: string, start: int) -> (val: int, end: int, ok: bool) {
 	i := start
 	if i >= len(s) || !is_ascii_digit(s[i]) {
@@ -282,7 +282,7 @@ parse_uint_at :: proc(s: string, start: int) -> (val: int, end: int, ok: bool) {
 	return v, i, true
 }
 
-@(private="package")
+@(private="file")
 parse_shader_log_location :: proc(line: string) -> (file_id: int, line_no: int, loc_start: int, loc_end: int, ok: bool) {
 	prefix_end := 0
 	if strings.has_prefix(line, "ERROR:") {
@@ -374,7 +374,7 @@ format_shader_error_log :: proc(
 	return strings.to_string(b)
 }
 
-@(private="package")
+@(private="file")
 update_block_comment_state :: proc(line: string, in_comment: ^bool) {
 	i := 0
 	for i < len(line) {

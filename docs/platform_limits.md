@@ -53,7 +53,7 @@ These constraints are mandated by the Khronos WebGL 2.0 specification and browse
 
 ---
 
-## 2. Desktop OpenGL 3.3 Core Limits (Windows Native)
+## 2. Desktop OpenGL 3.3 Core Limits (Desktop Native: Windows / Linux / macOS)
 
 ### 2.1 Optional GL 4.2 / 4.3 Entry Points (`glTexStorage*`, `glInvalidateFramebuffer`)
 - **Spec Limit:** `glTexStorage2D`/`glTexStorage3D` (OpenGL 4.2 / `ARB_texture_storage`) and `glInvalidateFramebuffer` (OpenGL 4.3 / `ARB_invalidate_subdata`) are not mandatory in strict OpenGL 3.3 Core.

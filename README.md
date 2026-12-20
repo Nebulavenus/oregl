@@ -18,16 +18,54 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 
 ---
 
+## Using `oregl` in Your Project
+
+`oregl` is **versionless** (track the latest commit) and targets **latest Odin**. It has **zero windowing-library dependency** — on `!js` it only depends on `vendor:OpenGL` (works with SDL3, SDL2, GLFW, Sokol, or any GL 3.3 Core loader), and on `js_wasm32` it only depends on `vendor:wasm/WebGL`.
+
+### Option 1: Clone into Odin's `shared:` collection (Simplest)
+
+```bash
+git clone <repo-url> "$(odin root)/shared/oregl"
+```
+
+```odin
+import oregl "shared:oregl/oregl"
+```
+
+### Option 2: `-collection` flag
+
+```bash
+odin build my_app -collection:oregl=path/to/oregl
+```
+
+```odin
+import oregl "oregl:oregl"
+```
+
+*(Or point `-collection:oregl=path/to/oregl/oregl` directly if preferred.)*
+
+### Option 3: Git submodule / vendoring
+
+```bash
+git submodule add <repo-url> vendor/oregl
+```
+
+```odin
+import oregl "vendor/oregl/oregl"
+```
+
+---
+
 ## Quick Start
 
 ### Prerequisites
-- [Odin](https://odin-lang.org/) compiler on `PATH`.
-- Windows PowerShell (for `.\build.ps1`; SDL3 is shipped with Odin's `vendor:sdl3` and copied automatically).
+- **Latest [Odin](https://odin-lang.org/)** compiler on `PATH`.
+- PowerShell (`.\build.ps1` on Windows, or `pwsh ./build.ps1` with PowerShell 7 on Linux/macOS). SDL3 is shipped with Odin's `vendor:sdl3` and staged into `build/` automatically on Windows.
 
 ### Build, Test, and Run Demos
 
 ```powershell
-# Show all actions, flags, and demos
+# Show all actions, flags, and demos (use `pwsh ./build.ps1 ...` on Linux/macOS)
 .\build.ps1 help
 
 # Library-only check (oregl native + js_wasm32, tools/shdc, tests)
@@ -41,10 +79,15 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 # Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
 .\build.ps1 test
 
-# Smoke-test all 4 native examples (--smoke-test + leak check) and build all native + WASM examples
+# Smoke-test all 5 native examples (--smoke-test + leak check) and build all native + WASM examples
 .\build.ps1 smoke
 .\build.ps1 examples
 .\build.ps1 examples -Release
+
+# Minimal starter template (rotating triangle, shared + native + wasm)
+.\build.ps1 run-native -Demo minimal
+.\build.ps1 run-native -Demo minimal --smoke-test
+.\build.ps1 run-wasm -Demo minimal -Port 8080
 
 # Full-Library Interactive Showcase (11 scenes, native SDL3/GL & WebGL2 + lil-gui)
 .\build.ps1 run-native -Demo showcase
@@ -160,6 +203,8 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 
 ## Included Showcases
 
+0. **Minimal Starter Template** ([`examples/minimal`](examples/minimal), [`examples/minimal_native`](examples/minimal_native), [`examples/minimal_wasm`](examples/minimal_wasm)):
+   - Clean copy-paste starting point: shared rotating-triangle renderer using `Backend_Kind.Auto`, `attributes_from_struct`, `buffer_create_slice`, and `draw_u`, with thin SDL3 native (`--smoke-test`) and WebGL2 WASM entrypoints.
 1. **Full-Library Interactive Showcase** ([`examples/showcase`](examples/showcase), [`examples/showcase_native`](examples/showcase_native), [`examples/showcase_wasm`](examples/showcase_wasm)):
    - 11 interactive scenes on both Native SDL3 + OpenGL 3.3 Core (`.\build.ps1 run-native -Demo showcase`) and WebGL2 with offline-bundled `lil-gui`, live telemetry, capability inspection, and embedded technique guides (`.\build.ps1 run-wasm -Demo showcase`).
    - Covers Instanced PBR (`matrix_cols`, scopes, transparent sorting, live `command_reload_shader`), MRT Deferred + Post-Process (`pass_begin`, `transient_alloc_ubo`), PCF Shadow Maps + Samplers + `Tex_2D_Array`, Dynamic `Framebuffer_Cube` + Stencil Portals + `query_is_pending` Occlusion Queries, Programmable Vertex Pulling + Wide Lines + `R32UI` Visibility Buffer (`Pass_Desc.clear_color_u32`), 2D `Ping_Pong` + `reduction_run_gpu` + `Async_Readback`, 3D `Ping_Pong_3D` Raymarching, `TF_Ping_Pong` (`.Separate` SOA) Particles, `Scatter_Pass` Physarum + 64-Bin GPU Histogram, `Prefix_Scan` GPU Stream Compaction, and MSAA `resolve_fbo` + `texture_copy_from_framebuffer` + `Pixel_Unpack` PBO Streaming + 2-layer compressed `.Tex_2D_Array` partial-offset CPU/PBO `CompressedTexSubImage3D` verification + live `WEBGL_lose_context` recovery.
@@ -200,3 +245,9 @@ Browse the full **[Documentation Hub](docs/README.md)**, or jump straight to a g
 - **[Hard Platform & Spec Limits](docs/platform_limits.md)** — Non-eliminable WebGL2, OpenGL 3.3 Core, and browser constraints.
 - **[Browser & Backend Compatibility](docs/browser_compatibility.md)** — Tested browser/ANGLE matrix, browser-specific WebGL2 quirks (e.g., Chromium PBO shadow-copy warning, Firefox timer gating), and cross-browser verification checklist.
 - **[Changelog](CHANGELOG.md)** — Notable additions and fixes.
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE). The declarative resource and command design was inspired by [regl](https://github.com/regl-project/regl) (original MIT notice included in [LICENSE](LICENSE)).

@@ -3,7 +3,7 @@ param (
     [ValidateSet("help", "check", "check-lib", "test", "smoke", "shaders", "shdc", "build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "examples", "release", "debug", "clean")]
     [string]$Action = "help",
 
-    [ValidateSet("default", "showcase", "render3d_rt", "render2d")]
+    [ValidateSet("default", "minimal", "showcase", "render3d_rt", "render2d")]
     [string]$Demo = "default",
 
     [int]$Port = 8080,
@@ -19,6 +19,8 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = $PSScriptRoot
 $BuildDir = "build"
 $isWin = $IsWindows -or ($env:OS -eq "Windows_NT")
+$isMac = [bool]$IsMacOS
+$isLinux = [bool]$IsLinux
 $exeExt = if ($isWin) { ".exe" } else { "" }
 
 $Demos = [ordered]@{
@@ -28,8 +30,18 @@ $Demos = [ordered]@{
         NativePkg   = "examples/native"
         WasmPkg     = "examples/wasm"
         WebDir      = "$BuildDir/web"
-        OutExe      = "$BuildDir/oregl_demo$exeExt"
+        OutExe      = "./$BuildDir/oregl_demo$exeExt"
         OutWasm     = "$BuildDir/web/oregl_demo.wasm"
+        ExtraAssets = @()
+    }
+    minimal = @{
+        Description = "Minimal rotating-triangle starter template (shared + native + wasm)"
+        SharedPkg   = "examples/minimal"
+        NativePkg   = "examples/minimal_native"
+        WasmPkg     = "examples/minimal_wasm"
+        WebDir      = "$BuildDir/web_minimal"
+        OutExe      = "./$BuildDir/oregl_minimal$exeExt"
+        OutWasm     = "$BuildDir/web_minimal/oregl_minimal.wasm"
         ExtraAssets = @()
     }
     showcase = @{
@@ -38,7 +50,7 @@ $Demos = [ordered]@{
         NativePkg   = "examples/showcase_native"
         WasmPkg     = "examples/showcase_wasm"
         WebDir      = "$BuildDir/web_showcase"
-        OutExe      = "$BuildDir/oregl_showcase$exeExt"
+        OutExe      = "./$BuildDir/oregl_showcase$exeExt"
         OutWasm     = "$BuildDir/web_showcase/oregl_showcase.wasm"
         ExtraAssets = @("examples/showcase_wasm/lil-gui.umd.min.js")
     }
@@ -48,7 +60,7 @@ $Demos = [ordered]@{
         NativePkg   = "examples/render3d_rt_native"
         WasmPkg     = "examples/render3d_rt_wasm"
         WebDir      = "$BuildDir/web_render3d_rt"
-        OutExe      = "$BuildDir/oregl_render3d_rt$exeExt"
+        OutExe      = "./$BuildDir/oregl_render3d_rt$exeExt"
         OutWasm     = "$BuildDir/web_render3d_rt/oregl_render3d_rt.wasm"
         ExtraAssets = @()
     }
@@ -58,7 +70,7 @@ $Demos = [ordered]@{
         NativePkg   = "examples/render2d_native"
         WasmPkg     = "examples/render2d_wasm"
         WebDir      = "$BuildDir/web_render2d"
-        OutExe      = "$BuildDir/oregl_render2d$exeExt"
+        OutExe      = "./$BuildDir/oregl_render2d$exeExt"
         OutWasm     = "$BuildDir/web_render2d/oregl_render2d.wasm"
         ExtraAssets = @()
     }
@@ -99,7 +111,8 @@ function Show-Help {
     Write-Host "oregl build script" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Usage:"
-    Write-Host "  .\build.ps1 <action> [-Demo <name>] [-Port <port>] [-Release] [extra odin/exe args]"
+    Write-Host "  Windows:       .\build.ps1 <action> [-Demo <name>] [-Port <port>] [-Release] [extra odin/exe args]"
+    Write-Host "  Linux / macOS: pwsh ./build.ps1 <action> [-Demo <name>] [-Port <port>] [-Release] [extra odin/exe args]"
     Write-Host ""
     Write-Host "Library Actions:" -ForegroundColor Yellow
     Write-Host "  check-lib    Typecheck oregl (native + js_wasm32), tools/shdc, and tests"
@@ -140,9 +153,10 @@ function Ensure-BuildDir {
                 Copy-Item $sdlDll $dstDll -Force
             }
         }
-        $pathParts = $env:PATH -split ";"
+        $pathSep = [System.IO.Path]::PathSeparator
+        $pathParts = $env:PATH -split [regex]::Escape($pathSep)
         if ($pathParts -notcontains $absBuild) {
-            $env:PATH = "$absBuild;$env:PATH"
+            $env:PATH = "$absBuild$pathSep$env:PATH"
         }
     }
 }
@@ -209,13 +223,21 @@ function Invoke-WasmBuild {
 }
 
 function Find-Python {
-    foreach ($cmdName in @("python", "python3", "py")) {
+    $candidates = if ($isWin) { @("python", "py", "python3") } else { @("python3", "python") }
+    foreach ($cmdName in $candidates) {
         $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
-        if ($cmd) {
-            if ($cmdName -eq "py") {
-                return @{ Exe = $cmd.Source; Prefix = @("-3") }
+        if (-not $cmd) { continue }
+        $prefix = if ($cmdName -eq "py") { @("-3") } else { @() }
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $verArgs = $prefix + @("--version")
+            & $cmd.Source @verArgs 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                return @{ Exe = $cmd.Source; Prefix = $prefix }
             }
-            return @{ Exe = $cmd.Source; Prefix = @() }
+        } catch {} finally {
+            $ErrorActionPreference = $prevPref
         }
     }
     return $null
@@ -243,6 +265,11 @@ function Assert-PortFree {
                 $proc = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
                 $procName = if ($proc) { $proc.ProcessName } else { "unknown" }
                 $ownerInfo = " (held by PID $($conn.OwningProcess) / $procName)"
+            }
+        } elseif (($isMac -or $isLinux) -and (Get-Command lsof -ErrorAction SilentlyContinue)) {
+            $lsofOut = & lsof -nP -iTCP:$TargetPort -sTCP:LISTEN -t 2>$null | Select-Object -First 1
+            if ($lsofOut) {
+                $ownerInfo = " (held by PID $lsofOut)"
             }
         }
         throw "Port $TargetPort is already in use$ownerInfo. Stop the existing server or pass -Port <other>."
@@ -294,7 +321,7 @@ function Invoke-Shdc {
         return
     }
     Ensure-BuildDir
-    $shdcExe = "$BuildDir/oregl_shdc$exeExt"
+    $shdcExe = "./$BuildDir/oregl_shdc$exeExt"
     $needsBuild = -not (Test-Path $shdcExe)
     if (-not $needsBuild) {
         $exeTime = (Get-Item $shdcExe).LastWriteTimeUtc

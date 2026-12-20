@@ -9,8 +9,10 @@ function Find-GlslangValidator {
     $cmd = Get-Command glslangValidator -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     if ($env:VULKAN_SDK) {
-        $candidate = Join-Path $env:VULKAN_SDK "Bin\glslangValidator.exe"
-        if (Test-Path $candidate) { return $candidate }
+        foreach ($rel in @("Bin/glslangValidator.exe", "bin/glslangValidator")) {
+            $candidate = Join-Path $env:VULKAN_SDK $rel
+            if (Test-Path $candidate) { return $candidate }
+        }
     }
     return $null
 }
@@ -167,7 +169,7 @@ function Invoke-Glslang {
 }
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-$tempDir = Join-Path $env:TEMP ("oregl_shader_val_" + [guid]::NewGuid().ToString("N"))
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("oregl_shader_val_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 
 $shaderCount = 0
@@ -195,7 +197,7 @@ try {
             $esRes = Invoke-Glslang @("-I$absDir", "-l", $f.FullName)
             if ($esRes.ExitCode -ne 0) {
                 $failures += [pscustomobject]@{
-                    Target = "$relDir\$($f.Name) [ES 3.00]"
+                    Target = "$relDir/$($f.Name) [ES 3.00]"
                     Output = $esRes.Output.Trim()
                 }
             }
@@ -208,13 +210,13 @@ try {
                 $glRes = Invoke-Glslang @($gl330Path)
                 if ($glRes.ExitCode -ne 0) {
                     $failures += [pscustomobject]@{
-                        Target = "$relDir\$($f.Name) [GL 330 core]"
+                        Target = "$relDir/$($f.Name) [GL 330 core]"
                         Output = $glRes.Output.Trim()
                     }
                 }
             } catch {
                 $failures += [pscustomobject]@{
-                    Target = "$relDir\$($f.Name) [GL 330 adapt]"
+                    Target = "$relDir/$($f.Name) [GL 330 adapt]"
                     Output = $_.Exception.Message
                 }
             }

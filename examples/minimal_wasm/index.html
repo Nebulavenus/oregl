@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>oregl — Minimal Starter</title>
+  <style>
+    html, body, canvas {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      overflow: hidden;
+      background: #12141c;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="oregl-canvas"></canvas>
+  <script src="odin.js"></script>
+  <script>
+    (async () => {
+      const canvas = document.getElementById("oregl-canvas");
+      const syncSize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+        const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          return true;
+        }
+        return false;
+      };
+      syncSize();
+
+      const mem = new odin.WasmMemoryInterface();
+      mem.setIntSize(4);
+      const imports = odin.setupDefaultImports(mem, null, mem.memory);
+      const resp = await fetch("oregl_minimal.wasm", { cache: "no-store" });
+      if (!resp.ok) throw new Error(`Failed to fetch oregl_minimal.wasm: HTTP ${resp.status}`);
+      const wasm = await WebAssembly.instantiate(await resp.arrayBuffer(), imports);
+      const ex = wasm.instance.exports;
+      mem.setExports(ex);
+      if (ex.memory) mem.setMemory(ex.memory);
+      if (ex._start) ex._start();
+
+      canvas.addEventListener("webglcontextlost", (e) => {
+        e.preventDefault();
+        ex.on_context_lost?.();
+      });
+      canvas.addEventListener("webglcontextrestored", () => {
+        ex.on_context_restored?.();
+      });
+
+      let last = null;
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) last = null;
+      });
+
+      const loop = (now) => {
+        const dt = (last !== null && now >= last) ? Math.min(0.1, (now - last) * 0.001) : 0;
+        last = now;
+        if (syncSize()) ex.on_resize?.(canvas.width, canvas.height);
+        ex.frame_step?.(dt);
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

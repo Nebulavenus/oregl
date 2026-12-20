@@ -57,8 +57,12 @@ flowchart LR
 ### CLI Commands
 
 ```powershell
-# Regenerate shaders_gen.odin for all examples/**/shaders directories:
+# Build standalone oregl_shdc for an external project:
+odin build path/to/oregl/tools/shdc -out:oregl_shdc
+
+# Regenerate shaders_gen.odin in this repo (Windows / Linux & macOS PowerShell):
 .\build.ps1 shdc
+pwsh ./build.ps1 shdc
 
 # Regenerate + validate all shaders with glslangValidator:
 .\build.ps1 shaders
@@ -66,14 +70,18 @@ flowchart LR
 # Verify generated files are up to date (CRLF-safe; also run by .\build.ps1 check):
 .\build.ps1 shdc -check
 
-# Target a single custom shader directory:
-.\build.ps1 shdc -dir path/to/shaders -out path/to/shaders_gen.odin -pkg my_pkg -oregl ../../oregl
+# External project usage:
+# -all scans examples/ if present, otherwise scans '.' (skipping .*, build/, ref/, node_modules/)
+oregl_shdc -root src -oregl shared:oregl/oregl
+oregl_shdc -dir path/to/shaders -out path/to/shaders_gen.odin -pkg my_pkg -oregl shared:oregl/oregl
+oregl_shdc -dir path/to/shaders -check
+oregl_shdc -help
 ```
 
 ### How `tools/shdc` Works
 
 1. **Discovery & Manifest (`shaders.json`)**:
-   - `-all` scans `examples/**/shaders/` directories containing `shaders.json`; `-dir <path>` targets any custom folder directly.
+   - `-all` scans `examples/**/shaders/` when `examples/` exists (or `.` otherwise), skipping hidden directories (`.*`), `build/`, `ref/`, and `node_modules/`. Use `-root <dir>` to pick another scan root, or `-dir <path>` to target specific folders directly.
    - `shaders.json` supports:
      ```json
      {
@@ -160,7 +168,7 @@ _ = oregl.draw(ctx, cmd, {uniforms = dyn_u[:]})
 ## 3. Build-Time Validation (`glslangValidator`)
 
 ### Why `glslangValidator` Instead of `glslc`?
-Both tools ship with the Vulkan SDK (`%VULKAN_SDK%\Bin\`). `glslc --target-env=opengl` always compiles to SPIR-V, which rejects WebGL2 `#version 300 es` shaders (requiring `#version 310 es`+, explicit `layout(binding=...)` on every UBO/sampler, and `layout(location=...)` on every input/output/uniform). **`glslangValidator`** natively validates WebGL2 `#version 300 es`, Desktop `#version 330 core`, `#include` via `-I`, and vertex+fragment stage linking via `-l` without SPIR-V restrictions.
+Both tools ship with the Vulkan SDK (`%VULKAN_SDK%\Bin\glslangValidator.exe` on Windows, `$VULKAN_SDK/bin/glslangValidator` on Linux/macOS). `glslc --target-env=opengl` always compiles to SPIR-V, which rejects WebGL2 `#version 300 es` shaders (requiring `#version 310 es`+, explicit `layout(binding=...)` on every UBO/sampler, and `layout(location=...)` on every input/output/uniform). **`glslangValidator`** natively validates WebGL2 `#version 300 es`, Desktop `#version 330 core`, `#include` via `-I`, and vertex+fragment stage linking via `-l` without SPIR-V restrictions.
 
 ### Running Validation
 
@@ -168,10 +176,10 @@ Both tools ship with the Vulkan SDK (`%VULKAN_SDK%\Bin\`). `glslc --target-env=o
 # Validate all shaders (ES 3.00, GL 330 core adaptation, #include, and stage linking)
 .\build.ps1 shaders
 
-# Full project check (runs shader validation + all 14 native & js_wasm32 Odin targets)
+# Full project check (runs shader validation + all native & js_wasm32 Odin targets)
 .\build.ps1 check
 
-# Fail hard if glslangValidator is missing on a CI machine:
+# Fail hard if glslangValidator is missing:
 .\build.ps1 shaders -Strict
 ```
 
