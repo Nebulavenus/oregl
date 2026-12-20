@@ -244,9 +244,7 @@ odin build native -out:build/app.exe -o:speed    # Optimized release build (Vali
 odin build wasm -target:js_wasm32 -out:build/web/app.wasm -o:speed
 
 # Stage index.html and odin.js into build/web/:
-# - Copy `vendor/odin_patches/odin.js` (or run `.\build.ps1 sync-odin-js` to patch fresh upstream odin.js
-#   with `vendor/odin_patches/webgl2_pbo_odin_js.patch` until the upstream Odin PR merges; see docs/limitations.md).
-# - For apps not using PBO/sync/queries, `$(odin root)/core/sys/wasm/js/odin.js` also works.
+# - Copy `$(odin root)/core/sys/wasm/js/odin.js` directly (requires Odin with PR #8734+ for WebGL2 PBO/sync/query support).
 
 # 3. Serve over HTTP (browsers block WebAssembly streaming over file://):
 python -m http.server 8080 --directory build/web

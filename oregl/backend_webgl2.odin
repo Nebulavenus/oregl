@@ -5,16 +5,6 @@ import "base:runtime"
 import "core:strings"
 import webgl "vendor:wasm/WebGL"
 
-foreign import webgl2_raw "webgl2"
-
-@(default_calling_convention = "contextless")
-foreign webgl2_raw {
-	@(link_name = "GetSyncParameter")
-	_wgl2_get_sync_parameter :: proc(sync: webgl.Sync, pname: webgl.Enum) -> webgl.Enum ---
-	@(link_name = "GetQueryParameter")
-	_wgl2_get_query_parameter :: proc(query: webgl.Query, pname: webgl.Enum) -> u32 ---
-}
-
 WebGL2_State :: struct {
 	allocator:     runtime.Allocator,
 	log_buf:       [2048]byte,
@@ -302,9 +292,7 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(internal_fmt), w, h, d, 0, size, data)
 		},
 		compressed_tex_sub_image_3d = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, z, w, h, d: i32, fmt: GL_Enum, size: int, data: rawptr) {
-			if x == 0 && y == 0 && z == 0 {
-				webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(fmt), w, h, d, 0, size, data)
-			}
+			webgl.CompressedTexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), size, data)
 		},
 		compressed_tex_sub_image_2d_pbo = proc(b: ^GL_Backend, target: GL_Enum, level, x, y, w, h: i32, fmt: GL_Enum, size: int, pbo_id: u32, byte_offset: uintptr) {
 			if pbo_id == 0 {
@@ -318,11 +306,9 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			if pbo_id == 0 {
 				return
 			}
-			if x == 0 && y == 0 && z == 0 {
-				webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
-				webgl.CompressedTexImage3D(webgl.Enum(target), level, webgl.Enum(fmt), w, h, d, 0, size, rawptr(byte_offset))
-				webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
-			}
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, webgl.Buffer(pbo_id))
+			webgl.CompressedTexSubImage3D(webgl.Enum(target), level, x, y, z, w, h, d, webgl.Enum(fmt), size, rawptr(byte_offset))
+			webgl.BindBuffer(webgl.PIXEL_UNPACK_BUFFER, 0)
 		},
 		generate_mipmap = proc(b: ^GL_Backend, target: GL_Enum) {
 			webgl.GenerateMipmap(webgl.Enum(target))
@@ -436,8 +422,11 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 				return true
 			}
 			sync := webgl.Sync(u32(id))
-			webgl.ClientWaitSync(sync, 0, 0)
-			status := _wgl2_get_sync_parameter(sync, webgl.SYNC_STATUS)
+			res := webgl.ClientWaitSync(sync, 0, 0)
+			if res == webgl.ALREADY_SIGNALED || res == webgl.CONDITION_SATISFIED {
+				return true
+			}
+			status := webgl.GetSyncParameter(sync, webgl.SYNC_STATUS)
 			return status == webgl.SIGNALED
 		},
 		delete_sync = proc(b: ^GL_Backend, id: Sync_Id) {
@@ -461,13 +450,13 @@ create_platform_backend :: proc(opts: Init_Options, allocator: runtime.Allocator
 			webgl.EndQuery(webgl.Enum(target))
 		},
 		get_query_result_available = proc(b: ^GL_Backend, id: u32) -> bool {
-			return _wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT_AVAILABLE)) != 0
+			return webgl.GetQueryParameter(webgl.Query(id), webgl.QUERY_RESULT_AVAILABLE) != 0
 		},
 		get_query_result = proc(b: ^GL_Backend, id: u32) -> u32 {
-			return _wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT))
+			return webgl.GetQueryParameter(webgl.Query(id), webgl.QUERY_RESULT)
 		},
 		get_query_result_u64 = proc(b: ^GL_Backend, id: u32) -> u64 {
-			return u64(_wgl2_get_query_parameter(webgl.Query(id), webgl.Enum(GL_QUERY_RESULT)))
+			return u64(webgl.GetQueryParameter(webgl.Query(id), webgl.QUERY_RESULT))
 		},
 		is_timer_disjoint = proc(b: ^GL_Backend) -> bool {
 			s := cast(^WebGL2_State)b.data

@@ -60,11 +60,8 @@ oregl/
 │   ├── platform_limits.md     # Hard WebGL2 / OpenGL 3.3 Core / browser spec limits
 │   └── browser_compatibility.md # Tested browser matrix & browser-specific WebGL2 quirks/mitigations
 ├── scripts/
-│   ├── validate_shaders.ps1   # Vulkan SDK glslangValidator ES 3.00 + GL 330 + stage-link validator
-│   └── stage_odin_js.ps1      # Auto-patches upstream odin.js at build time (keeps local Odin checkout clean)
-├── vendor/
-│   └── odin_patches/          # Unified WebGL2 PBO/sync/query patch + fallback odin.js while upstream PR is open
-├── build.ps1                  # Unified build, check, shaders, sync-odin-js, test, wasm, native, serve, release, clean script
+│   └── validate_shaders.ps1   # Vulkan SDK glslangValidator ES 3.00 + GL 330 + stage-link validator
+├── build.ps1                  # Unified build, check, shaders, test, wasm, native, serve, release, clean script
 ├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document
 ├── AGENTS.md                  # Agent instructions and conventions

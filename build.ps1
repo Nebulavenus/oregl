@@ -1,6 +1,6 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "shdc", "sync-odin-js", "debug", "release", "clean")]
+    [ValidateSet("build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "test", "check", "shaders", "shdc", "debug", "release", "clean")]
     [string]$Action = "build",
 
     [ValidateSet("default", "gothic", "showcase", "render2d")]
@@ -83,22 +83,15 @@ function Ensure-WebDir {
     if (-not (Test-Path $WebDir)) {
         New-Item -ItemType Directory -Path $WebDir -Force | Out-Null
     }
-    if (Test-Path "scripts/stage_odin_js.ps1") {
-        & "$PSScriptRoot/scripts/stage_odin_js.ps1" -Destination "$WebDir/odin.js"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to stage odin.js"
-        }
-    } elseif (Test-Path "vendor/odin_patches/odin.js") {
-        Copy-Item "vendor/odin_patches/odin.js" "$WebDir/odin.js" -Force
-    } else {
-        $odinRoot = Get-OdinRoot
-        if ($odinRoot) {
-            $odinJs = Join-Path $odinRoot "core/sys/wasm/js/odin.js"
-            if (Test-Path $odinJs) {
-                Copy-Item $odinJs "$WebDir/odin.js" -Force
-            }
-        }
+    $odinRoot = Get-OdinRoot
+    if (-not $odinRoot) {
+        throw "Failed to locate Odin root for odin.js"
     }
+    $odinJs = Join-Path $odinRoot "core/sys/wasm/js/odin.js"
+    if (-not (Test-Path $odinJs)) {
+        throw "Failed to locate upstream odin.js at $odinJs"
+    }
+    Copy-Item $odinJs "$WebDir/odin.js" -Force
     if (Test-Path $WasmHtml) {
         Copy-Item $WasmHtml "$WebDir/index.html" -Force
     }
@@ -322,13 +315,6 @@ switch ($Action) {
     }
     "shdc" {
         Invoke-Shdc -ShdcArgs $ExtraArgs
-    }
-    "sync-odin-js" {
-        Write-Host "Syncing & verifying odin.js patch against upstream Odin..." -ForegroundColor Cyan
-        & "$PSScriptRoot/scripts/stage_odin_js.ps1" -RefreshFallback
-        if ($LASTEXITCODE -ne 0) {
-            throw "sync-odin-js failed"
-        }
     }
     "test" {
         Ensure-BuildDir

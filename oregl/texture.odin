@@ -899,10 +899,6 @@ texture_subimage :: proc(
 	}
 
 	info := texture_format_info(res.format)
-	if info.is_compressed && (res.target == .Tex_2D_Array || res.target == .Tex_3D) && ctx.backend.kind == .WebGL2 && (x != 0 || y != 0 || z != 0) {
-		report_misuse(ctx, .Resource, "compressed 3D/array texture_subimage with non-zero offset is unsupported on WebGL2")
-		return false
-	}
 	if !info.is_compressed {
 		min_bytes := expected_uncompressed_bytes(sub_w, sub_h, sub_d, info.bytes_per_pixel, 1, false)
 		if i64(len(data)) < min_bytes {
@@ -1039,10 +1035,6 @@ texture_subimage_from_buffer :: proc(
 	}
 
 	info := texture_format_info(res.format)
-	if info.is_compressed && (res.target == .Tex_2D_Array || res.target == .Tex_3D) && ctx.backend.kind == .WebGL2 && (x != 0 || y != 0 || z != 0) {
-		report_misuse(ctx, .Resource, "compressed 3D/array texture_subimage_from_buffer with non-zero offset is unsupported on WebGL2")
-		return false
-	}
 	b := &ctx.backend
 	gl_target := texture_target_to_gl(res.target)
 	comp_size := image_size > 0 ? image_size : buf_res.size - int(byte_offset)

@@ -1809,6 +1809,24 @@ test_half_float_and_compressed_extension_limits_mock :: proc(t: ^testing.T) {
 	_, astc_denied := oregl.texture_create(ctx, oregl.Texture_Desc{width = 4, height = 4, format = .ASTC_4x4, data = block16[:]})
 	testing.expect(t, !astc_denied)
 	ctx.limits.compressed_texture_astc = true
+
+	arr_tex, arr_ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target = .Tex_2D_Array,
+		width  = 4,
+		height = 4,
+		depth  = 2,
+		format = .ETC2_RGB8,
+		data   = block16[:],
+	})
+	testing.expect(t, arr_ok)
+	sub_ok := oregl.texture_subimage(ctx, arr_tex, block8[:], x = 0, y = 0, w = 4, h = 4, z = 1, d = 1)
+	testing.expect(t, sub_ok)
+	pbo, pbo_ok := oregl.buffer_create_slice(ctx, block8[:], .Pixel_Unpack, .Stream_Draw)
+	testing.expect(t, pbo_ok)
+	pbo_sub_ok := oregl.texture_subimage_from_buffer(ctx, arr_tex, pbo, byte_offset = 0, x = 0, y = 0, w = 4, h = 4, z = 1, d = 1, image_size = len(block8))
+	testing.expect(t, pbo_sub_ok)
+	oregl.buffer_destroy(ctx, pbo)
+	oregl.texture_destroy(ctx, arr_tex)
 }
 
 @(test)
