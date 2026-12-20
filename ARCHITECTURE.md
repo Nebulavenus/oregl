@@ -32,6 +32,7 @@ oregl/
 │   ├── gl_integration_test.odin # #+build !js — Real SDL3 + OpenGL 3.3 Core GPU verification
 │   └── render2d_test.odin     # Simulation, fluid & Darkwood gameplay invariant tests
 ├── examples/
+│   ├── index.html             # GitHub Pages gallery landing page linking featured WebGL2 demos (showcase, render3d_rt, render2d)
 │   ├── demo_shared/           # Cross-platform GPGPU + instanced rendering demo logic
 │   ├── wasm/                  # #+build js — WebGL2 entry point + index.html harness
 │   ├── native/                # #+build !js — Desktop SDL3 + OpenGL 3.3 Core runner

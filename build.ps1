@@ -1,6 +1,6 @@
 param (
     [Parameter(Position=0)]
-    [ValidateSet("help", "check", "check-lib", "test", "smoke", "shaders", "shdc", "build", "native", "wasm", "serve", "run", "run-native", "run-wasm", "examples", "release", "debug", "clean")]
+    [ValidateSet("help", "check", "check-lib", "test", "smoke", "shaders", "shdc", "build", "native", "wasm", "serve", "pages", "serve-pages", "gh-pages", "run", "run-native", "run-wasm", "examples", "release", "debug", "clean")]
     [string]$Action = "help",
 
     [ValidateSet("default", "minimal", "showcase", "render3d_rt", "render2d")]
@@ -18,10 +18,10 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = $PSScriptRoot
 $BuildDir = "build"
-$isWin = $IsWindows -or ($env:OS -eq "Windows_NT")
-$isMac = [bool]$IsMacOS
-$isLinux = [bool]$IsLinux
-$exeExt = if ($isWin) { ".exe" } else { "" }
+$OnWindows = $IsWindows -or ($env:OS -eq "Windows_NT")
+$OnMacOS = [bool]$IsMacOS
+$OnLinux = [bool]$IsLinux
+$exeExt = if ($OnWindows) { ".exe" } else { "" }
 
 $Demos = [ordered]@{
     default = @{
@@ -33,6 +33,7 @@ $Demos = [ordered]@{
         OutExe      = "./$BuildDir/oregl_demo$exeExt"
         OutWasm     = "$BuildDir/web/oregl_demo.wasm"
         ExtraAssets = @()
+        Pages       = $false
     }
     minimal = @{
         Description = "Minimal rotating-triangle starter template (shared + native + wasm)"
@@ -43,6 +44,7 @@ $Demos = [ordered]@{
         OutExe      = "./$BuildDir/oregl_minimal$exeExt"
         OutWasm     = "$BuildDir/web_minimal/oregl_minimal.wasm"
         ExtraAssets = @()
+        Pages       = $false
     }
     showcase = @{
         Description = "11-scene interactive full-library WebGL2 & OpenGL showcase"
@@ -53,6 +55,7 @@ $Demos = [ordered]@{
         OutExe      = "./$BuildDir/oregl_showcase$exeExt"
         OutWasm     = "$BuildDir/web_showcase/oregl_showcase.wasm"
         ExtraAssets = @("examples/showcase_wasm/lil-gui.umd.min.js")
+        Pages       = $true
     }
     render3d_rt = @{
         Description = "Hybrid G-Buffer + Ray Tracing + XPBD Physics Engine"
@@ -63,6 +66,7 @@ $Demos = [ordered]@{
         OutExe      = "./$BuildDir/oregl_render3d_rt$exeExt"
         OutWasm     = "$BuildDir/web_render3d_rt/oregl_render3d_rt.wasm"
         ExtraAssets = @()
+        Pages       = $true
     }
     render2d = @{
         Description = "320x180 pixel-art fluid, 4-mode 2D lighting/GI & Darkwood horror"
@@ -73,6 +77,7 @@ $Demos = [ordered]@{
         OutExe      = "./$BuildDir/oregl_render2d$exeExt"
         OutWasm     = "$BuildDir/web_render2d/oregl_render2d.wasm"
         ExtraAssets = @()
+        Pages       = $true
     }
 }
 
@@ -92,7 +97,7 @@ function Get-LinkerArgs {
     if ($env:OREGL_LINKER) {
         return @("-linker:$($env:OREGL_LINKER)")
     }
-    if ($isWin -and (Get-Command radlink -ErrorAction SilentlyContinue)) {
+    if ($OnWindows -and (Get-Command radlink -ErrorAction SilentlyContinue)) {
         return @("-linker:radlink")
     }
     return @()
@@ -130,6 +135,9 @@ function Show-Help {
     Write-Host "  run-native   Build and run selected native example (alias: run)"
     Write-Host "  serve        Build selected WASM example and serve locally over HTTP"
     Write-Host "  run-wasm     Build selected WASM example, open browser, and serve over HTTP"
+    Write-Host "  pages        Build featured WebGL2 demos (showcase, render3d_rt, render2d) and stage in build/pages/"
+    Write-Host "  serve-pages  Build build/pages/ and serve locally over HTTP (no-cache)"
+    Write-Host "  gh-pages     Build build/pages/ and update local orphan gh-pages branch (does not push)"
     Write-Host "  release      Build optimized native + WASM binaries for selected example"
     Write-Host "  debug        Build selected native example and launch raddbg (if available)"
     Write-Host ""
@@ -144,7 +152,7 @@ function Ensure-BuildDir {
         New-Item -ItemType Directory -Path $BuildDir -Force | Out-Null
     }
     $absBuild = (Resolve-Path $BuildDir).Path
-    if ($isWin) {
+    if ($OnWindows) {
         $odinRoot = Get-OdinRoot
         if ($odinRoot) {
             $sdlDll = Join-Path $odinRoot "vendor/sdl3/SDL3.dll"
@@ -223,7 +231,7 @@ function Invoke-WasmBuild {
 }
 
 function Find-Python {
-    $candidates = if ($isWin) { @("python", "py", "python3") } else { @("python3", "python") }
+    $candidates = if ($OnWindows) { @("python", "py", "python3") } else { @("python3", "python") }
     foreach ($cmdName in $candidates) {
         $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
         if (-not $cmd) { continue }
@@ -259,14 +267,14 @@ function Assert-PortFree {
     }
     if ($inUse) {
         $ownerInfo = ""
-        if ($isWin -and (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) {
+        if ($OnWindows -and (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) {
             $conn = Get-NetTCPConnection -LocalPort $TargetPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($conn) {
                 $proc = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
                 $procName = if ($proc) { $proc.ProcessName } else { "unknown" }
                 $ownerInfo = " (held by PID $($conn.OwningProcess) / $procName)"
             }
-        } elseif (($isMac -or $isLinux) -and (Get-Command lsof -ErrorAction SilentlyContinue)) {
+        } elseif (($OnMacOS -or $OnLinux) -and (Get-Command lsof -ErrorAction SilentlyContinue)) {
             $lsofOut = & lsof -nP -iTCP:$TargetPort -sTCP:LISTEN -t 2>$null | Select-Object -First 1
             if ($lsofOut) {
                 $ownerInfo = " (held by PID $lsofOut)"
@@ -276,18 +284,18 @@ function Assert-PortFree {
     }
 }
 
-function Invoke-WasmServe {
-    param($Target, [string]$DemoName, [bool]$OpenBrowser = $false)
+function Invoke-StaticServe {
+    param(
+        [string]$Directory,
+        [string]$Url,
+        [bool]$OpenBrowser = $false
+    )
     $py = Find-Python
     if (-not $py) {
-        throw "Python 3 ('python', 'python3', or 'py') not found on PATH; required for 'serve'/'run-wasm'."
+        throw "Python 3 ('python', 'python3', or 'py') not found on PATH; required for serving."
     }
     Assert-PortFree -TargetPort $Port
-    $flags = Get-BuildFlags -IsWasm
-    Invoke-WasmBuild $Target $flags
-    $url = "http://localhost:$Port/?demo=$DemoName"
-    $webDir = $Target.WebDir
-    Write-Host "Serving $webDir at $url (no-cache) ..." -ForegroundColor Green
+    Write-Host "Serving $Directory at $Url (no-cache) ..." -ForegroundColor Green
     $pyScript = @'
 import functools, http.server, sys, webbrowser
 class Server(http.server.ThreadingHTTPServer):
@@ -310,9 +318,109 @@ with Server(('127.0.0.1', port), functools.partial(Handler, directory=directory)
     except KeyboardInterrupt:
         pass
 '@
-    $pyArgs = $py.Prefix + @("-c", $pyScript, "$Port", $webDir)
-    if ($OpenBrowser) { $pyArgs += $url }
+    $pyArgs = $py.Prefix + @("-c", $pyScript, "$Port", $Directory)
+    if ($OpenBrowser) { $pyArgs += $Url }
     & $py.Exe @pyArgs
+}
+
+function Invoke-WasmServe {
+    param($Target, [string]$DemoName, [bool]$OpenBrowser = $false)
+    $py = Find-Python
+    if (-not $py) {
+        throw "Python 3 ('python', 'python3', or 'py') not found on PATH; required for 'serve'/'run-wasm'."
+    }
+    Assert-PortFree -TargetPort $Port
+    $flags = Get-BuildFlags -IsWasm
+    Invoke-WasmBuild $Target $flags
+    $url = "http://localhost:$Port/?demo=$DemoName"
+    Invoke-StaticServe -Directory $Target.WebDir -Url $url -OpenBrowser $OpenBrowser
+}
+
+function Invoke-PagesBuild {
+    $pagesDir = "$BuildDir/pages"
+    if (Test-Path $pagesDir) {
+        Remove-Item -Recurse -Force $pagesDir
+    }
+    New-Item -ItemType Directory -Path $pagesDir -Force | Out-Null
+
+    $galleryHtml = "examples/index.html"
+    if (-not (Test-Path $galleryHtml)) {
+        throw "Missing gallery page: $galleryHtml"
+    }
+    Copy-Item $galleryHtml (Join-Path $pagesDir "index.html") -Force
+    New-Item -ItemType File -Path (Join-Path $pagesDir ".nojekyll") -Force | Out-Null
+
+    foreach ($k in $Demos.Keys) {
+        $d = $Demos[$k]
+        if (-not $d.Pages -or -not (Test-Path $d.WasmPkg)) { continue }
+        Invoke-WasmBuild $d @("-o:speed")
+        $destDir = Join-Path $pagesDir $k
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $d.WebDir "*") -Destination $destDir -Recurse -Force
+    }
+    Write-Host "Staged GitHub Pages site at $pagesDir" -ForegroundColor Green
+    return $pagesDir
+}
+
+function Invoke-GhPagesUpdate {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw "git not found on PATH; required for 'gh-pages'."
+    }
+    $pagesDir = Invoke-PagesBuild
+    $absPages = (Resolve-Path $pagesDir).Path
+    $wtDir = Join-Path ([System.IO.Path]::GetTempPath()) ("oregl_gh_pages_" + [guid]::NewGuid().ToString("N"))
+
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & git show-ref --verify --quiet "refs/heads/gh-pages" 2>$null
+    $hasLocal = ($LASTEXITCODE -eq 0)
+    & git show-ref --verify --quiet "refs/remotes/origin/gh-pages" 2>$null
+    $hasRemote = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevPref
+
+    if ($hasLocal) {
+        & git worktree add $wtDir gh-pages
+    } elseif ($hasRemote) {
+        & git worktree add -b gh-pages $wtDir origin/gh-pages
+    } else {
+        & git worktree add --orphan -b gh-pages $wtDir
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to create temporary git worktree for gh-pages (exit $LASTEXITCODE)"
+    }
+
+    try {
+        Get-ChildItem -Path $wtDir -Force | Where-Object { $_.Name -ne ".git" } | Remove-Item -Recurse -Force
+        Get-ChildItem -Path $absPages -Force | Copy-Item -Destination $wtDir -Recurse -Force
+        & git -C $wtDir add -A
+        if ($LASTEXITCODE -ne 0) {
+            throw "git add failed in gh-pages worktree"
+        }
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & git -C $wtDir diff --cached --quiet
+        $diffExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($diffExit -eq 0) {
+            Write-Host "Local branch 'gh-pages' is already up to date." -ForegroundColor Yellow
+        } elseif ($diffExit -eq 1) {
+            & git -C $wtDir commit -m "Update GitHub Pages demos"
+            if ($LASTEXITCODE -ne 0) {
+                throw "git commit failed in gh-pages worktree"
+            }
+        } else {
+            throw "git diff --cached --quiet failed with exit code $diffExit"
+        }
+    } finally {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & git worktree remove --force $wtDir 2>$null | Out-Null
+        $ErrorActionPreference = $prevPref
+        if (Test-Path $wtDir) {
+            Remove-Item -Recurse -Force $wtDir -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host "Local branch 'gh-pages' ready. Push with: git push -u origin gh-pages" -ForegroundColor Green
 }
 
 function Invoke-Shdc {
@@ -462,6 +570,16 @@ try {
         }
         "serve" {
             Invoke-WasmServe $Selected -DemoName $Demo -OpenBrowser $false
+        }
+        "pages" {
+            Invoke-PagesBuild | Out-Null
+        }
+        "serve-pages" {
+            $pagesDir = Invoke-PagesBuild
+            Invoke-StaticServe -Directory $pagesDir -Url "http://localhost:$Port/" -OpenBrowser $false
+        }
+        "gh-pages" {
+            Invoke-GhPagesUpdate
         }
         "run-wasm" {
             Invoke-WasmServe $Selected -DemoName $Demo -OpenBrowser $true

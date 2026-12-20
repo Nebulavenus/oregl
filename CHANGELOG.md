@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **GitHub Pages multi-demo gallery (`examples/index.html`, `build.ps1`)**: Added standalone zero-dependency landing page linking featured WebGL2 demos (`showcase`, `render3d_rt`, `render2d`) via trailing-slash relative paths plus `pages`, `serve-pages`, and `gh-pages` actions in `build.ps1` (stages release `-o:speed` WASM builds with `.nojekyll` into `build/pages/` and updates the local orphan `gh-pages` branch via a temporary `git worktree` without pushing).
 - **`oregl` core library (`oregl/`)**: Idiomatic Odin port of `regl` targeting WebGL2 (`js_wasm32`) and Desktop OpenGL 3.3 Core (`vendor:OpenGL` + `vendor:sdl3`), plus a recording `Mock` backend for deterministic unit tests:
   - Generational handle pool (`pool.odin`, `types.odin`) with O(1) lookup, stale-handle protection, and clean reverse-order teardown.
   - Backend abstraction (`backend.odin`, `backend_webgl2.odin`, `backend_gl.odin`, `backend_mock.odin`) with automatic GLSL ES 3.00 (`#version 300 es`) to Desktop GLSL 330 core (`#version 330 core`) shader adaptation (`shader.odin`).

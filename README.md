@@ -115,6 +115,11 @@ import oregl "vendor/oregl/oregl"
 .\build.ps1 release -Demo showcase
 .\build.ps1 release -Demo render3d_rt
 .\build.ps1 release -Demo render2d
+
+# GitHub Pages multi-demo gallery (release WASM builds -> build/pages/ and local orphan gh-pages branch)
+.\build.ps1 pages
+.\build.ps1 serve-pages -Port 8080
+.\build.ps1 gh-pages                        # Updates local gh-pages branch (does not push)
 ```
 
 ---
@@ -202,6 +207,8 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 ---
 
 ## Included Showcases
+
+Live WebGL2 gallery (once `gh-pages` is pushed and enabled in GitHub Pages settings): <https://nebulavenus.github.io/oregl/>
 
 0. **Minimal Starter Template** ([`examples/minimal`](examples/minimal), [`examples/minimal_native`](examples/minimal_native), [`examples/minimal_wasm`](examples/minimal_wasm)):
    - Clean copy-paste starting point: shared rotating-triangle renderer using `Backend_Kind.Auto`, `attributes_from_struct`, `buffer_create_slice`, and `draw_u`, with thin SDL3 native (`--smoke-test`) and WebGL2 WASM entrypoints.
