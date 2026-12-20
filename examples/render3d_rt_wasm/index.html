@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>oregl — Gothic Hybrid G-Buffer + RT Physics Engine (Odin WebGL2)</title>
+    <title>oregl — Render3D RT (Hybrid G-Buffer + RT + XPBD Physics, Odin WebGL2)</title>
     <style>
         * { box-sizing: border-box; }
         html, body {
@@ -198,7 +198,7 @@
 
     <div id="hud" class="panel">
         <div style="display: flex; align-items: center; gap: 8px;">
-            <span class="mono amber" style="font-size: 13px; font-weight: 700;">OREGL GOTHIC HYBRID-RT</span>
+            <span class="mono amber" style="font-size: 13px; font-weight: 700;">OREGL RENDER3D RT</span>
             <span class="mono badge">Odin WASM + WebGL2</span>
         </div>
         <div id="hudStatus" class="mono muted" style="font-size: 11px; margin-top: 4px;">
@@ -358,12 +358,12 @@
             hudStatus.textContent = "Loading Odin WASM & compiling RT shaders...";
             await new Promise((r) => requestAnimationFrame(r));
             const mem = new odin.WasmMemoryInterface();
-            const ex = await loadOdinWasm("oregl_gothic.wasm", mem);
+            const ex = await loadOdinWasm("oregl_render3d_rt.wasm", mem);
 
             const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
             window.__OREGL_STATUS__.ready = true;
             window.__OREGL_STATUS__.passed = passed;
-            hudStatus.textContent = `oregl WebGL2 | Gothic RT self-test: ${passed ? "PASS" : "FAIL"}`;
+            hudStatus.textContent = `oregl WebGL2 | Render3D RT self-test: ${passed ? "PASS" : "FAIL"}`;
 
             canvas.addEventListener("webglcontextlost", (e) => {
                 e.preventDefault();

@@ -1,8 +1,8 @@
-package gothic_rt
+package render3d_rt
 
 import oregl "../../oregl"
 
-SHDC_SHADER_DIR :: "examples/gothic_rt/shaders"
+SHDC_SHADER_DIR :: "examples/render3d_rt/shaders"
 
 SHDC_INC_GOTHIC_MATERIALS :: #load("shaders/gothic_materials.glsl", string)
 SHDC_INC_PCG3D :: #load("shaders/pcg3d.glsl", string)

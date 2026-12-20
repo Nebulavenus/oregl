@@ -295,12 +295,13 @@ scene5_render :: proc(sc: ^Showcase, dt: f32) {
 	oregl.compute_pass_present(ctx, sc.s5.pass_display, du[:])
 }
 
-S6_VOL :: 32
+S6_VOL :: 64
 
 Scene6_State :: struct {
-	pp3d:       oregl.Ping_Pong_3D,
-	pass_step:  oregl.Compute_Pass,
-	pass_ray:   oregl.Compute_Pass,
+	pp3d:      oregl.Ping_Pong_3D,
+	pass_step: oregl.Compute_Pass,
+	pass_ray:  oregl.Compute_Pass,
+	sim_accum: f32,
 }
 
 S6_STEP3D_FRAG :: `#version 300 es
@@ -324,25 +325,28 @@ void main() {
 	vec3 p = uvw * 2.0 - 1.0;
 
 	vec3 vel = vec3(
-		-p.z * u_swirl + 0.35 * sin(p.y * 4.5 + u_time * 1.4),
-		0.45 * cos(p.x * 4.0 - u_time * 1.1) + 0.25 * (0.2 - p.y),
-		p.x * u_swirl + 0.35 * cos(p.y * 4.5 - u_time * 1.2)
+		-p.z * u_swirl + 0.42 * sin(p.y * 5.8 + u_time * 1.4) + 0.18 * cos(p.z * 9.5 - u_time * 0.9),
+		0.48 * cos(p.x * 5.4 - u_time * 1.1) + 0.22 * sin(p.z * 8.2 + u_time * 1.3) + 0.22 * (0.15 - p.y),
+		p.x * u_swirl + 0.42 * cos(p.y * 5.8 - u_time * 1.2) + 0.18 * sin(p.x * 9.5 + u_time * 0.8)
 	);
 
-	vec3 prev_uvw = clamp(uvw - vel * 0.025, vec3(0.01), vec3(0.99));
+	vec3 prev_uvw = clamp(uvw - vel * 0.018, vec3(0.008), vec3(0.992));
 	vec4 prev = (u_reset > 0.5) ? vec4(0.0) : texture(u_state, prev_uvw) * u_decay;
+	prev.r = max(prev.r - 0.004, 0.0);
 
-	float a = u_time * 1.2;
-	vec3 e1 = vec3(cos(a) * 0.45, sin(a * 1.3) * 0.35, sin(a) * 0.45);
-	vec3 e2 = vec3(cos(a + 3.14159) * 0.45, -sin(a * 1.1) * 0.35, sin(a + 3.14159) * 0.45);
-	float d1 = exp(-dot(p - e1, p - e1) * 24.0);
-	float d2 = exp(-dot(p - e2, p - e2) * 24.0);
-	float ring = exp(-pow(length(p.xz) - 0.52, 2.0) * 32.0 - p.y * p.y * 28.0) * 0.45;
+	float a = u_time * 1.25;
+	vec3 e1 = vec3(cos(a) * 0.48, sin(a * 1.3) * 0.36, sin(a) * 0.48);
+	vec3 e2 = vec3(cos(a + 3.14159) * 0.48, -sin(a * 1.1) * 0.36, sin(a + 3.14159) * 0.48);
+	vec3 e3 = vec3(cos(-a * 1.6 + 1.1) * 0.32, cos(a * 1.9) * 0.48, sin(-a * 1.6 + 1.1) * 0.32);
+	float d1 = exp(-dot(p - e1, p - e1) * 75.0);
+	float d2 = exp(-dot(p - e2, p - e2) * 75.0);
+	float d3 = exp(-dot(p - e3, p - e3) * 90.0);
+	float ring = exp(-pow(length(p.xz) - 0.56, 2.0) * 95.0 - p.y * p.y * 85.0) * 0.55;
 
-	float density = clamp(prev.r + d1 * 0.42 + d2 * 0.42 + ring * 0.16, 0.0, 2.5);
-	float temp = clamp(prev.g + d1 * 0.65 - d2 * 0.25 + ring * 0.12, 0.0, 2.0);
-	float edge_fade = smoothstep(1.0, 0.78, max(max(abs(p.x), abs(p.y)), abs(p.z)));
-	o_out = vec4(density * edge_fade, temp * edge_fade, d2, 1.0);
+	float density = clamp(prev.r + d1 * 0.65 + d2 * 0.65 + d3 * 0.5 + ring * 0.28, 0.0, 2.5);
+	float temp = clamp(prev.g + d1 * 0.9 - d2 * 0.35 + d3 * 0.25 + ring * 0.18, 0.0, 2.0);
+	float edge_fade = smoothstep(1.0, 0.84, max(max(abs(p.x), abs(p.y)), abs(p.z)));
+	o_out = vec4(density * edge_fade, temp * edge_fade, clamp(d2 + d3 * 0.6, 0.0, 1.0), 1.0);
 }
 `
 
@@ -355,6 +359,7 @@ uniform sampler3D u_vol;
 uniform mat4 u_inv_vp;
 uniform vec3 u_cam_pos;
 uniform float u_emission;
+uniform float u_time;
 uniform int u_steps;
 uniform int u_palette;
 uniform int u_slice_view;
@@ -362,21 +367,34 @@ uniform float u_slice_z;
 
 out vec4 o_color;
 
+vec3 aces_tonemap(vec3 x) {
+	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
 vec3 vol_palette(float d, float temp, int pal) {
 	if (pal == 0) {
-		return mix(vec3(0.12, 0.48, 1.0), vec3(1.0, 0.35, 0.85), clamp(temp, 0.0, 1.0));
+		return mix(vec3(0.06, 0.52, 1.0), vec3(1.0, 0.24, 0.78), clamp(temp, 0.0, 1.0));
 	}
 	if (pal == 1) {
-		return mix(vec3(0.95, 0.22, 0.05), vec3(1.0, 0.92, 0.45), clamp(d * 0.8 + temp * 0.4, 0.0, 1.0));
+		return mix(vec3(0.95, 0.18, 0.03), vec3(1.0, 0.95, 0.42), clamp(d * 0.85 + temp * 0.45, 0.0, 1.0));
 	}
-	return mix(vec3(0.08, 0.85, 0.45), vec3(0.75, 1.0, 0.2), clamp(temp, 0.0, 1.0));
+	return mix(vec3(0.05, 0.88, 0.42), vec3(0.82, 1.0, 0.18), clamp(temp, 0.0, 1.0));
+}
+
+float box_edge(vec3 p) {
+	vec3 a = abs(p);
+	float d_xy = min(a.x, a.y);
+	float d_xz = min(a.x, a.z);
+	float d_yz = min(a.y, a.z);
+	float second = max(max(d_xy, d_xz), d_yz);
+	return smoothstep(0.976, 0.994, second);
 }
 
 void main() {
 	if (u_slice_view == 1) {
 		vec4 s = texture(u_vol, vec3(v_uv, clamp(u_slice_z, 0.0, 1.0)));
-		vec3 col = vol_palette(s.r, s.g, u_palette) * s.r * u_emission;
-		o_color = vec4(col / (col + vec3(1.0)), 1.0);
+		vec3 col = vol_palette(s.r, s.g, u_palette) * s.r * u_emission * 1.15;
+		o_color = vec4(pow(aces_tonemap(col), vec3(1.0 / 2.2)), 1.0);
 		return;
 	}
 
@@ -393,36 +411,49 @@ void main() {
 	float t_enter = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
 	float t_exit = min(min(tmax.x, tmax.y), tmax.z);
 
-	vec3 bg = mix(vec3(0.02, 0.03, 0.06), vec3(0.06, 0.09, 0.16), v_uv.y);
+	vec3 bg = mix(vec3(0.003, 0.005, 0.012), vec3(0.012, 0.020, 0.042), v_uv.y);
 	if (t_enter >= t_exit) {
-		vec3 bg_out = pow(bg / (bg + vec3(1.0)), vec3(1.0 / 2.2));
+		vec3 bg_out = pow(aces_tonemap(bg), vec3(1.0 / 2.2));
 		o_color = vec4(bg_out, 1.0);
 		return;
 	}
 
+	float front_edge = box_edge(ro + rd * t_enter);
+	float back_edge = box_edge(ro + rd * t_exit);
+	vec3 wire_col = vec3(0.18, 0.42, 0.72);
+	vec3 bg_wire = bg + wire_col * (back_edge * 0.16);
+
 	int steps = clamp(u_steps, 16, 96);
 	float dt = (t_exit - t_enter) / float(steps);
+	float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+	vec3 light_dir = normalize(vec3(0.6, 0.85, 0.45));
 	vec3 accum = vec3(0.0);
 	float trans = 1.0;
 
 	for (int i = 0; i < 96; i++) {
-		if (i >= steps || trans < 0.02) break;
-		float t = t_enter + (float(i) + 0.5) * dt;
+		if (i >= steps || trans < 0.015) break;
+		float t = t_enter + (float(i) + jitter) * dt;
 		vec3 pos = ro + rd * t;
 		vec3 uvw = pos * 0.5 + 0.5;
 		vec4 s = texture(u_vol, uvw);
-		float d_raw = max(s.r - 0.03, 0.0);
-		float dens = d_raw * dt * 3.0;
-		if (dens > 0.001) {
-			vec3 c = vol_palette(s.r, s.g, u_palette) * u_emission * (0.6 + d_raw * 0.9);
+		float d_base = max(s.r - 0.05, 0.0);
+		if (d_base > 0.002) {
+			float wisp = 0.72 + 0.36 * sin(pos.x * 13.0 + pos.y * 9.0 + u_time * 0.9) * cos(pos.z * 11.0 - pos.y * 12.0 - u_time * 0.7);
+			float d_sharp = pow(d_base, 1.18) * max(wisp, 0.35);
+			float dens = d_sharp * dt * 4.2;
+			float occ = texture(u_vol, clamp(uvw + light_dir * 0.075, vec3(0.0), vec3(1.0))).r;
+			float shadow = exp(-occ * 2.4);
+			float lit = 0.28 + 1.15 * shadow;
+			float rim = clamp((d_base - occ) * 2.8, 0.0, 1.0);
+			vec3 base_c = vol_palette(s.r, s.g, u_palette);
+			vec3 c = (base_c * lit + vec3(0.85, 0.92, 1.0) * rim * 0.35) * u_emission * (0.55 + d_sharp * 1.15);
 			accum += trans * c * dens;
-			trans *= exp(-dens * 1.15);
+			trans *= exp(-dens * 1.45);
 		}
 	}
 
-	vec3 col = accum + bg * trans;
-	col = col / (col + vec3(1.0));
-	col = pow(col, vec3(1.0 / 2.2));
+	vec3 col = accum + bg_wire * trans + wire_col * (front_edge * 0.30 * trans);
+	col = pow(aces_tonemap(col), vec3(1.0 / 2.2));
 	o_color = vec4(col, 1.0);
 }
 `
@@ -439,10 +470,12 @@ scene6_reset :: proc(sc: ^Showcase) {
 		{name = "u_reset", value = f32(1.0)},
 	}
 	oregl.compute_pass_step_3d(sc.ctx, sc.s6.pass_step, &sc.s6.pp3d, "u_state", "u_layer", eu[:])
-	for _ in 0 ..< 14 {
+	for i in 0 ..< 18 {
+		eu[1].value = sc.time + f32(i + 1) * (1.0 / 60.0)
 		eu[4].value = f32(0.0)
 		oregl.compute_pass_step_3d(sc.ctx, sc.s6.pass_step, &sc.s6.pp3d, "u_state", "u_layer", eu[:])
 	}
+	sc.s6.sim_accum = 0
 }
 
 scene6_init :: proc(sc: ^Showcase) -> bool {
@@ -484,22 +517,30 @@ scene6_destroy :: proc(sc: ^Showcase) {
 scene6_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f32, dt: f32) {
 	ctx := sc.ctx
 	if !sc.params.paused {
-		eu := [5]oregl.Uniform_Binding{
-			{name = "u_depth", value = f32(S6_VOL)},
-			{name = "u_time", value = sc.time},
-			{name = "u_swirl", value = sc.params.s6_swirl},
-			{name = "u_decay", value = sc.params.s6_decay},
-			{name = "u_reset", value = f32(0.0)},
+		step_dt :: f32(1.0 / 60.0)
+		sc.s6.sim_accum = min(sc.s6.sim_accum + dt * sc.params.time_scale, step_dt * 2.0)
+		steps_run := 0
+		for sc.s6.sim_accum >= step_dt && steps_run < 2 {
+			eu := [5]oregl.Uniform_Binding{
+				{name = "u_depth", value = f32(S6_VOL)},
+				{name = "u_time", value = sc.time},
+				{name = "u_swirl", value = sc.params.s6_swirl},
+				{name = "u_decay", value = sc.params.s6_decay},
+				{name = "u_reset", value = f32(0.0)},
+			}
+			oregl.compute_pass_step_3d(ctx, sc.s6.pass_step, &sc.s6.pp3d, "u_state", "u_layer", eu[:])
+			sc.s6.sim_accum -= step_dt
+			steps_run += 1
 		}
-		oregl.compute_pass_step_3d(ctx, sc.s6.pass_step, &sc.s6.pp3d, "u_state", "u_layer", eu[:])
 	}
 
 	inv_vp := linalg.matrix4_inverse_f32(vp)
-	ru := [8]oregl.Uniform_Binding{
+	ru := [9]oregl.Uniform_Binding{
 		{name = "u_vol", value = oregl.ping_pong_3d_read_texture(&sc.s6.pp3d)},
 		{name = "u_inv_vp", value = inv_vp},
 		{name = "u_cam_pos", value = eye},
 		{name = "u_emission", value = sc.params.s6_emission},
+		{name = "u_time", value = sc.time},
 		{name = "u_steps", value = sc.params.s6_steps},
 		{name = "u_palette", value = sc.params.s6_palette},
 		{name = "u_slice_view", value = sc.params.s6_slice_view ? i32(1) : i32(0)},

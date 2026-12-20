@@ -25,7 +25,7 @@ main :: proc() {
 		antialias        = true,
 		depth            = true,
 		alpha            = false,
-		preserve_drawing = true,
+		preserve_drawing = false,
 		profile          = true,
 	})
 	if !ok {
@@ -54,6 +54,7 @@ frame_step :: proc "contextless" (dt: f64) -> bool {
 	if !g_ready {
 		return false
 	}
+	free_all(context.temp_allocator)
 	if !g_probe_started {
 		g_probe_started = true
 		demo_shared.demo_step(&g_demo, f32(dt))

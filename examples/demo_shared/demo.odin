@@ -290,6 +290,9 @@ demo_destroy :: proc(d: ^Demo) {
 	d^ = {}
 }
 
+@(private="file")
+demo_silent_debug_cb :: proc(ctx: ^oregl.Context, severity: oregl.Debug_Severity, category: oregl.Debug_Category, msg: string, user_data: rawptr) {}
+
 demo_run_self_test :: proc(ctx: ^oregl.Context) -> (passed: bool, reduced_sum: f32, gl_err: u32) {
 	if !ctx.limits.color_buffer_float {
 		gl_err = u32(oregl.get_error(ctx))
@@ -543,6 +546,9 @@ void main() {
 		qol_err_ok := false
 		if oregl.shader_register_include(ctx, "demo_qol_err.glsl", "vec4 qol_fn() {\n    float v = 1.0;\n    return demo_bad_ident;\n}\n") {
 			defer oregl.shader_unregister_include(ctx, "demo_qol_err.glsl")
+			prev_cb := ctx.debug_callback
+			prev_ud := ctx.debug_user_data
+			oregl.set_debug_callback(ctx, demo_silent_debug_cb, nil)
 			bad_frag := "#version 300 es\nprecision highp float;\n#include \"demo_qol_err.glsl\"\nout vec4 o;\nvoid main() { o = qol_fn(); }\n"
 			_, fail_ok := oregl.command_create(ctx, oregl.Command_Desc{
 				vert  = oregl.GPGPU_FULLSCREEN_VERT,
@@ -554,6 +560,8 @@ void main() {
 				strings.contains(ctx.last_error, "[demo_qol_err]") &&
 				strings.contains(ctx.last_error, "demo_qol_err.glsl:3") &&
 				strings.contains(ctx.last_error, "demo_bad_ident")
+			oregl.set_debug_callback(ctx, prev_cb, prev_ud)
+			oregl.clear_error(ctx)
 		}
 
 		qol_gd_ok := false

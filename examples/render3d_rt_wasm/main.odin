@@ -4,10 +4,10 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "../../oregl"
-import grt "../gothic_rt"
+import r3d "../render3d_rt"
 
 g_ctx: ^oregl.Context
-g_eng: ^grt.Engine
+g_eng: ^r3d.Engine
 g_ready: bool
 g_self_test_passed: bool
 
@@ -22,24 +22,24 @@ main :: proc() {
 		profile          = true,
 	})
 	if !ok {
-		fmt.eprintln("oregl gothic wasm init failed")
+		fmt.eprintln("oregl render3d_rt wasm init failed")
 		return
 	}
 	g_ctx = ctx
 
 	cw, ch := ctx.backend.drawing_buffer_size(&ctx.backend)
-	eng, eok := grt.engine_init(ctx, cw, ch)
+	eng, eok := r3d.engine_init(ctx, cw, ch)
 	if !eok {
-		fmt.eprintln("gothic_rt engine_init failed:", ctx.last_error)
+		fmt.eprintln("render3d_rt engine_init failed:", ctx.last_error)
 		return
 	}
 	g_eng = eng
 	g_ready = true
 
-	passed, gl_err := grt.engine_run_smoke_verification(g_eng, false)
+	passed, gl_err := r3d.engine_run_smoke_verification(g_eng, false)
 	g_self_test_passed = passed
 	fmt.printf(
-		"OREGL_GOTHIC_WASM_READY float_fbo=%v timer_query=%v self_test=%v res=%dx%d gl_err=%d\n",
+		"OREGL_RENDER3D_RT_WASM_READY float_fbo=%v timer_query=%v self_test=%v res=%dx%d gl_err=%d\n",
 		ctx.limits.color_buffer_float,
 		ctx.limits.timer_query,
 		passed,
@@ -56,7 +56,7 @@ frame_step :: proc "contextless" (dt: f64) -> bool {
 		return false
 	}
 	free_all(context.temp_allocator)
-	grt.engine_step_and_render(g_eng, f32(dt))
+	r3d.engine_step_and_render(g_eng, f32(dt))
 	return true
 }
 
@@ -64,7 +64,7 @@ frame_step :: proc "contextless" (dt: f64) -> bool {
 resize_canvas :: proc "contextless" (w, h: i32) {
 	context = runtime.default_context()
 	if g_ready {
-		grt.engine_resize(g_eng, w, h)
+		r3d.engine_resize(g_eng, w, h)
 	}
 }
 
@@ -82,7 +82,7 @@ on_context_restored :: proc "contextless" () {
 	if g_ctx != nil {
 		oregl.notify_context_restored(g_ctx)
 		if g_ready {
-			grt.engine_on_context_restored(g_eng)
+			r3d.engine_on_context_restored(g_eng)
 		}
 	}
 }
@@ -110,9 +110,9 @@ move_camera :: proc "contextless" (fwd_amt, right_amt: f32) {
 	if !g_ready {
 		return
 	}
-	flat_fwd := grt.v3_norm({g_eng.cam.fwd[0], 0, g_eng.cam.fwd[2]})
-	g_eng.cam.target = grt.v3_add(g_eng.cam.target, grt.v3_scale(flat_fwd, fwd_amt))
-	g_eng.cam.target = grt.v3_add(g_eng.cam.target, grt.v3_scale(g_eng.cam.right, right_amt))
+	flat_fwd := r3d.v3_norm({g_eng.cam.fwd[0], 0, g_eng.cam.fwd[2]})
+	g_eng.cam.target = r3d.v3_add(g_eng.cam.target, r3d.v3_scale(flat_fwd, fwd_amt))
+	g_eng.cam.target = r3d.v3_add(g_eng.cam.target, r3d.v3_scale(g_eng.cam.right, right_amt))
 	g_eng.cam.target[0] = clamp(g_eng.cam.target[0], f32(-6.5), f32(6.5))
 	g_eng.cam.target[2] = clamp(g_eng.cam.target[2], f32(-6.5), f32(6.5))
 }
@@ -121,7 +121,7 @@ move_camera :: proc "contextless" (fwd_amt, right_amt: f32) {
 launch_projectile :: proc "contextless" () {
 	context = runtime.default_context()
 	if g_ready {
-		grt.launch_projectile(&g_eng.pw, &g_eng.cam, g_eng.settings.spawn_type)
+		r3d.launch_projectile(&g_eng.pw, &g_eng.cam, g_eng.settings.spawn_type)
 	}
 }
 
@@ -129,7 +129,7 @@ launch_projectile :: proc "contextless" () {
 drop_eight :: proc "contextless" () {
 	context = runtime.default_context()
 	if g_ready {
-		grt.drop_eight(&g_eng.pw, g_eng.settings.spawn_type)
+		r3d.drop_eight(&g_eng.pw, g_eng.settings.spawn_type)
 	}
 }
 
@@ -144,14 +144,14 @@ clear_bodies :: proc "contextless" () {
 set_preset :: proc "contextless" (id: i32) {
 	context = runtime.default_context()
 	if g_ready && id >= 0 && id <= 3 {
-		grt.load_preset(&g_eng.pw, grt.Preset_Kind(id))
+		r3d.load_preset(&g_eng.pw, r3d.Preset_Kind(id))
 	}
 }
 
 @(export)
 set_spawn_type :: proc "contextless" (id: i32) {
 	if g_ready && id >= 0 && id <= 5 {
-		g_eng.settings.spawn_type = grt.Body_Kind(id)
+		g_eng.settings.spawn_type = r3d.Body_Kind(id)
 	}
 }
 
@@ -180,21 +180,21 @@ set_wind :: proc "contextless" (v: f32) {
 set_render_scale :: proc "contextless" (w: i32) {
 	context = runtime.default_context()
 	if g_ready {
-		grt.engine_set_render_scale(g_eng, w)
+		r3d.engine_set_render_scale(g_eng, w)
 	}
 }
 
 @(export)
 set_view_mode :: proc "contextless" (m: i32) {
 	if g_ready && m >= 0 && m <= 5 {
-		g_eng.settings.view_mode = grt.View_Mode(m)
+		g_eng.settings.view_mode = r3d.View_Mode(m)
 	}
 }
 
 @(export)
 set_gi_mode :: proc "contextless" (m: i32) {
 	if g_ready && m >= 0 && m <= 2 {
-		g_eng.settings.gi_mode = grt.GI_Mode(m)
+		g_eng.settings.gi_mode = r3d.GI_Mode(m)
 	}
 }
 

@@ -1529,9 +1529,11 @@ scene3_render :: proc(sc: ^Showcase, view, proj, vp: matrix[4, 4]f32, eye: [3]f3
 }
 
 S4_TEX_W :: 64
-S4_SEG_U :: 96
-S4_SEG_V :: 20
-S4_VERT_COUNT :: S4_SEG_U * S4_SEG_V
+S4_SEG_U :: 128
+S4_SEG_V :: 24
+S4_RING_U :: S4_SEG_U + 1
+S4_RING_V :: S4_SEG_V + 1
+S4_VERT_COUNT :: S4_RING_U * S4_RING_V
 S4_TRI_COUNT :: S4_SEG_U * S4_SEG_V * 2
 S4_IDX_COUNT :: S4_TRI_COUNT * 3
 
@@ -1586,7 +1588,7 @@ void main() {
 	float s = sin(a);
 	mat3 rot = mat3(vec3(c, 0.0, s), vec3(0.0, 1.0, 0.0), vec3(-s, 0.0, c));
 
-	float pulse = 1.0 + 0.08 * sin(pd.w * 24.0 - u_time_res.x * 2.5);
+	float pulse = 1.0 + 0.08 * sin(pd.w * 25.1327412 - u_time_res.x * 2.5);
 	vec3 wp = rot * (pd.xyz * pulse);
 	v_world_pos = wp;
 	v_normal = normalize(rot * nd.xyz);
@@ -1623,7 +1625,7 @@ void main() {
 		float h = fract(float(v_tri_id) * 0.6180339);
 		base = 0.5 + 0.5 * cos(6.28318 * (h + vec3(0.1, 0.4, 0.7)));
 	} else {
-		base = mix(vec3(0.12, 0.65, 1.0), vec3(1.0, 0.32, 0.72), v_uv.y);
+		base = mix(vec3(0.12, 0.65, 1.0), vec3(1.0, 0.32, 0.72), 0.5 - 0.5 * cos(v_uv.y * 6.2831853));
 	}
 
 	float diff = max(dot(N, L), 0.0);
@@ -1813,25 +1815,64 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 		return {r * math.cos(pf * t), 0.72 * math.sin(qf * t), r * math.sin(pf * t)}
 	}
 
-	tube_r: f32 = 0.28
+	pts: [S4_SEG_U][3]f32
+	tans: [S4_SEG_U][3]f32
+	norms: [S4_SEG_U][3]f32
+	eps :: f32(0.002)
 	for iu in 0 ..< S4_SEG_U {
-		u := f32(iu) / f32(S4_SEG_U)
-		t := u * math.TAU
-		p0 := knot_eval(t, pf, qf)
-		p1 := knot_eval(t + 0.005, pf, qf)
-		tangent := linalg.normalize(p1 - p0)
-		up := math.abs(tangent[1]) < 0.9 ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0}
-		binorm := linalg.normalize(linalg.cross(tangent, up))
-		normal := linalg.cross(binorm, tangent)
+		t := (f32(iu) / f32(S4_SEG_U)) * math.TAU
+		pts[iu] = knot_eval(t, pf, qf)
+		tans[iu] = linalg.normalize(knot_eval(t + eps, pf, qf) - knot_eval(t - eps, pf, qf))
+	}
 
-		for iv in 0 ..< S4_SEG_V {
+	init_n := pts[0] - tans[0] * linalg.dot(pts[0], tans[0])
+	if linalg.length2(init_n) < 1e-6 {
+		up := math.abs(tans[0][1]) < 0.9 ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0}
+		init_n = up - tans[0] * linalg.dot(up, tans[0])
+	}
+	norms[0] = linalg.normalize(init_n)
+
+	for iu in 1 ..< S4_SEG_U {
+		prev_n := norms[iu - 1]
+		proj_n := prev_n - tans[iu] * linalg.dot(prev_n, tans[iu])
+		if linalg.length2(proj_n) < 1e-6 {
+			up := math.abs(tans[iu][1]) < 0.9 ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0}
+			proj_n = up - tans[iu] * linalg.dot(up, tans[iu])
+		}
+		norms[iu] = linalg.normalize(proj_n)
+	}
+
+	b0 := linalg.cross(tans[0], norms[0])
+	close_proj := norms[S4_SEG_U - 1] - tans[0] * linalg.dot(norms[S4_SEG_U - 1], tans[0])
+	err_angle: f32 = 0
+	if linalg.length2(close_proj) >= 1e-6 {
+		n_close := linalg.normalize(close_proj)
+		err_angle = math.atan2(linalg.dot(n_close, b0), linalg.dot(n_close, norms[0]))
+	}
+
+	tube_r: f32 = 0.28
+	for iu in 0 ..< S4_RING_U {
+		u := f32(iu) / f32(S4_SEG_U)
+		ri := iu == S4_SEG_U ? 0 : iu
+		twist := iu == S4_SEG_U ? f32(0.0) : -err_angle * u
+		ct := math.cos(twist)
+		st := math.sin(twist)
+		p0 := pts[ri]
+		tangent := tans[ri]
+		base_n := norms[ri]
+		base_b := linalg.cross(tangent, base_n)
+		normal := linalg.normalize(base_n * ct + base_b * st)
+		binorm := linalg.cross(tangent, normal)
+
+		for iv in 0 ..< S4_RING_V {
 			v := f32(iv) / f32(S4_SEG_V)
-			ang := v * math.TAU
+			rv := iv == S4_SEG_V ? 0 : iv
+			ang := (f32(rv) / f32(S4_SEG_V)) * math.TAU
 			ca := math.cos(ang)
 			sa := math.sin(ang)
 			n := linalg.normalize(normal * ca + binorm * sa)
 			wp := p0 + n * tube_r
-			vi := iu * S4_SEG_V + iv
+			vi := iu * S4_RING_V + iv
 			pos_data[vi] = {wp[0], wp[1], wp[2], u}
 			norm_data[vi] = {n[0], n[1], n[2], v}
 		}
@@ -1839,13 +1880,11 @@ build_torus_knot_textures :: proc(sc: ^Showcase, p_in, q_in: i32) {
 
 	out_i := 0
 	for iu in 0 ..< S4_SEG_U {
-		iu1 := (iu + 1) % S4_SEG_U
 		for iv in 0 ..< S4_SEG_V {
-			iv1 := (iv + 1) % S4_SEG_V
-			a := u32(iu * S4_SEG_V + iv)
-			b := u32(iu1 * S4_SEG_V + iv)
-			c := u32(iu1 * S4_SEG_V + iv1)
-			d := u32(iu * S4_SEG_V + iv1)
+			a := u32(iu * S4_RING_V + iv)
+			b := u32((iu + 1) * S4_RING_V + iv)
+			c := u32((iu + 1) * S4_RING_V + (iv + 1))
+			d := u32(iu * S4_RING_V + (iv + 1))
 			idx_data[out_i + 0] = a
 			idx_data[out_i + 1] = b
 			idx_data[out_i + 2] = c
@@ -2130,12 +2169,13 @@ void main() {
 
 S10_DISPLAY_FRAG :: `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec2 v_uv;
 
 uniform sampler2D u_alias;
 uniform sampler2D u_msaa;
 uniform sampler2D u_pbo;
-uniform sampler2D u_comp;
+uniform sampler2DArray u_comp;
 uniform sampler2D u_copy;
 uniform vec2 u_res;
 uniform float u_split;
@@ -2178,7 +2218,7 @@ void main() {
 		if (v_uv.x >= c_min.x && v_uv.x <= c_max.x && v_uv.y >= c_min.y && v_uv.y <= c_max.y) {
 			vec2 iu = (v_uv - c_min) / (c_max - c_min);
 			float b = step(0.96, max(abs(iu.x - 0.5) * 2.0, abs(iu.y - 0.5) * 2.0));
-			col = mix(texture(u_comp, iu).rgb, vec3(0.95, 0.52, 1.0), b);
+			col = mix(texture(u_comp, vec3(iu, 1.0)).rgb, vec3(0.95, 0.52, 1.0), b);
 		}
 	}
 
@@ -2190,12 +2230,147 @@ rgb565_pack :: proc(r, g, b: u8) -> u16 {
 	return (u16(r >> 3) << 11) | (u16(g >> 2) << 5) | u16(b >> 3)
 }
 
+s10_comp_block_size :: proc(kind: i32) -> int {
+	switch kind {
+	case 1, 2:
+		return 8
+	case 3:
+		return 16
+	}
+	return 4
+}
+
+encode_s10_comp_block :: proc(dst: []u8, kind: i32, r, g, b: u8) {
+	switch kind {
+	case 1:
+		c0 := rgb565_pack(r, g, b)
+		c1 := rgb565_pack(r / 2, g / 2, b / 2)
+		if c0 <= c1 {
+			if c1 > 0 {
+				c1 -= 1
+			} else {
+				c0 = 1
+			}
+		}
+		dst[0] = u8(c0 & 0xFF)
+		dst[1] = u8(c0 >> 8)
+		dst[2] = u8(c1 & 0xFF)
+		dst[3] = u8(c1 >> 8)
+		dst[4] = 0
+		dst[5] = 0
+		dst[6] = 0
+		dst[7] = 0
+	case 2:
+		r4 := r >> 4
+		g4 := g >> 4
+		b4 := b >> 4
+		dst[0] = (r4 << 4) | r4
+		dst[1] = (g4 << 4) | g4
+		dst[2] = (b4 << 4) | b4
+		dst[3] = 0
+		dst[4] = 0
+		dst[5] = 0
+		dst[6] = 0
+		dst[7] = 0
+	case 3:
+		r16 := u16(r) * 257
+		g16 := u16(g) * 257
+		b16 := u16(b) * 257
+		dst[0] = 0xFC
+		dst[1] = 0xFD
+		dst[2] = 0xFF
+		dst[3] = 0xFF
+		dst[4] = 0xFF
+		dst[5] = 0xFF
+		dst[6] = 0xFF
+		dst[7] = 0xFF
+		dst[8] = u8(r16 & 0xFF)
+		dst[9] = u8(r16 >> 8)
+		dst[10] = u8(g16 & 0xFF)
+		dst[11] = u8(g16 >> 8)
+		dst[12] = u8(b16 & 0xFF)
+		dst[13] = u8(b16 >> 8)
+		dst[14] = 0xFF
+		dst[15] = 0xFF
+	case:
+		dst[0] = r
+		dst[1] = g
+		dst[2] = b
+		dst[3] = 255
+	}
+}
+
+fill_s10_comp_solid :: proc(dst: []u8, kind: i32, w, h: int, r, g, b: u8) {
+	if kind == 0 {
+		for i in 0 ..< w * h {
+			off := i * 4
+			encode_s10_comp_block(dst[off:off + 4], 0, r, g, b)
+		}
+		return
+	}
+	bsz := s10_comp_block_size(kind)
+	bw := w / 4
+	bh := h / 4
+	for i in 0 ..< bw * bh {
+		off := i * bsz
+		encode_s10_comp_block(dst[off:off + bsz], kind, r, g, b)
+	}
+}
+
+scene10_comp_byte_size :: proc(kind: i32, w, h: int) -> int {
+	if kind == 0 {
+		return w * h * 4
+	}
+	return (w / 4) * (h / 4) * s10_comp_block_size(kind)
+}
+
+scene10_upload_comp_patches :: proc(ctx: ^oregl.Context, tex: oregl.Texture_Handle, kind: i32) -> bool {
+	cpu_w :: 32
+	cpu_h :: 32
+	cpu_bytes := scene10_comp_byte_size(kind, cpu_w, cpu_h)
+	cpu_patch := make([]u8, cpu_bytes)
+	defer delete(cpu_patch)
+	fill_s10_comp_solid(cpu_patch, kind, cpu_w, cpu_h, 240, 130, 25)
+	if !oregl.texture_subimage(ctx, tex, cpu_patch, x = 16, y = 16, w = cpu_w, h = cpu_h, z = 1, d = 1) {
+		return false
+	}
+
+	pbo_w :: 16
+	pbo_h :: 16
+	pbo_pad :: 64
+	pbo_bytes := scene10_comp_byte_size(kind, pbo_w, pbo_h)
+	pbo_data := make([]u8, pbo_pad + pbo_bytes)
+	defer delete(pbo_data)
+	fill_s10_comp_solid(pbo_data[pbo_pad:], kind, pbo_w, pbo_h, 30, 235, 110)
+
+	pbo, pbo_ok := oregl.buffer_create_slice(ctx, pbo_data, .Pixel_Unpack, .Stream_Draw)
+	if !pbo_ok {
+		return false
+	}
+	defer oregl.buffer_destroy(ctx, pbo)
+
+	return oregl.texture_subimage_from_buffer(
+		ctx,
+		tex,
+		pbo,
+		byte_offset = pbo_pad,
+		x           = 32,
+		y           = 32,
+		w           = pbo_w,
+		h           = pbo_h,
+		z           = 1,
+		d           = 1,
+		image_size  = pbo_bytes,
+	)
+}
+
 build_s10_compressed_texture :: proc(ctx: ^oregl.Context) -> (oregl.Texture_Handle, i32, bool) {
 	BW :: S10_COMP_RES / 4
 	BH :: S10_COMP_RES / 4
 
 	if ctx.limits.compressed_texture_s3tc {
-		blocks := make([]u8, BW * BH * 8)
+		layer_bytes := BW * BH * 8
+		blocks := make([]u8, layer_bytes * 2)
 		defer delete(blocks)
 		for by in 0 ..< BH {
 			for bx in 0 ..< BW {
@@ -2219,22 +2394,33 @@ build_s10_compressed_texture :: proc(ctx: ^oregl.Context) -> (oregl.Texture_Hand
 				blocks[off + 7] = 0xE4
 			}
 		}
+		fill_s10_comp_solid(blocks[layer_bytes:], 1, S10_COMP_RES, S10_COMP_RES, 30, 50, 150)
 		tex, ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+			target     = .Tex_2D_Array,
 			width      = S10_COMP_RES,
 			height     = S10_COMP_RES,
+			depth      = 2,
 			format     = .BC1_RGBA,
-			min_filter = .Linear,
-			mag_filter = .Linear,
+			min_filter = .Nearest,
+			mag_filter = .Nearest,
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
-			persistent = true,
+			persistent = false,
 			data       = blocks,
 		})
-		return tex, 1, ok
+		if !ok {
+			return {}, 1, false
+		}
+		if !scene10_upload_comp_patches(ctx, tex, 1) {
+			oregl.texture_destroy(ctx, tex)
+			return {}, 1, false
+		}
+		return tex, 1, true
 	}
 
 	if ctx.limits.compressed_texture_etc {
-		blocks := make([]u8, BW * BH * 8)
+		layer_bytes := BW * BH * 8
+		blocks := make([]u8, layer_bytes * 2)
 		defer delete(blocks)
 		for by in 0 ..< BH {
 			for bx in 0 ..< BW {
@@ -2256,22 +2442,33 @@ build_s10_compressed_texture :: proc(ctx: ^oregl.Context) -> (oregl.Texture_Hand
 				blocks[off + 7] = 0x55
 			}
 		}
+		fill_s10_comp_solid(blocks[layer_bytes:], 2, S10_COMP_RES, S10_COMP_RES, 30, 50, 150)
 		tex, ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+			target     = .Tex_2D_Array,
 			width      = S10_COMP_RES,
 			height     = S10_COMP_RES,
+			depth      = 2,
 			format     = .ETC2_RGB8,
-			min_filter = .Linear,
-			mag_filter = .Linear,
+			min_filter = .Nearest,
+			mag_filter = .Nearest,
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
-			persistent = true,
+			persistent = false,
 			data       = blocks,
 		})
-		return tex, 2, ok
+		if !ok {
+			return {}, 2, false
+		}
+		if !scene10_upload_comp_patches(ctx, tex, 2) {
+			oregl.texture_destroy(ctx, tex)
+			return {}, 2, false
+		}
+		return tex, 2, true
 	}
 
 	if ctx.limits.compressed_texture_astc {
-		blocks := make([]u8, BW * BH * 16)
+		layer_bytes := BW * BH * 16
+		blocks := make([]u8, layer_bytes * 2)
 		defer delete(blocks)
 		for by in 0 ..< BH {
 			for bx in 0 ..< BW {
@@ -2298,21 +2495,32 @@ build_s10_compressed_texture :: proc(ctx: ^oregl.Context) -> (oregl.Texture_Hand
 				blocks[off + 15] = 0xFF
 			}
 		}
+		fill_s10_comp_solid(blocks[layer_bytes:], 3, S10_COMP_RES, S10_COMP_RES, 30, 50, 150)
 		tex, ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+			target     = .Tex_2D_Array,
 			width      = S10_COMP_RES,
 			height     = S10_COMP_RES,
+			depth      = 2,
 			format     = .ASTC_4x4,
-			min_filter = .Linear,
-			mag_filter = .Linear,
+			min_filter = .Nearest,
+			mag_filter = .Nearest,
 			wrap_s     = .Clamp_To_Edge,
 			wrap_t     = .Clamp_To_Edge,
-			persistent = true,
+			persistent = false,
 			data       = blocks,
 		})
-		return tex, 3, ok
+		if !ok {
+			return {}, 3, false
+		}
+		if !scene10_upload_comp_patches(ctx, tex, 3) {
+			oregl.texture_destroy(ctx, tex)
+			return {}, 3, false
+		}
+		return tex, 3, true
 	}
 
-	pixels := make([]u8, S10_COMP_RES * S10_COMP_RES * 4)
+	layer_bytes := S10_COMP_RES * S10_COMP_RES * 4
+	pixels := make([]u8, layer_bytes * 2)
 	defer delete(pixels)
 	for y in 0 ..< S10_COMP_RES {
 		for x in 0 ..< S10_COMP_RES {
@@ -2324,18 +2532,92 @@ build_s10_compressed_texture :: proc(ctx: ^oregl.Context) -> (oregl.Texture_Hand
 			pixels[off + 3] = 255
 		}
 	}
+	fill_s10_comp_solid(pixels[layer_bytes:], 0, S10_COMP_RES, S10_COMP_RES, 30, 50, 150)
 	tex, ok := oregl.texture_create(ctx, oregl.Texture_Desc{
+		target     = .Tex_2D_Array,
 		width      = S10_COMP_RES,
 		height     = S10_COMP_RES,
+		depth      = 2,
 		format     = .RGBA8,
-		min_filter = .Linear,
-		mag_filter = .Linear,
+		min_filter = .Nearest,
+		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
-		persistent = true,
+		persistent = false,
 		data       = pixels,
 	})
-	return tex, 0, ok
+	if !ok {
+		return {}, 0, false
+	}
+	if !scene10_upload_comp_patches(ctx, tex, 0) {
+		oregl.texture_destroy(ctx, tex)
+		return {}, 0, false
+	}
+	return tex, 0, true
+}
+
+scene10_verify_compressed_array :: proc(sc: ^Showcase) -> bool {
+	if sc == nil || sc.s10.comp_tex.id == 0 {
+		return false
+	}
+	ctx := sc.ctx
+	fb, fb_ok := oregl.framebuffer_create(ctx, oregl.Framebuffer_Desc{
+		width        = S10_COMP_RES,
+		height       = S10_COMP_RES,
+		color_format = .RGBA8,
+		color_filter = .Nearest,
+		color_wrap   = .Clamp_To_Edge,
+	})
+	if !fb_ok {
+		return false
+	}
+	defer oregl.framebuffer_destroy(ctx, fb)
+
+	verify_frag := `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+in vec2 v_uv;
+uniform sampler2DArray u_comp;
+out vec4 o_color;
+void main() {
+	o_color = texture(u_comp, vec3(v_uv, 1.0));
+}
+`
+	pass, pass_ok := oregl.compute_pass_create(ctx, oregl.Compute_Pass_Desc{
+		frag  = verify_frag,
+		label = "s10_comp_verify",
+	})
+	if !pass_ok {
+		return false
+	}
+	defer oregl.compute_pass_destroy(ctx, &pass)
+
+	u := [1]oregl.Uniform_Binding{{name = "u_comp", value = sc.s10.comp_tex}}
+	if !oregl.compute_pass_dispatch(ctx, pass, fb, u[:]) {
+		return false
+	}
+
+	px := make([]u8, S10_COMP_RES * S10_COMP_RES * 4)
+	defer delete(px)
+	if !oregl.read_pixels(ctx, oregl.Read_Options{
+		framebuffer = fb,
+		width       = S10_COMP_RES,
+		height      = S10_COMP_RES,
+		format      = .RGBA8,
+	}, px) {
+		return false
+	}
+
+	base_off := (4 * S10_COMP_RES + 4) * 4
+	cpu_off := (20 * S10_COMP_RES + 20) * 4
+	pbo_off := (40 * S10_COMP_RES + 40) * 4
+
+	base_ok := int(px[base_off + 2]) > int(px[base_off + 0]) + 40 && int(px[base_off + 2]) > int(px[base_off + 1]) + 30
+	cpu_ok := int(px[cpu_off + 0]) > 170 && int(px[cpu_off + 0]) > int(px[cpu_off + 2]) + 90
+	pbo_ok := int(px[pbo_off + 1]) > 170 && int(px[pbo_off + 1]) > int(px[pbo_off + 0]) + 70
+	gl_ok := oregl.get_error(ctx) == oregl.GL_NO_ERROR
+
+	return base_ok && cpu_ok && pbo_ok && gl_ok
 }
 
 scene10_upload_pbo :: proc(sc: ^Showcase, t: f32) {
@@ -2366,6 +2648,15 @@ scene10_upload_pbo :: proc(sc: ^Showcase, t: f32) {
 scene10_on_restored :: proc(sc: ^Showcase) {
 	if sc.s10.pbo_buf.id != 0 && sc.s10.pbo_stage.id != 0 && sc.s10.pbo_tex.id != 0 {
 		scene10_upload_pbo(sc, sc.time)
+	}
+	if sc.s10.comp_tex.id != 0 {
+		oregl.texture_destroy(sc.ctx, sc.s10.comp_tex)
+		sc.s10.comp_tex = {}
+	}
+	tex, kind, ok := build_s10_compressed_texture(sc.ctx)
+	if ok {
+		sc.s10.comp_tex = tex
+		sc.s10.comp_kind = kind
 	}
 }
 

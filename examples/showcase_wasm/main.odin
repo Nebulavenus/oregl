@@ -59,6 +59,7 @@ frame_step :: proc "contextless" (dt: f64) -> bool {
 	if !g_ready {
 		return false
 	}
+	free_all(context.temp_allocator)
 	sc.showcase_step_and_render(g_sc, f32(dt))
 	return true
 }

@@ -27,7 +27,13 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Build, Test, and Run Demos
 
 ```powershell
-# Typecheck all 18 native + js_wasm32 packages, verify shdc outputs, and validate GLSL shaders (ES 3.00 + GL 330 + linking)
+# Show all actions, flags, and demos
+.\build.ps1 help
+
+# Library-only check (oregl native + js_wasm32, tools/shdc, tests)
+.\build.ps1 check-lib
+
+# Full check: library + shdc -check + GLSL validation (ES 3.00 + GL 330 + linking) + all examples
 .\build.ps1 check
 .\build.ps1 shdc                            # Optional Sokol-style GLSL -> shaders_gen.odin reflection codegen
 .\build.ps1 shaders                         # Run shdc + glslangValidator ES 3.00 / GL 330 / stage-link check
@@ -35,7 +41,14 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 # Run unit tests (Mock backend) + native SDL3/OpenGL GPU integration tests (0 leaks)
 .\build.ps1 test
 
-# Full-Library Interactive WebGL2 Showcase (11 scenes + lil-gui + embedded technique guides)
+# Smoke-test all 4 native examples (--smoke-test + leak check) and build all native + WASM examples
+.\build.ps1 smoke
+.\build.ps1 examples
+.\build.ps1 examples -Release
+
+# Full-Library Interactive Showcase (11 scenes, native SDL3/GL & WebGL2 + lil-gui)
+.\build.ps1 run-native -Demo showcase
+.\build.ps1 run-native -Demo showcase --smoke-test
 .\build.ps1 run-wasm -Demo showcase -Port 8080
 .\build.ps1 serve -Demo showcase -Port 8080
 
@@ -44,22 +57,21 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 .\build.ps1 run-native --smoke-test         # Headless GPU smoke test + leak check
 .\build.ps1 run-wasm -Port 8080             # Build WebGL2 WASM and open in browser
 
-# Gothic Hybrid-RT + XPBD Physics Engine showcase
-.\build.ps1 run-native -Demo gothic
-.\build.ps1 run-native -Demo gothic --smoke-test
-.\build.ps1 run-wasm -Demo gothic -Port 8080
+# Render3D RT (Hybrid G-Buffer + Ray Tracing + XPBD Physics Engine)
+.\build.ps1 run-native -Demo render3d_rt
+.\build.ps1 run-native -Demo render3d_rt --smoke-test
+.\build.ps1 run-wasm -Demo render3d_rt -Port 8080
 
 # Render2D Pixel-Art Fluid + 4-Mode 2D Lighting/GI (Raymarch / JFA SDF / Radiance Cascades / Darkwood)
 .\build.ps1 run-native -Demo render2d
 .\build.ps1 run-native -Demo render2d --smoke-test
 .\build.ps1 run-wasm -Demo render2d -Port 8080
 
-# Optimized release builds (native + WASM)
+# Optimized release builds (native + WASM for selected demo)
 .\build.ps1 release
-.\build.ps1 release -Demo gothic
+.\build.ps1 release -Demo showcase
+.\build.ps1 release -Demo render3d_rt
 .\build.ps1 release -Demo render2d
-.\build.ps1 wasm -Demo showcase             # Build showcase WASM (build/web_showcase/oregl_showcase.wasm)
-.\build.ps1 release -Demo showcase          # Optimized showcase WASM (+ default native build)
 ```
 
 ---
@@ -148,17 +160,20 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 
 ## Included Showcases
 
-1. **Full-Library Interactive WebGL2 Showcase** ([`examples/showcase`](examples/showcase), [`examples/showcase_wasm`](examples/showcase_wasm)):
-   - 11 interactive scenes with offline-bundled `lil-gui`, live telemetry, capability inspection, and embedded technique guides (`.\build.ps1 run-wasm -Demo showcase`).
-   - Covers Instanced PBR (`matrix_cols`, scopes, transparent sorting, live `command_reload_shader`), MRT Deferred + Post-Process (`pass_begin`, `transient_alloc_ubo`), PCF Shadow Maps + Samplers + `Tex_2D_Array`, Dynamic `Framebuffer_Cube` + Stencil Portals + `query_is_pending` Occlusion Queries, Programmable Vertex Pulling + Wide Lines + `R32UI` Visibility Buffer (`Pass_Desc.clear_color_u32`), 2D `Ping_Pong` + `reduction_run_gpu` + `Async_Readback`, 3D `Ping_Pong_3D` Raymarching, `TF_Ping_Pong` (`.Separate` SOA) Particles, `Scatter_Pass` Physarum + 64-Bin GPU Histogram, `Prefix_Scan` GPU Stream Compaction, and MSAA `resolve_fbo` + `texture_copy_from_framebuffer` + `Pixel_Unpack` PBO Streaming + Compressed Textures + live `WEBGL_lose_context` recovery.
+1. **Full-Library Interactive Showcase** ([`examples/showcase`](examples/showcase), [`examples/showcase_native`](examples/showcase_native), [`examples/showcase_wasm`](examples/showcase_wasm)):
+   - 11 interactive scenes on both Native SDL3 + OpenGL 3.3 Core (`.\build.ps1 run-native -Demo showcase`) and WebGL2 with offline-bundled `lil-gui`, live telemetry, capability inspection, and embedded technique guides (`.\build.ps1 run-wasm -Demo showcase`).
+   - Covers Instanced PBR (`matrix_cols`, scopes, transparent sorting, live `command_reload_shader`), MRT Deferred + Post-Process (`pass_begin`, `transient_alloc_ubo`), PCF Shadow Maps + Samplers + `Tex_2D_Array`, Dynamic `Framebuffer_Cube` + Stencil Portals + `query_is_pending` Occlusion Queries, Programmable Vertex Pulling + Wide Lines + `R32UI` Visibility Buffer (`Pass_Desc.clear_color_u32`), 2D `Ping_Pong` + `reduction_run_gpu` + `Async_Readback`, 3D `Ping_Pong_3D` Raymarching, `TF_Ping_Pong` (`.Separate` SOA) Particles, `Scatter_Pass` Physarum + 64-Bin GPU Histogram, `Prefix_Scan` GPU Stream Compaction, and MSAA `resolve_fbo` + `texture_copy_from_framebuffer` + `Pixel_Unpack` PBO Streaming + 2-layer compressed `.Tex_2D_Array` partial-offset CPU/PBO `CompressedTexSubImage3D` verification + live `WEBGL_lose_context` recovery.
 2. **Default GPGPU Demo** ([`examples/demo_shared`](examples/demo_shared), [`examples/native`](examples/native), [`examples/wasm`](examples/wasm)):
    - Gray-Scott reaction-diffusion PDE on a `Ping_Pong` `RGBA32F` grid (`Compute_Pass`).
    - 512 GPU-simulated particles via `TF_Ping_Pong` Transform Feedback rendered with scoped additive instancing.
    - `Reduction_Pyramid` GPU sum verification and built-in GPU self-test.
-3. **Gothic Hybrid-RT + XPBD Physics Engine** ([`examples/gothic_rt`](examples/gothic_rt), [`examples/gothic_rt_native`](examples/gothic_rt_native), [`examples/gothic_rt_wasm`](examples/gothic_rt_wasm)):
+3. **Render3D RT (Hybrid G-Buffer + Ray Tracing + XPBD Physics Engine)** ([`examples/render3d_rt`](examples/render3d_rt), [`examples/render3d_rt_native`](examples/render3d_rt_native), [`examples/render3d_rt_wasm`](examples/render3d_rt_wasm)):
    - Instanced 4-MRT G-Buffer (`RGBA32F` + 3× `RGBA16F` + `Depth24`) with unjittered motion vectors.
    - Binned SAH 2-level BVH (`BLAS` + `TLAS`) for triangle-mesh braziers, `16×8×16` `.RGBA8UI` 3D light grid, and Lightweight ReSTIR DI.
    - Blue-noise disk-sampled soft sun and torch/orb area shadows, 1-bounce GI + screen-space radiance feedback, volumetric god-rays, depth-weighted TAA with toggleable sub-pixel jitter, shared-depth forward sparks (`Transient_Buffer`), deterministic XPBD rigid-body + cloth physics, and live GPU/CPU telemetry.
+4. **Render2D Pixel-Art Fluid & 4-Mode 2D Lighting/GI** ([`examples/render2d`](examples/render2d), [`examples/render2d_native`](examples/render2d_native), [`examples/render2d_wasm`](examples/render2d_wasm)):
+   - `320×180` pixel-art 2D fluid smoke simulation (`160×90` advection + vorticity + wall deflection), 4-MRT instanced sprites, mirrored water reflections, and multi-stage bloom + CRT/film-grain presentation.
+   - 4 selectable lighting/GI engines (`Raymarch_28`, `JFA_SDF`, 2-level/4-level `Radiance_Cascades`, and `Generic_Raymarch`) plus a 4-room interactive Darkwood horror showcase.
 
 ---
 

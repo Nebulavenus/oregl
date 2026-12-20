@@ -1,4 +1,4 @@
-package gothic_rt
+package render3d_rt
 
 import "core:math"
 

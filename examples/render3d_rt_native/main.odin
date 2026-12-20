@@ -7,7 +7,7 @@ import "core:os"
 import gl "vendor:OpenGL"
 import sdl "vendor:sdl3"
 import "../../oregl"
-import grt "../gothic_rt"
+import r3d "../render3d_rt"
 
 main :: proc() {
 	smoke_mode := false
@@ -22,7 +22,7 @@ main :: proc() {
 	defer mem.tracking_allocator_destroy(&track)
 	context.allocator = mem.tracking_allocator(&track)
 
-	exit_code := run_gothic_native(smoke_mode)
+	exit_code := run_render3d_native(smoke_mode)
 
 	if len(track.allocation_map) > 0 {
 		fmt.eprintf("Memory leaks detected: %d\n", len(track.allocation_map))
@@ -41,7 +41,7 @@ main :: proc() {
 	}
 }
 
-run_gothic_native :: proc(smoke_mode: bool) -> int {
+run_render3d_native :: proc(smoke_mode: bool) -> int {
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintln("SDL_Init failed:", sdl.GetError())
 		return 1
@@ -61,7 +61,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 		flags += {.RESIZABLE}
 	}
 
-	win := sdl.CreateWindow("oregl — Gothic Hybrid G-Buffer + RT Physics Engine", 1280, 720, flags)
+	win := sdl.CreateWindow("oregl — Render3D RT (Hybrid G-Buffer + RT + XPBD Physics)", 1280, 720, flags)
 	if win == nil {
 		fmt.eprintln("SDL_CreateWindow failed:", sdl.GetError())
 		return 1
@@ -93,20 +93,20 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 	}
 	defer oregl.destroy(ctx)
 
-	eng, eok := grt.engine_init(ctx, w, h)
+	eng, eok := r3d.engine_init(ctx, w, h)
 	if !eok {
-		fmt.eprintln("gothic_rt engine_init failed:", ctx.last_error)
+		fmt.eprintln("render3d_rt engine_init failed:", ctx.last_error)
 		return 1
 	}
-	defer grt.engine_destroy(eng)
+	defer r3d.engine_destroy(eng)
 
 	if smoke_mode {
-		passed, gl_err := grt.engine_run_smoke_verification(eng)
+		passed, gl_err := r3d.engine_run_smoke_verification(eng)
 		gl.Finish()
 		_ = oregl.poll_timers(ctx)
-		grt.update_pass_timings(eng)
+		r3d.update_pass_timings(eng)
 		fmt.printf(
-			"OREGL_GOTHIC_NATIVE_SMOKE passed=%v gl_err=%d res=%dx%d bodies=%d awake=%d draws=%d gpu_ms=%.2f phys_ms=%.2f\n",
+			"OREGL_RENDER3D_RT_NATIVE_SMOKE passed=%v gl_err=%d res=%dx%d bodies=%d awake=%d draws=%d gpu_ms=%.2f phys_ms=%.2f\n",
 			passed,
 			gl_err,
 			eng.internal_w,
@@ -135,13 +135,14 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 
 	running := true
 	for running {
+		free_all(context.temp_allocator)
 		ev: sdl.Event
 		for sdl.PollEvent(&ev) {
 			#partial switch ev.type {
 			case .QUIT:
 				running = false
 			case .WINDOW_PIXEL_SIZE_CHANGED:
-				grt.engine_resize(eng, ev.window.data1, ev.window.data2)
+				r3d.engine_resize(eng, ev.window.data1, ev.window.data2)
 			case .MOUSE_BUTTON_DOWN:
 				if ev.button.button == sdl.BUTTON_LEFT {
 					dragging = true
@@ -164,7 +165,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 			case .MOUSE_BUTTON_UP:
 				if ev.button.button == sdl.BUTTON_LEFT {
 					if dragging && !drag_moved {
-						grt.launch_projectile(&eng.pw, &eng.cam, eng.settings.spawn_type)
+						r3d.launch_projectile(&eng.pw, &eng.cam, eng.settings.spawn_type)
 					}
 					dragging = false
 				}
@@ -189,19 +190,19 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 				case sdl.K_Q: key_q = true
 				case sdl.K_E: key_e = true
 				case sdl.K_SPACE:
-					grt.launch_projectile(&eng.pw, &eng.cam, eng.settings.spawn_type)
+					r3d.launch_projectile(&eng.pw, &eng.cam, eng.settings.spawn_type)
 				case sdl.K_O:
-					grt.drop_eight(&eng.pw, eng.settings.spawn_type)
+					r3d.drop_eight(&eng.pw, eng.settings.spawn_type)
 				case sdl.K_C:
 					eng.pw.num_bodies = 0
 				case sdl.K_1:
-					grt.load_preset(&eng.pw, .Courtyard)
+					r3d.load_preset(&eng.pw, .Courtyard)
 				case sdl.K_2:
-					grt.load_preset(&eng.pw, .Jenga)
+					r3d.load_preset(&eng.pw, .Jenga)
 				case sdl.K_3:
-					grt.load_preset(&eng.pw, .Basin)
+					r3d.load_preset(&eng.pw, .Basin)
 				case sdl.K_4:
-					grt.load_preset(&eng.pw, .Stress)
+					r3d.load_preset(&eng.pw, .Stress)
 				case sdl.K_5:
 					eng.settings.spawn_type = .Crate
 				case sdl.K_6:
@@ -225,7 +226,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 				case sdl.K_F6:
 					eng.settings.view_mode = .History_Len
 				case sdl.K_G:
-					eng.settings.gi_mode = grt.GI_Mode((i32(eng.settings.gi_mode) + 1) % 3)
+					eng.settings.gi_mode = r3d.GI_Mode((i32(eng.settings.gi_mode) + 1) % 3)
 				case sdl.K_R:
 					presets := [7]i32{320, 480, 640, 960, 1280, 1600, 1920}
 					next_w: i32 = presets[0]
@@ -235,11 +236,11 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 							break
 						}
 					}
-					grt.engine_set_render_scale(eng, next_w)
+					r3d.engine_set_render_scale(eng, next_w)
 				case sdl.K_LEFTBRACKET:
-					grt.engine_set_render_scale(eng, eng.settings.target_width - 80)
+					r3d.engine_set_render_scale(eng, eng.settings.target_width - 80)
 				case sdl.K_RIGHTBRACKET:
-					grt.engine_set_render_scale(eng, eng.settings.target_width + 80)
+					r3d.engine_set_render_scale(eng, eng.settings.target_width + 80)
 				case sdl.K_T:
 					eng.settings.restir_enable = !eng.settings.restir_enable
 				case sdl.K_J:
@@ -262,17 +263,17 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 		prev_ticks = now
 
 		move_speed := 5.5 * dt
-		flat_fwd := grt.v3_norm({eng.cam.fwd[0], 0, eng.cam.fwd[2]})
-		if key_w { eng.cam.target = grt.v3_add(eng.cam.target, grt.v3_scale(flat_fwd, move_speed)) }
-		if key_s { eng.cam.target = grt.v3_sub(eng.cam.target, grt.v3_scale(flat_fwd, move_speed)) }
-		if key_d { eng.cam.target = grt.v3_add(eng.cam.target, grt.v3_scale(eng.cam.right, move_speed)) }
-		if key_a { eng.cam.target = grt.v3_sub(eng.cam.target, grt.v3_scale(eng.cam.right, move_speed)) }
+		flat_fwd := r3d.v3_norm({eng.cam.fwd[0], 0, eng.cam.fwd[2]})
+		if key_w { eng.cam.target = r3d.v3_add(eng.cam.target, r3d.v3_scale(flat_fwd, move_speed)) }
+		if key_s { eng.cam.target = r3d.v3_sub(eng.cam.target, r3d.v3_scale(flat_fwd, move_speed)) }
+		if key_d { eng.cam.target = r3d.v3_add(eng.cam.target, r3d.v3_scale(eng.cam.right, move_speed)) }
+		if key_a { eng.cam.target = r3d.v3_sub(eng.cam.target, r3d.v3_scale(eng.cam.right, move_speed)) }
 		if key_q { eng.settings.time_of_day = clamp(eng.settings.time_of_day - 0.15 * dt, f32(0.06), f32(0.94)) }
 		if key_e { eng.settings.time_of_day = clamp(eng.settings.time_of_day + 0.15 * dt, f32(0.06), f32(0.94)) }
 		eng.cam.target[0] = clamp(eng.cam.target[0], f32(-6.5), f32(6.5))
 		eng.cam.target[2] = clamp(eng.cam.target[2], f32(-6.5), f32(6.5))
 
-		grt.engine_step_and_render(eng, dt)
+		r3d.engine_step_and_render(eng, dt)
 		sdl.GL_SwapWindow(win)
 
 		fps_accum += wall_dt
@@ -281,7 +282,7 @@ run_gothic_native :: proc(smoke_mode: bool) -> int {
 			fps := f32(fps_frames) / fps_accum
 			title_str := fmt.bprintf(
 				title_buf[:len(title_buf) - 1],
-				"oregl Gothic RT | %.0f FPS | GPU %.1fms (RT %.1fms, ReSTIR %.1fms) | %dx%d | Bodies %d (%d awake) | GI %d",
+				"oregl Render3D RT | %.0f FPS | GPU %.1fms (RT %.1fms, ReSTIR %.1fms) | %dx%d | Bodies %d (%d awake) | GI %d",
 				fps,
 				eng.timings.total_gpu_ms,
 				eng.timings.rt_gpu_ms,

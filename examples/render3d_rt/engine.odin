@@ -1,4 +1,4 @@
-package gothic_rt
+package render3d_rt
 
 import "core:fmt"
 import "core:math"
@@ -353,7 +353,7 @@ create_cloth_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oreg
 	vao, aok := oregl.vao_create(ctx, oregl.VAO_Desc{
 		attributes = cloth_attrs,
 		elements   = ebo,
-		label      = "gothic_cloth_vao",
+		label      = "render3d_cloth_vao",
 	})
 	if !aok {
 		oregl.elements_destroy(ctx, ebo)
@@ -364,9 +364,9 @@ create_cloth_geometry :: proc(ctx: ^oregl.Context) -> (oregl.Buffer_Handle, oreg
 }
 
 @(private="file")
-gothic_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) {
+render3d_on_shader_reload :: proc(ev: oregl.Shader_Reload_Event, user_data: rawptr) {
 	if !ev.ok {
-		fmt.eprintfln("[gothic_rt] shader reload failed (%v %s %s): %s", ev.kind, ev.label, ev.path, ev.error)
+		fmt.eprintfln("[render3d_rt] shader reload failed (%v %s %s): %s", ev.kind, ev.label, ev.path, ev.error)
 	}
 }
 
@@ -446,7 +446,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		target = .Uniform,
 		usage  = .Dynamic_Draw,
 		size   = size_of(CameraBlock_UBO),
-		label  = "gothic_cam_ubo",
+		label  = "render3d_cam_ubo",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -490,7 +490,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		label      = "gothic_static_boxes",
+		label      = "render3d_static_boxes",
 	}, static_data[:])
 	if !ok {
 		engine_destroy(eng)
@@ -508,7 +508,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Repeat,
 		wrap_t     = .Repeat,
 		persistent = true,
-		label      = "gothic_blue_noise",
+		label      = "render3d_blue_noise",
 	}, bn_pixels[:])
 	if !ok {
 		engine_destroy(eng)
@@ -524,7 +524,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		label      = "gothic_blas_nodes",
+		label      = "render3d_blas_nodes",
 	}, eng.blas.node_tex[:])
 	if !ok {
 		engine_destroy(eng)
@@ -539,7 +539,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		label      = "gothic_blas_tris",
+		label      = "render3d_blas_tris",
 	}, eng.blas.tri_tex[:])
 	if !ok {
 		engine_destroy(eng)
@@ -563,7 +563,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		persistent = true,
-		label      = "gothic_tlas",
+		label      = "render3d_tlas",
 	}, tlas_packed[:])
 	if !ok {
 		engine_destroy(eng)
@@ -581,7 +581,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
-		label      = "gothic_bodies",
+		label      = "render3d_bodies",
 	}, eng.body_data[:])
 	if !ok {
 		engine_destroy(eng)
@@ -595,7 +595,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
-		label      = "gothic_cloth_nodes",
+		label      = "render3d_cloth_nodes",
 	}, eng.cloth_data[:])
 	if !ok {
 		engine_destroy(eng)
@@ -609,7 +609,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		mag_filter = .Nearest,
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
-		label      = "gothic_lights",
+		label      = "render3d_lights",
 	}, eng.light_data[:])
 	if !ok {
 		engine_destroy(eng)
@@ -626,7 +626,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		wrap_s     = .Clamp_To_Edge,
 		wrap_t     = .Clamp_To_Edge,
 		wrap_r     = .Clamp_To_Edge,
-		label      = "gothic_light_grid",
+		label      = "render3d_light_grid",
 	}, eng.light_grid[:])
 	if !ok {
 		engine_destroy(eng)
@@ -642,7 +642,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		color_wrap    = .Clamp_To_Edge,
 		depth         = true,
 		depth_format  = .Depth24,
-		label         = "gothic_gbuf_fbo",
+		label         = "render3d_gbuf_fbo",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -655,7 +655,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		color_format = .RGBA32F,
 		color_filter = .Nearest,
 		color_wrap   = .Clamp_To_Edge,
-		label        = "gothic_restir_temp_fbo",
+		label        = "render3d_restir_temp_fbo",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -681,7 +681,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		color_format = .RGBA16F,
 		color_filter = .Nearest,
 		color_wrap   = .Clamp_To_Edge,
-		label        = "gothic_rt_fbo",
+		label        = "render3d_rt_fbo",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -710,7 +710,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 		color_filter     = .Nearest,
 		color_wrap       = .Clamp_To_Edge,
 		depth_attachment = {renderbuffer = shared_depth_rb},
-		label            = "gothic_vfx_fbo",
+		label            = "render3d_vfx_fbo",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -854,7 +854,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 			blend       = oregl.blend_disabled(),
 		},
 		profile = true,
-		label   = "gothic_rt_cmd",
+		label   = "render3d_rt_cmd",
 	})
 	if !ok {
 		engine_destroy(eng)
@@ -914,7 +914,7 @@ engine_init :: proc(ctx: ^oregl.Context, canvas_w, canvas_h: i32) -> (^Engine, b
 
 	eng.watcher = oregl.shader_watcher_init(ctx, 0.25)
 	oregl.shader_watcher_set_base_dir(&eng.watcher, SHDC_SHADER_DIR)
-	oregl.shader_watcher_set_callback(&eng.watcher, gothic_on_shader_reload)
+	oregl.shader_watcher_set_callback(&eng.watcher, render3d_on_shader_reload)
 	_ = oregl.shader_watcher_watch_includes_dir(&eng.watcher)
 	_ = oregl.shader_watcher_watch_batch(&eng.watcher, {
 		shdc_watch_gbuffer_inst(eng.gbuf_box_cmd),

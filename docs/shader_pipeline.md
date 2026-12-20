@@ -11,7 +11,7 @@
 
 ## 1. File Conventions & Editor-Compatible `#include`
 
-Organize shaders under a `shaders/` directory next to your Odin package (for example, [`examples/gothic_rt/shaders/`](../examples/gothic_rt/shaders) or [`examples/demo_shared/shaders/`](../examples/demo_shared/shaders)):
+Organize shaders under a `shaders/` directory next to your Odin package (for example, [`examples/render3d_rt/shaders/`](../examples/render3d_rt/shaders) or [`examples/demo_shared/shaders/`](../examples/demo_shared/shaders)):
 
 - `*.vert` — Vertex shaders (`#version 300 es`).
 - `*.frag` — Fragment shaders (`#version 300 es`).

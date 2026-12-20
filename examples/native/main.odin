@@ -116,6 +116,7 @@ run_demo :: proc(smoke_mode: bool) -> int {
 	prev_ticks := sdl.GetTicksNS()
 	running := true
 	for running {
+		free_all(context.temp_allocator)
 		ev: sdl.Event
 		for sdl.PollEvent(&ev) {
 			#partial switch ev.type {

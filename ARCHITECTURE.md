@@ -35,13 +35,14 @@ oregl/
 │   ├── demo_shared/           # Cross-platform GPGPU + instanced rendering demo logic
 │   ├── wasm/                  # #+build js — WebGL2 entry point + index.html harness
 │   ├── native/                # #+build !js — Windows SDL3 + OpenGL 3.3 Core runner
-│   ├── gothic_rt/             # Cross-platform Hybrid G-Buffer + RT + XPBD showcase
-│   ├── gothic_rt_wasm/        # #+build js — WebGL2 runner + Inspector UI for Gothic RT
-│   ├── gothic_rt_native/      # #+build !js — Native SDL3 + OpenGL runner for Gothic RT
+│   ├── render3d_rt/           # Cross-platform Hybrid G-Buffer + RT + XPBD showcase
+│   ├── render3d_rt_wasm/      # #+build js — WebGL2 runner + Inspector UI for Render3D RT
+│   ├── render3d_rt_native/    # #+build !js — Native SDL3 + OpenGL runner for Render3D RT
 │   ├── render2d/              # Cross-platform 2D fluid, 4-mode lighting/GI & Darkwood horror showcase
 │   ├── render2d_wasm/         # #+build js — WebGL2 runner for Render2D
 │   ├── render2d_native/       # #+build !js — Native SDL3 + OpenGL runner for Render2D
 │   ├── showcase/              # Cross-platform 11-scene interactive full-library showcase
+│   ├── showcase_native/       # #+build !js — Native SDL3 + OpenGL 3.3 Core runner for Showcase
 │   └── showcase_wasm/         # #+build js — WebGL2 runner + offline lil-gui + technique guides for Showcase
 ├── docs/
 │   ├── README.md              # Documentation hub (Beginner Path vs. Advanced / Engine Path)
@@ -61,7 +62,7 @@ oregl/
 │   └── browser_compatibility.md # Tested browser matrix & browser-specific WebGL2 quirks/mitigations
 ├── scripts/
 │   └── validate_shaders.ps1   # Vulkan SDK glslangValidator ES 3.00 + GL 330 + stage-link validator
-├── build.ps1                  # Unified build, check, shaders, test, wasm, native, serve, release, clean script
+├── build.ps1                  # Portable library-ready build script (help, check-lib, check, test, smoke, examples, shaders, shdc, wasm, native, serve, release, clean)
 ├── README.md                  # Project overview, quick start & documentation map
 ├── ARCHITECTURE.md            # This document
 ├── AGENTS.md                  # Agent instructions and conventions

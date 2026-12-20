@@ -410,15 +410,15 @@
             name: "07. 3D Volumetric Ping-Pong Raymarch",
             category: "GPGPU",
             interaction: "orbit",
-            subtitle: "32x32x32 Tex_3D voxel simulation via Ping_Pong_3D + compute_pass_step_3d, rendered with trilinear volumetric raymarching.",
-            what: "Extends fragment GPGPU into 3D volumes! Ping_Pong_3D allocates two 3D textures and attaches each Z-slice via framebufferTextureLayer. compute_pass_step_3d automatically loops layers 0..31 injecting u_layer, advecting swirling 3D plasma through the voxel grid. The display shader raymarches the resulting sampler3D using hardware trilinear filtering.",
+            subtitle: "64x64x64 Tex_3D voxel simulation via Ping_Pong_3D + compute_pass_step_3d, rendered with self-shadowed trilinear volumetric raymarching.",
+            what: "Extends fragment GPGPU into 3D volumes! Ping_Pong_3D allocates two 3D textures and attaches each Z-slice via framebufferTextureLayer. compute_pass_step_3d automatically loops layers 0..63 injecting u_layer, advecting swirling 3D plasma through the voxel grid. The display shader raymarches the resulting sampler3D using hardware trilinear filtering.",
             uses: [
                 "Real-time 3D volumetric smoke, fire, clouds, and fluid nebulae.",
                 "3D signed distance fields (SDF), voxel GI cascades, and volumetric fog froxels.",
                 "Medical/scientific 3D CT/MRI scalar field filtering and slicing."
             ],
             apis: ["Ping_Pong_3D", "Texture_Target.Tex_3D", "compute_pass_step_3d", "ping_pong_3d_read_texture", "Compute_Pass"],
-            pipeline: "1. compute_pass_step_3d loops z = 0..31 writing 3D advection + emitters into write_fbo[z], then swaps.\n2. Raymarch Pass casts view rays through [-1,1]^3 cube, sampling sampler3D with Beer-Lambert transmittance.\n3. Optional Slice Inspector displays a raw 2D Z-slice directly.",
+            pipeline: "1. compute_pass_step_3d loops z = 0..63 writing 3D advection + emitters into write_fbo[z], then swaps.\n2. Raymarch Pass casts view rays through [-1,1]^3 cube, sampling sampler3D with Beer-Lambert transmittance and directional self-shadowing.\n3. Optional Slice Inspector displays a raw 2D Z-slice directly.",
             tryIt: [
                 "Orbit around the 3D nebula with mouse drag + scroll zoom.",
                 "Enable 2D Z-Slice Inspector and scrub Slice Z from 0.0 to 1.0 to see the raw voxel layers.",
@@ -494,16 +494,16 @@
             name: "11. MSAA, PBO, Compressed & Recovery",
             category: "Rendering",
             interaction: "none",
-            subtitle: "Hardware 4x MSAA renderbuffer resolve via blit_framebuffer, PIXEL_UNPACK_BUFFER streaming, runtime BC1/ETC2/ASTC compressed textures, and live WebGL2 context-loss recovery.",
-            what: "Demonstrates four production-critical GPU memory & resilience features in one split view: (1) Hardware MSAA renders thin rotating diagonal geometry into a multisample Renderbuffer FBO and resolves it via blit_framebuffer (left: 1x aliased, right: 4x MSAA resolved); (2) PIXEL_UNPACK_BUFFER streams animated procedural frames into a texture via texture_subimage_from_buffer (cyan inset); (3) Hardware block-compressed texture (BC1_RGBA / ETC2_RGB8 / ASTC_4x4 auto-selected via Limits) encoded directly into GPU blocks (magenta inset); (4) Live WEBGL_lose_context triggers a real browser context loss & full automatic oregl resource recovery!",
+            subtitle: "Hardware 4x MSAA renderbuffer resolve via blit_framebuffer, PIXEL_UNPACK_BUFFER streaming, 2-layer BC1/ETC2/ASTC Tex_2D_Array with partial-offset CPU + PBO CompressedTexSubImage3D patches, and live WebGL2 context-loss recovery.",
+            what: "Demonstrates four production-critical GPU memory & resilience features in one split view: (1) Hardware MSAA renders thin rotating diagonal geometry into a multisample Renderbuffer FBO and resolves it via blit_framebuffer (left: 1x aliased, right: 4x MSAA resolved); (2) PIXEL_UNPACK_BUFFER streams animated procedural frames into a texture via texture_subimage_from_buffer (cyan inset); (3) 2-layer block-compressed Tex_2D_Array (BC1_RGBA / ETC2_RGB8 / ASTC_4x4 auto-selected via Limits) showing layer 1 with partial-offset CPU (orange) and PBO (green) CompressedTexSubImage3D patches (magenta inset); (4) Live WEBGL_lose_context triggers a real browser context loss & full automatic oregl resource recovery!",
             uses: [
                 "Hardware anti-aliasing on offscreen post-process pipelines via MSAA FBO + blit_framebuffer.",
                 "Async video / procedural texture streaming via Pixel_Unpack PBOs.",
-                "4x-8x VRAM savings with hardware-decoded BC1/BC3 (S3TC), ETC2, and ASTC block compression.",
+                "4x-8x VRAM savings with hardware-decoded BC1/BC3 (S3TC), ETC2, and ASTC block-compressed texture arrays and partial-offset subimage streaming.",
                 "Bulletproof WebGL2 browser recovery after GPU driver resets or tab background eviction."
             ],
-            apis: ["pass_begin/end", "Framebuffer_Desc.samples", "texture_copy_from_framebuffer", "buffer_copy", "texture_subimage_from_buffer", "BC1_RGBA/ETC2/ASTC_4x4", "notify_context_lost/restored"],
-            pipeline: "1. Render rotating spokes into 1x alias_fb AND 4x msaa_fb -> blit_framebuffer resolves msaa_fb -> resolve_fb.\n2. texture_copy_from_framebuffer copies resolve_fb center into green inset.\n3. buffer_copy stages CPU plasma into Pixel_Unpack PBO -> texture_subimage_from_buffer (cyan inset).\n4. Hardware BC1/ETC2/ASTC block-compressed persistent texture (magenta inset).",
+            apis: ["pass_begin/end", "Framebuffer_Desc.samples", "texture_copy_from_framebuffer", "buffer_copy", "texture_subimage_from_buffer", "CompressedTexSubImage3D", "BC1_RGBA/ETC2/ASTC_4x4", "notify_context_lost/restored"],
+            pipeline: "1. Render rotating spokes into 1x alias_fb AND 4x msaa_fb -> blit_framebuffer resolves msaa_fb -> resolve_fb.\n2. texture_copy_from_framebuffer copies resolve_fb center into green inset.\n3. buffer_copy stages CPU plasma into Pixel_Unpack PBO -> texture_subimage_from_buffer (cyan inset).\n4. 2-layer BC1/ETC2/ASTC Tex_2D_Array: layer 1 blue base + partial-offset CPU orange patch (16,16,32x32) + PBO green patch (32,32,16x16, offset 64) verified via read_pixels (magenta inset).",
             tryIt: [
                 "Slide Split X left/right and Zoom up to 4x to inspect jagged 1x edges vs smooth 4x MSAA resolve!",
                 "Click 'Simulate Context Loss (1.2s)' to trigger a real WebGL2 context loss and watch oregl restore every shader, buffer, FBO, and persistent compressed texture automatically!"
@@ -698,9 +698,9 @@
                 s5_reset: () => ex.trigger_action(1),
 
                 s6_swirl: 1.15,
-                s6_decay: 0.965,
+                s6_decay: 0.945,
                 s6_emission: 1.45,
-                s6_steps: 56,
+                s6_steps: 64,
                 s6_palette: 0,
                 s6_slice_view: false,
                 s6_slice_z: 0.5,
@@ -1080,7 +1080,7 @@
                     } else if (state.scene === 7) {
                         telemetry.readback = `${state.s7_count} GPU TF`;
                     } else if (state.scene === 6) {
-                        telemetry.readback = "32x32x32 Tex3D";
+                        telemetry.readback = "64x64x64 Tex3D";
                     } else if (state.scene === 0) {
                         telemetry.readback = state.s0_transparent ? (state.s0_sort_alpha ? "Alpha Sorted" : "Unsorted") : "Opaque Inst";
                     } else if (state.scene === 1) {

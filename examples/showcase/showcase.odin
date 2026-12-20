@@ -229,9 +229,9 @@ default_params :: proc() -> Showcase_Params {
 		s5_smooth_display = true,
 
 		s6_swirl          = 1.15,
-		s6_decay          = 0.965,
+		s6_decay          = 0.945,
 		s6_emission       = 1.45,
-		s6_steps          = 56,
+		s6_steps          = 64,
 		s6_palette        = 0,
 		s6_slice_view     = false,
 		s6_slice_z        = 0.5,
@@ -742,6 +742,13 @@ showcase_run_smoke_verify :: proc(sc: ^Showcase) -> (bool, u32) {
 					first_err = sc.stats.last_gl_err
 				}
 			}
+		}
+	}
+
+	if !scene10_verify_compressed_array(sc) {
+		passed = false
+		if first_err == 0 {
+			first_err = u32(oregl.get_error(sc.ctx))
 		}
 	}
 
