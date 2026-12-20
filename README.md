@@ -4,6 +4,8 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 
 `oregl` replaces OpenGL's error-prone global state machine with two explicit abstractions — **Resources** (generational handles) and **Commands** (declarative draw calls with `Maybe(T)` state overrides and stackable scopes) — verified leak-free under Odin's tracking allocator.
 
+**[Live WebGL2 Demos](https://nebulavenus.github.io/oregl/)** — try the interactive Showcase, Render3D RT, and Render2D directly in your browser.
+
 ## Highlights
 
 | Area | Capabilities |
@@ -25,7 +27,7 @@ An idiomatic Odin port of [regl](https://github.com/regl-project/regl) targeting
 ### Option 1: Clone into Odin's `shared:` collection (Simplest)
 
 ```bash
-git clone <repo-url> "$(odin root)/shared/oregl"
+git clone https://github.com/Nebulavenus/oregl.git "$(odin root)/shared/oregl"
 ```
 
 ```odin
@@ -47,7 +49,7 @@ import oregl "oregl:oregl"
 ### Option 3: Git submodule / vendoring
 
 ```bash
-git submodule add <repo-url> vendor/oregl
+git submodule add https://github.com/Nebulavenus/oregl.git vendor/oregl
 ```
 
 ```odin
@@ -116,10 +118,10 @@ import oregl "vendor/oregl/oregl"
 .\build.ps1 release -Demo render3d_rt
 .\build.ps1 release -Demo render2d
 
-# GitHub Pages multi-demo gallery (release WASM builds -> build/pages/ and local orphan gh-pages branch)
+# GitHub Pages gallery (showcase, render3d_rt, render2d)
 .\build.ps1 pages
 .\build.ps1 serve-pages -Port 8080
-.\build.ps1 gh-pages                        # Updates local gh-pages branch (does not push)
+.\build.ps1 gh-pages
 ```
 
 ---
@@ -207,8 +209,6 @@ See [docs/getting_started.md](docs/getting_started.md) for the complete native S
 ---
 
 ## Included Showcases
-
-Live WebGL2 gallery (once `gh-pages` is pushed and enabled in GitHub Pages settings): <https://nebulavenus.github.io/oregl/>
 
 0. **Minimal Starter Template** ([`examples/minimal`](examples/minimal), [`examples/minimal_native`](examples/minimal_native), [`examples/minimal_wasm`](examples/minimal_wasm)):
    - Clean copy-paste starting point: shared rotating-triangle renderer using `Backend_Kind.Auto`, `attributes_from_struct`, `buffer_create_slice`, and `draw_u`, with thin SDL3 native (`--smoke-test`) and WebGL2 WASM entrypoints.

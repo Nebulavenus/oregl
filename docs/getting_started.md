@@ -12,7 +12,7 @@ Choose whichever layout fits your project:
 
 - **Odin `shared:` collection (simplest):**
   ```bash
-  git clone <repo-url> "$(odin root)/shared/oregl"
+  git clone https://github.com/Nebulavenus/oregl.git "$(odin root)/shared/oregl"
   ```
   ```odin
   import oregl "shared:oregl/oregl"
@@ -26,7 +26,7 @@ Choose whichever layout fits your project:
   ```
 - **Git submodule / vendoring:**
   ```bash
-  git submodule add <repo-url> vendor/oregl
+  git submodule add https://github.com/Nebulavenus/oregl.git vendor/oregl
   ```
   ```odin
   import oregl "vendor/oregl/oregl"
