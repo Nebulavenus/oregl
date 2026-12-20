@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>oregl — Render3D RT (Hybrid G-Buffer + RT + XPBD Physics, Odin WebGL2)</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #090b10;
+            color: #f1f5f9;
+            font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+        .panel {
+            background: rgba(2, 6, 23, 0.84);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(51, 65, 85, 0.65);
+            border-radius: 12px;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+        }
+        #hud {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 20;
+            padding: 10px 14px;
+            pointer-events: none;
+        }
+        #inspector {
+            position: fixed;
+            top: 12px;
+            right: 12px;
+            z-index: 20;
+            width: 280px;
+            overflow: hidden;
+        }
+        #inspectorHeader {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 14px;
+            background: rgba(15, 23, 42, 0.85);
+            border-bottom: 1px solid #1e293b;
+            cursor: pointer;
+        }
+        #inspectorBody {
+            padding: 12px 14px;
+            font-size: 12px;
+            max-height: 76vh;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .hidden { display: none !important; }
+        .stat-box {
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(30, 41, 59, 0.9);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 11px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .sec-title {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #94a3b8;
+            border-bottom: 1px solid #1e293b;
+            padding-bottom: 4px;
+            margin-bottom: 6px;
+        }
+        .sec { display: flex; flex-direction: column; gap: 7px; }
+        input[type="range"] {
+            width: 100%;
+            accent-color: #f59e0b;
+            cursor: pointer;
+        }
+        select {
+            background: #0f172a;
+            color: #e2e8f0;
+            border: 1px solid #334155;
+            border-radius: 6px;
+            padding: 3px 6px;
+            font-size: 11px;
+        }
+        .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        button {
+            cursor: pointer;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            padding: 6px 10px;
+            border: 1px solid #334155;
+            background: rgba(30, 41, 59, 0.88);
+            color: #e2e8f0;
+        }
+        button:hover { background: #334155; }
+        button.active {
+            background: rgba(217, 119, 6, 0.30);
+            border-color: rgba(245, 158, 11, 0.72);
+            color: #fde68a;
+        }
+        button.primary {
+            background: #f59e0b;
+            border-color: #f59e0b;
+            color: #020617;
+            font-weight: 700;
+        }
+        button.indigo {
+            background: #4f46e5;
+            border-color: #4f46e5;
+            color: #ffffff;
+            font-weight: 600;
+        }
+        button.danger {
+            background: rgba(136, 19, 55, 0.85);
+            border-color: rgba(190, 18, 60, 0.65);
+            color: #fecdd3;
+        }
+        #dock {
+            position: fixed;
+            bottom: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            max-width: 96vw;
+            padding: 8px 10px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            align-items: center;
+            gap: 6px;
+        }
+        .badge {
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            color: #cbd5e1;
+        }
+        .amber { color: #fbbf24; }
+        .emerald { color: #34d399; }
+        .sky { color: #38bdf8; }
+        .muted { color: #94a3b8; }
+        .ctrl-disabled {
+            opacity: 0.36;
+            cursor: not-allowed;
+        }
+        .ctrl-disabled * {
+            cursor: not-allowed !important;
+        }
+        select:disabled, input:disabled, button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        #errorModal {
+            position: fixed;
+            inset: 0;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.86);
+            padding: 16px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glCanvas"></canvas>
+
+    <div id="errorModal" class="hidden">
+        <div class="panel" style="max-width: 440px; padding: 20px; border-color: #ef4444;">
+            <h2 style="margin: 0 0 8px 0; color: #f87171; font-size: 16px;">oregl WebGL 2.0 Error</h2>
+            <p id="errorText" style="margin: 0; font-size: 13px; color: #cbd5e1;"></p>
+        </div>
+    </div>
+
+    <div id="hud" class="panel">
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="mono amber" style="font-size: 13px; font-weight: 700;">OREGL RENDER3D RT</span>
+            <span class="mono badge">Odin WASM + WebGL2</span>
+        </div>
+        <div id="hudStatus" class="mono muted" style="font-size: 11px; margin-top: 4px;">
+            Initializing Odin WASM...
+        </div>
+        <div class="muted" style="font-size: 11px; margin-top: 4px;">
+            Drag Orbit &bull; WASD Move &bull; Click/Space Launch &bull; Scroll Zoom
+        </div>
+    </div>
+
+    <div id="inspector" class="panel">
+        <div id="inspectorHeader">
+            <span class="mono amber" style="font-size: 12px; font-weight: 700;">ENGINE INSPECTOR</span>
+            <span id="btnToggleInspector" class="mono muted">[-]</span>
+        </div>
+        <div id="inspectorBody">
+            <div class="stat-box mono">
+                <div class="row"><span class="muted">FPS / Frame:</span><span id="statFps" class="emerald">--</span></div>
+                <div class="row"><span class="muted">GPU (RT):</span><span id="statGpu" class="amber">--</span></div>
+                <div class="row"><span class="muted">WASM Physics:</span><span id="statPhys" class="sky">--</span></div>
+                <div class="row"><span class="muted">Internal Res:</span><span id="statRes" class="sky">320 x 180</span></div>
+                <div class="row"><span class="muted">Bodies (Awake):</span><span id="statBodies" class="amber">0 / 64</span></div>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Environment &amp; Lighting</div>
+                <div class="ctrl-group">
+                    <div class="row"><span>Time of Day</span><span id="valTime" class="mono amber">10:04</span></div>
+                    <input id="sldTime" type="range" min="0.06" max="0.94" step="0.005" value="0.34">
+                </div>
+                <div class="ctrl-group">
+                    <div class="row"><span>Volumetric Fog</span><span id="valFog" class="mono amber">0.35</span></div>
+                    <input id="sldFog" type="range" min="0.0" max="1.0" step="0.02" value="0.35">
+                </div>
+                <div class="ctrl-group">
+                    <div class="row"><span>Banner Wind</span><span id="valWind" class="mono amber">0.60</span></div>
+                    <input id="sldWind" type="range" min="0.0" max="1.8" step="0.05" value="0.60">
+                </div>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Hybrid G-Buffer + RT</div>
+                <div class="row">
+                    <span>Render Scale</span>
+                    <select id="selRes" class="mono">
+                        <option value="320" selected>320x180 (Retro Fast)</option>
+                        <option value="480">480x270 (Balanced)</option>
+                        <option value="640">640x360 (High)</option>
+                        <option value="960">960x540 (qHD)</option>
+                        <option value="1280">1280x720 (720p HD)</option>
+                        <option value="1600">1600x900 (900p HD+)</option>
+                        <option value="1920">1920x1080 (1080p FHD)</option>
+                        <option value="custom">Custom Width</option>
+                    </select>
+                </div>
+                <div>
+                    <div class="row"><span>Target Width</span><span id="valResWidth" class="mono amber">320px</span></div>
+                    <input id="sldResWidth" type="range" min="160" max="1920" step="16" value="320">
+                </div>
+                <div class="row">
+                    <span>Buffer View</span>
+                    <select id="selViewMode" class="mono">
+                        <option value="0" selected>Final Hybrid</option>
+                        <option value="1">G-Buffer Albedo</option>
+                        <option value="2">G-Buffer Normals</option>
+                        <option value="3">Motion Vectors</option>
+                        <option value="4">RT Lighting Only</option>
+                        <option value="5">TAA History Len</option>
+                    </select>
+                </div>
+                <div class="row ctrl-group">
+                    <span>GI Mode</span>
+                    <select id="selGiMode" class="mono">
+                        <option value="0" selected>1-Bounce + Feedback</option>
+                        <option value="1">1-Bounce Fast</option>
+                        <option value="2">2-Bounce Full GI</option>
+                    </select>
+                </div>
+                <div class="ctrl-group">
+                    <div class="row"><span>Temporal Denoise</span><span id="valDenoise" class="mono amber">0.90</span></div>
+                    <input id="sldDenoise" type="range" min="0.0" max="0.95" step="0.01" value="0.90">
+                </div>
+                <div class="grid2">
+                    <label><input id="chkRestir" type="checkbox" checked> ReSTIR DI</label>
+                    <label><input id="chkJitter" type="checkbox" checked> TAA Jitter</label>
+                    <label><input id="chkVfx" type="checkbox" checked> Forward Sparks</label>
+                    <label><input id="chkGuard" type="checkbox" checked> Guard Proxy</label>
+                    <label><input id="chkDither" type="checkbox"> Bayer Dither</label>
+                    <label><input id="chkSlowMo" type="checkbox"> Slow-Mo</label>
+                </div>
+            </div>
+
+            <div class="sec">
+                <div class="mono sec-title">Scene Presets</div>
+                <div class="grid2">
+                    <button data-preset="0" class="preset-btn active">Courtyard</button>
+                    <button data-preset="1" class="preset-btn">Jenga Tower</button>
+                    <button data-preset="2" class="preset-btn">Rune Basin</button>
+                    <button data-preset="3" class="preset-btn">50+ Stress</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="dock" class="panel">
+        <button data-spawn="0" class="spawn-btn active">Crate</button>
+        <button data-spawn="1" class="spawn-btn">Broadsword</button>
+        <button data-spawn="2" class="spawn-btn">Rune Orb</button>
+        <button data-spawn="4" class="spawn-btn">Jello Slime</button>
+        <button data-spawn="5" class="spawn-btn">Iron Keg</button>
+        <button id="btnLaunch" class="primary">Launch</button>
+        <button id="btnDrop8" class="indigo">+8 Drop</button>
+        <button id="btnClear" class="danger">Clear</button>
+    </div>
+
+    <script src="odin.js"></script>
+    <script>
+    (async () => {
+        const canvas = document.getElementById("glCanvas");
+        const hudStatus = document.getElementById("hudStatus");
+        window.__OREGL_STATUS__ = { ready: false, passed: false, frames: 0, error: null };
+
+        function showError(msg) {
+            window.__OREGL_STATUS__.error = String(msg);
+            document.getElementById("errorText").textContent = String(msg);
+            document.getElementById("errorModal").classList.remove("hidden");
+            hudStatus.textContent = "Error: " + String(msg);
+        }
+
+        function syncCanvasSize() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+            const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                return true;
+            }
+            return false;
+        }
+        syncCanvasSize();
+
+        async function loadOdinWasm(wasmPath, mem) {
+            mem.setIntSize(4);
+            const imports = odin.setupDefaultImports(mem, null, mem.memory);
+            const response = await fetch(wasmPath, { cache: "no-store" });
+            if (!response.ok) throw new Error(`Failed to fetch ${wasmPath}: HTTP ${response.status}`);
+            const wasm = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+            const ex = wasm.instance.exports;
+            mem.setExports(ex);
+            if (ex.memory) mem.setMemory(ex.memory);
+            if (ex._start) ex._start();
+            return ex;
+        }
+
+        try {
+            hudStatus.textContent = "Loading Odin WASM & compiling RT shaders...";
+            await new Promise((r) => requestAnimationFrame(r));
+            const mem = new odin.WasmMemoryInterface();
+            const ex = await loadOdinWasm("oregl_render3d_rt.wasm", mem);
+
+            const passed = ex.get_self_test_passed ? ex.get_self_test_passed() === 1 : false;
+            window.__OREGL_STATUS__.ready = true;
+            window.__OREGL_STATUS__.passed = passed;
+            hudStatus.textContent = `oregl WebGL2 | Render3D RT self-test: ${passed ? "PASS" : "FAIL"}`;
+
+            canvas.addEventListener("webglcontextlost", (e) => {
+                e.preventDefault();
+                if (ex.on_context_lost) ex.on_context_lost();
+                hudStatus.textContent = "oregl WebGL2 | Context lost";
+            });
+            canvas.addEventListener("webglcontextrestored", () => {
+                if (ex.on_context_restored) ex.on_context_restored();
+                hudStatus.textContent = "oregl WebGL2 | Context restored";
+            });
+
+            const keys = {};
+            let dragging = false, dragMoved = false, lastX = 0, lastY = 0;
+
+            window.addEventListener("keydown", (e) => {
+                keys[e.code] = true;
+                if (e.code === "Space") { e.preventDefault(); if (ex.launch_projectile) ex.launch_projectile(); }
+            });
+            window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+            canvas.addEventListener("pointerdown", (e) => {
+                dragging = true; dragMoved = false; lastX = e.clientX; lastY = e.clientY;
+                canvas.setPointerCapture(e.pointerId);
+            });
+            canvas.addEventListener("pointermove", (e) => {
+                if (!dragging) return;
+                const dx = e.clientX - lastX, dy = e.clientY - lastY;
+                if (Math.hypot(dx, dy) > 4) dragMoved = true;
+                if (ex.orbit_camera) ex.orbit_camera(dx, dy);
+                lastX = e.clientX; lastY = e.clientY;
+            });
+            canvas.addEventListener("pointerup", (e) => {
+                if (dragging && !dragMoved && ex.launch_projectile) ex.launch_projectile();
+                dragging = false;
+                if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+            });
+            canvas.addEventListener("wheel", (e) => {
+                e.preventDefault();
+                if (ex.zoom_camera) ex.zoom_camera(e.deltaY);
+            }, { passive: false });
+
+            let collapsed = false;
+            document.getElementById("inspectorHeader").addEventListener("click", () => {
+                collapsed = !collapsed;
+                document.getElementById("inspectorBody").classList.toggle("hidden", collapsed);
+                document.getElementById("btnToggleInspector").textContent = collapsed ? "[+]" : "[-]";
+            });
+
+            const formatTime = (t) => {
+                const hrs = 6 + t * 12;
+                const hh = Math.floor(hrs);
+                const mm = Math.floor((hrs - hh) * 60);
+                return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+            };
+            document.getElementById("sldTime").addEventListener("input", (e) => {
+                const v = parseFloat(e.target.value);
+                document.getElementById("valTime").textContent = formatTime(v);
+                if (ex.set_time_of_day) ex.set_time_of_day(v);
+            });
+            document.getElementById("sldFog").addEventListener("input", (e) => {
+                const v = parseFloat(e.target.value);
+                document.getElementById("valFog").textContent = v.toFixed(2);
+                if (ex.set_fog_density) ex.set_fog_density(v);
+            });
+            document.getElementById("sldWind").addEventListener("input", (e) => {
+                const v = parseFloat(e.target.value);
+                document.getElementById("valWind").textContent = v.toFixed(2);
+                if (ex.set_wind) ex.set_wind(v);
+            });
+            const selRes = document.getElementById("selRes");
+            const sldResWidth = document.getElementById("sldResWidth");
+            const valResWidth = document.getElementById("valResWidth");
+            const presetWidths = new Set([320, 480, 640, 960, 1280, 1600, 1920]);
+            const applyRenderWidth = (w) => {
+                const clamped = Math.max(160, Math.min(1920, Math.round(w)));
+                sldResWidth.value = String(clamped);
+                valResWidth.textContent = clamped + "px";
+                selRes.value = presetWidths.has(clamped) ? String(clamped) : "custom";
+                if (ex.set_render_scale) ex.set_render_scale(clamped);
+            };
+            selRes.addEventListener("change", (e) => {
+                if (e.target.value !== "custom") {
+                    applyRenderWidth(parseInt(e.target.value, 10));
+                }
+            });
+            sldResWidth.addEventListener("input", (e) => {
+                applyRenderWidth(parseInt(e.target.value, 10));
+            });
+            function setCtrlEnabled(id, enabled, reason) {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.disabled = !enabled;
+                const wrap = el.closest(".ctrl-group") || el.closest("label") || el;
+                wrap.classList.toggle("ctrl-disabled", !enabled);
+                wrap.title = enabled ? "" : reason;
+            }
+
+            function updateControlStates() {
+                const viewMode = parseInt(document.getElementById("selViewMode").value, 10);
+                const denoise = parseFloat(document.getElementById("sldDenoise").value);
+                const showsLighting = viewMode === 0 || viewMode === 4;
+                const showsTaa = viewMode === 0 || viewMode === 4 || viewMode === 5;
+                const viewUsesJitter = viewMode === 0 || viewMode === 5;
+
+                setCtrlEnabled("sldTime", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("sldFog", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("selGiMode", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("chkRestir", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("chkVfx", showsLighting, "Only visible in Final Hybrid or RT Lighting Only view");
+                setCtrlEnabled("sldDenoise", showsTaa, "Bypassed in raw G-Buffer debug views");
+                setCtrlEnabled("chkJitter", viewUsesJitter && denoise > 0.45, !viewUsesJitter ? "Disabled in raw G-Buffer / RT Lighting debug views" : "Requires Temporal Denoise > 0.45");
+                setCtrlEnabled("chkDither", viewMode === 0, "Only applied in Final Hybrid view");
+            }
+            updateControlStates();
+
+            document.getElementById("selViewMode").addEventListener("change", (e) => {
+                if (ex.set_view_mode) ex.set_view_mode(parseInt(e.target.value, 10));
+                updateControlStates();
+            });
+            document.getElementById("selGiMode").addEventListener("change", (e) => {
+                if (ex.set_gi_mode) ex.set_gi_mode(parseInt(e.target.value, 10));
+            });
+            document.getElementById("sldDenoise").addEventListener("input", (e) => {
+                const v = parseFloat(e.target.value);
+                document.getElementById("valDenoise").textContent = v.toFixed(2);
+                if (ex.set_denoise) ex.set_denoise(v);
+                updateControlStates();
+            });
+            document.getElementById("chkRestir").addEventListener("change", (e) => {
+                if (ex.set_restir) ex.set_restir(e.target.checked ? 1 : 0);
+            });
+            document.getElementById("chkJitter").addEventListener("change", (e) => {
+                if (ex.set_taa_jitter) ex.set_taa_jitter(e.target.checked ? 1 : 0);
+            });
+            document.getElementById("chkVfx").addEventListener("change", (e) => {
+                if (ex.set_vfx) ex.set_vfx(e.target.checked ? 1 : 0);
+            });
+            document.getElementById("chkGuard").addEventListener("change", (e) => {
+                if (ex.set_guard) ex.set_guard(e.target.checked ? 1 : 0);
+            });
+            document.getElementById("chkDither").addEventListener("change", (e) => {
+                if (ex.set_dither) ex.set_dither(e.target.checked ? 1 : 0);
+            });
+            document.getElementById("chkSlowMo").addEventListener("change", (e) => {
+                if (ex.set_slow_mo) ex.set_slow_mo(e.target.checked ? 1 : 0);
+            });
+
+            document.querySelectorAll(".spawn-btn").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    document.querySelectorAll(".spawn-btn").forEach((b) => b.classList.remove("active"));
+                    btn.classList.add("active");
+                    if (ex.set_spawn_type) ex.set_spawn_type(parseInt(btn.dataset.spawn, 10));
+                });
+            });
+            document.querySelectorAll(".preset-btn").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+                    btn.classList.add("active");
+                    if (ex.set_preset) ex.set_preset(parseInt(btn.dataset.preset, 10));
+                });
+            });
+            document.getElementById("btnLaunch").addEventListener("click", () => { if (ex.launch_projectile) ex.launch_projectile(); });
+            document.getElementById("btnDrop8").addEventListener("click", () => { if (ex.drop_eight) ex.drop_eight(); });
+            document.getElementById("btnClear").addEventListener("click", () => { if (ex.clear_bodies) ex.clear_bodies(); });
+
+            let lastTime = null, fpsAccum = 0, fpsFrames = 0;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) lastTime = null;
+            });
+            function frame(now) {
+                const wallDt = (lastTime !== null && now >= lastTime) ? (now - lastTime) * 0.001 : 0;
+                lastTime = now;
+                const simDt = Math.min(wallDt, 0.1);
+
+                if (syncCanvasSize() && ex.resize_canvas) {
+                    ex.resize_canvas(canvas.width, canvas.height);
+                }
+
+                const spd = 5.5 * simDt;
+                let mf = 0, mr = 0;
+                if (keys["KeyW"]) mf += spd;
+                if (keys["KeyS"]) mf -= spd;
+                if (keys["KeyD"]) mr += spd;
+                if (keys["KeyA"]) mr -= spd;
+                if ((mf !== 0 || mr !== 0) && ex.move_camera) {
+                    ex.move_camera(mf, mr);
+                }
+
+                if (ex.frame_step) ex.frame_step(simDt);
+                window.__OREGL_STATUS__.frames += 1;
+
+                if (wallDt > 0) {
+                    fpsAccum += wallDt;
+                    fpsFrames += 1;
+                }
+                if (fpsAccum >= 0.35) {
+                    const fps = Math.round(fpsFrames / fpsAccum);
+                    const ms = ((fpsAccum / fpsFrames) * 1000).toFixed(1);
+                    document.getElementById("statFps").textContent = `${fps} (${ms}ms)`;
+                    if (ex.get_gpu_total_ms) {
+                        const hasTimer = ex.has_gpu_timer && ex.has_gpu_timer() === 1;
+                        if (hasTimer) {
+                            const tot = ex.get_gpu_total_ms();
+                            const rt = ex.get_gpu_rt_ms ? ex.get_gpu_rt_ms() : 0;
+                            const rs = ex.get_gpu_restir_ms ? ex.get_gpu_restir_ms() : 0;
+                            document.getElementById("statGpu").textContent =
+                                `${tot.toFixed(2)}ms (RT ${rt.toFixed(1)}, RS ${rs.toFixed(1)})`;
+                        } else {
+                            const cpuR = ex.get_cpu_render_ms ? ex.get_cpu_render_ms() : 0;
+                            document.getElementById("statGpu").textContent =
+                                `N/A (CPU ${cpuR.toFixed(2)}ms)`;
+                        }
+                    }
+                    if (ex.get_physics_ms) {
+                        document.getElementById("statPhys").textContent = `${ex.get_physics_ms().toFixed(2)}ms`;
+                    }
+                    if (ex.get_internal_w) {
+                        document.getElementById("statRes").textContent = `${ex.get_internal_w()} x ${ex.get_internal_h()}`;
+                    }
+                    if (ex.get_body_count) {
+                        document.getElementById("statBodies").textContent =
+                            `${ex.get_body_count()} (${ex.get_awake_count()} awake)`;
+                    }
+                    fpsAccum = 0;
+                    fpsFrames = 0;
+                }
+                requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+        } catch (err) {
+            showError(err);
+            console.error(err);
+        }
+    })();
+    </script>
+</body>
+</html>
